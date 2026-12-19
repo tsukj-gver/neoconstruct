@@ -20,8 +20,15 @@
 //! 所有描述符均为 `#[pyclass(frozen)]`，Python 侧无法修改其属性。
 //! 这保证编译期确定的格式参数在运行时不被篡改。
 
+// pyo3 0.22 的 #[pymethods] 宏在展开返回 PyResult<T> 的包装代码时，
+// 会生成 `PyErr.into()` 形式的冗余转换，触发 clippy::useless_conversion。
+// 这是宏的已知行为（不是用户代码问题），在此模块级别抑制该 lint
+// （与 src/schema.rs 模块级说明相同；后续升级 pyo3 若修复可移除）。
+#![allow(clippy::useless_conversion)]
+
 use crate::nodes::format_field::PythonFormat;
 use pyo3::prelude::*;
+use pyo3::types::PyTuple;
 
 // ---------------------------------------------------------------------------
 // FormatFieldDescriptor
@@ -34,7 +41,7 @@ use pyo3::prelude::*;
 ///
 /// 用户通过 `field(Int8ub)` 传入，编译器（`compile_schema`）通过 pyo3 `extract`
 /// 识别此类型，读取内部的 `format` 字段构建对应的 `FormatFieldNode`。
-#[pyclass(frozen, name = "FormatFieldDescriptor", module = "construct")]
+#[pyclass(frozen, name = "FormatFieldDescriptor", module = "neoconstruct")]
 #[derive(Debug, Clone, Copy)]
 pub struct FormatFieldDescriptor {
     /// Python 可见属性：格式名（如 `"Int8ub"`）。
@@ -70,6 +77,21 @@ impl FormatFieldDescriptor {
     fn __repr__(&self) -> String {
         format!("FormatFieldDescriptor({:?})", self.name)
     }
+
+    /// 支持 pickle：还原为 `neoconstruct` 顶层的同名单例。
+    ///
+    /// 该类没有公开的 `#[new]`（用户只能使用预定义单例），因此归约为
+    /// ``(_restore_format_field_descriptor, (self.name,))``，反序列化得到
+    /// 同一个单例对象。
+    fn __reduce__<'py>(&self, py: Python<'py>) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
+        let restore = py
+            .import_bound("neoconstruct._mixin")?
+            .getattr("_restore_format_field_descriptor")?
+            .unbind();
+        let name: Py<PyAny> = self.name.into_py(py);
+        let args = PyTuple::new_bound(py, [name]).into_any().unbind();
+        Ok((restore, args))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -91,7 +113,7 @@ impl FormatFieldDescriptor {
 ///
 /// 失去 `Copy` trait（`Py<PyAny>` 非 Copy），但不影响 frozen 语义——不可变性
 /// 通过 `#[pyclass(frozen)]` 保证。
-#[pyclass(frozen, name = "BytesDescriptor", module = "construct")]
+#[pyclass(frozen, name = "BytesDescriptor", module = "neoconstruct")]
 #[derive(Debug)]
 pub struct BytesDescriptor {
     /// Python 可见属性：长度参数（int 或表达式对象）。
@@ -130,6 +152,15 @@ impl BytesDescriptor {
     fn __repr__(&self, py: Python<'_>) -> String {
         format!("BytesDescriptor(length={:?})", self.length.bind(py))
     }
+
+    /// 支持 pickle：按构造参数 `length` 重建等价描述符。
+    fn __reduce__<'py>(&self, py: Python<'py>) -> (Py<PyAny>, Py<PyAny>) {
+        let cls = py.get_type_bound::<Self>().into_any().unbind();
+        let args = PyTuple::new_bound(py, [self.length.clone_ref(py)])
+            .into_any()
+            .unbind();
+        (cls, args)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -140,7 +171,7 @@ impl BytesDescriptor {
 ///
 /// 在流中读取/写入所有剩余字节。编译器识别此类型后构建
 /// [`crate::nodes::greedy_bytes::GreedyBytesNode`]。
-#[pyclass(frozen, name = "GreedyBytesDescriptor", module = "construct")]
+#[pyclass(frozen, name = "GreedyBytesDescriptor", module = "neoconstruct")]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GreedyBytesDescriptor;
 
@@ -158,6 +189,13 @@ impl GreedyBytesDescriptor {
     /// 返回描述符的 Python 可读表示。
     fn __repr__(&self) -> &'static str {
         "GreedyBytesDescriptor()"
+    }
+
+    /// 支持 pickle：按无参构造重建等价描述符。
+    fn __reduce__<'py>(&self, py: Python<'py>) -> (Py<PyAny>, Py<PyAny>) {
+        let cls = py.get_type_bound::<Self>().into_any().unbind();
+        let args = PyTuple::empty_bound(py).into_any().unbind();
+        (cls, args)
     }
 }
 
@@ -178,7 +216,7 @@ impl GreedyBytesDescriptor {
 /// - `length`：字节长度（必须 > 0，运行时校验）
 /// - `signed`：是否有符号（two's complement）
 /// - `swapped`：是否小端（true = little endian）
-#[pyclass(frozen, name = "BytesIntegerDescriptor", module = "construct")]
+#[pyclass(frozen, name = "BytesIntegerDescriptor", module = "neoconstruct")]
 #[derive(Debug, Clone)]
 pub struct BytesIntegerDescriptor {
     /// Python 可见属性：字节长度。
@@ -219,6 +257,18 @@ impl BytesIntegerDescriptor {
             "BytesIntegerDescriptor(length={}, signed={}, swapped={})",
             self.length, self.signed, self.swapped
         )
+    }
+
+    /// 支持 pickle：按 `(length, signed, swapped)` 构造参数重建等价描述符。
+    fn __reduce__<'py>(&self, py: Python<'py>) -> (Py<PyAny>, Py<PyAny>) {
+        let cls = py.get_type_bound::<Self>().into_any().unbind();
+        let length: Py<PyAny> = self.length.into_py(py);
+        let signed: Py<PyAny> = self.signed.into_py(py);
+        let swapped: Py<PyAny> = self.swapped.into_py(py);
+        let args = PyTuple::new_bound(py, [length, signed, swapped])
+            .into_any()
+            .unbind();
+        (cls, args)
     }
 }
 

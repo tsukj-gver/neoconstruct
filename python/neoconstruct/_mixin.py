@@ -22,7 +22,7 @@ import operator
 import threading
 import weakref
 
-from ._errors import CompilationError, ConstructError
+from ._errors import CompilationError, ConstructError, UnresolvedReferenceError
 
 # ---------------------------------------------------------------------------
 # Rust 扩展导入
@@ -1093,19 +1093,16 @@ def _compile_schema_for_class(cls):
             expr_programs=expr_programs_list,
             bitwise=bitwise,
         )
-    except Exception as e:
-        # 检查是否为前向引用未解析（UnresolvedReference）。
-        # Rust 侧该错误消息含 "unresolved" 或 "未解析"。
-        err_str = str(e)
-        if "unresolved" in err_str.lower() or "未解析" in err_str:
-            # 在安装延迟桩前注入 dataclass 字段配置（回退推导：统一
-            # Optional，缺值错误后移到 build 值使用点）。
-            # _FieldDescriptor 有 __hash__=None（表达式系统），
-            # 若不替换为 dataclasses.field()，@dataclass 会拒绝。
-            _apply_dataclass_field_config(cls, descriptors, schema=None)
-            _install_lazy_stubs(cls)
-        else:
-            raise
+    except UnresolvedReferenceError:
+        # 仅"前向引用未解析"这一专门异常才安装延迟桩；其他异常
+        # （包括消息里恰好含 "unresolved"/"未解析" 的异常）一律重抛，
+        # 不能按错误消息子串猜测错误类型。
+        # 延迟路径的 dataclass 字段配置由 try 之后的统一调用以
+        # schema=None（_install_lazy_stubs 已将 _construct_compiled 置 None）
+        # 完成：回退推导为统一 Optional，缺值错误后移到 build 值使用点。
+        # _FieldDescriptor 有 __hash__=None（表达式系统），若不替换为
+        # dataclasses.field()，@dataclass 会拒绝。
+        _install_lazy_stubs(cls)
 
     # 编译成功：注入 dataclass 字段配置（在编译后、@dataclass 执行前）。
     # init_defaults 三态由编译产物提供（单一事实源＝Rust 侧分类）。
@@ -1353,14 +1350,26 @@ def _is_protocol_descriptor(value):
     覆盖三类：
 
     - StructMixin 子类（嵌套 Struct 引用，类对象本身即描述符）；
-    - Rust pyclass 描述符单例/实例（``__module__`` 历史上设为
-      ``"construct"``，repr 兼容用）；
+    - Rust pyclass 描述符单例/实例（规范模块名 ``neoconstruct``）；
     - Python 侧描述符类实例（``neoconstruct.*`` 模块）。
     """
     if isinstance(value, type) and issubclass(value, StructMixin):
         return True
     module = type(value).__module__ or ""
-    return module == "construct" or module.startswith("neoconstruct")
+    return module.startswith("neoconstruct")
+
+
+def _restore_format_field_descriptor(name):
+    """pickle 还原函数：按名字取回 ``neoconstruct`` 顶层的格式描述符单例。
+
+    ``FormatFieldDescriptor`` 没有公开构造器（用户只能使用 ``Int8ub`` 等
+    模块级单例），其 Rust 侧 ``__reduce__`` 返回本函数与 ``(name,)``。
+    放在 ``_mixin`` 是因为它是 pickle 可引用的普通 Python 函数；按名字
+    取回保证反序列化结果是同一个单例对象。
+    """
+    import neoconstruct
+
+    return getattr(neoconstruct, name)
 
 
 def _reject_dataclasses_field_shadowing(cls):

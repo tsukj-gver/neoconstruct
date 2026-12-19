@@ -44,7 +44,7 @@ use pyo3::types::{PyAny, PyBytes, PyType};
 ///
 /// `CompiledSchema` 是 frozen pyclass，内部 [`Node`] 不可变，可被多线程安全共享
 /// （在 GIL 约束下）。parse/build 调用无副作用，可并发。
-#[pyclass(frozen, name = "CompiledSchema")]
+#[pyclass(frozen, name = "CompiledSchema", module = "neoconstruct")]
 #[derive(Debug)]
 pub struct CompiledSchema {
     /// 执行树根节点（通常是 [`Node::Struct`]）。
