@@ -601,12 +601,16 @@ impl Construct for StructNode {
 
         // 步骤 4：可选 __post_init__（在 dict 填充之后）。
         if self.has_post_init {
-            instance
-                .call_method0("__post_init__")
-                .map_err(|e| ConstructError::Generic {
+            instance.call_method0("__post_init__").map_err(|e| {
+                // 用户语义异常先分类保真：ExplicitError 向上传播（不被降级为
+                // Generic），CancelParsing 由 schema.rs 顶层捕获、parse 返回
+                // None。其余异常（普通 ValueError 等）仍包装为 Generic，
+                // 携带上下文消息与当前 path（与 Adapter 回调同判据）。
+                crate::error::classify_user_pyerr(&e, py).unwrap_or(ConstructError::Generic {
                     message: format!("__post_init__ raised: {}", e),
                     path: path.to_string(),
-                })?;
+                })
+            })?;
         }
 
         // 步骤 5：返回实例（无需 force_setattr——dict 本就是实例的 __dict__）。
