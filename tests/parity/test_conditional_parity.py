@@ -43,7 +43,7 @@ from _helpers.parity import (
 # ---------------------------------------------------------------------------
 # venv 解析（standalone 模式用；pytest 模式下用 conftest.py 的 venv_pair fixture）
 # ---------------------------------------------------------------------------
-# 解析顺序与 conftest.py 一致（详见 README「测试环境变量」）：
+# 解析顺序与 conftest.py 一致（详见 CONTRIBUTING「测试环境变量」）：
 #   环境变量 CRS_PYTHON / PC_PYTHON > 项目内 .venv / .venv-pc > sys.executable
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent  # 项目根
 

@@ -37,7 +37,7 @@ def _venv_python(venv_name: str) -> Path | None:
     return None
 
 
-# 项目内 venv（与 tests/conftest.py 同一约定，详见 README「测试环境变量」）
+# 项目内 venv（与 tests/conftest.py 同一约定，详见 CONTRIBUTING「测试环境变量」）
 _RS_PYTHON = _venv_python(".venv")     # neoconstruct 扩展
 _PY_PYTHON = _venv_python(".venv-pc")  # 原版参考 construct==2.10.70
 

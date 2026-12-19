@@ -40,7 +40,7 @@ from _helpers.runner import BenchConfig, BenchRunner
 
 # ---------------------------------------------------------------------------
 # venv 解析（三级，与 conftest.py 一致）
-# 现行约定（详见 README「测试环境变量」）：
+# 现行约定（详见 CONTRIBUTING「测试环境变量」）：
 #   环境变量 CRS_PYTHON / PC_PYTHON > 项目内 .venv / .venv-pc > sys.executable
 # ---------------------------------------------------------------------------
 _PROJECT_ROOT = _BENCH_DIR.parent  # 项目根

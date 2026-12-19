@@ -36,7 +36,7 @@ _TESTS_DIR = Path(__file__).resolve().parent
 _PROJECT_ROOT = _TESTS_DIR.parent                  # 项目根
 _CRS_PYTHON_DIR = _PROJECT_ROOT / "python"         # python/
 
-# 子进程隔离用的 venv 解析（现行约定，详见仓库 README「测试环境变量」小节）：
+# 子进程隔离用的 venv 解析（现行约定，详见仓库 CONTRIBUTING「测试环境变量」小节）：
 #   1. 环境变量 CRS_PYTHON / PC_PYTHON（CI 与换机覆盖用）
 #   2. 项目根 venv：.venv（neoconstruct 扩展）与
 #      .venv-pc（原版参考 construct==2.10.70）

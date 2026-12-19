@@ -9,6 +9,20 @@
 - [maturin](https://github.com/PyO3/maturin)
 - Node.js 22.12+（用于 commitlint / npm ci）
 
+## 目录结构
+
+```
+.github/          # GitHub Actions：CI 与发布
+Cargo.toml        # Rust crate 清单（仓库根即项目根）
+pyproject.toml    # maturin / Python 包元数据
+src/              # Rust 业务代码（nodes / descriptors / ...）
+python/           # Python 用户面包（import neoconstruct 入口）
+tests/            # Python 单元 / 集成 / parity / 系统测试 + Rust 测试
+bench/            # 性能基准套件（结果本地生成）
+```
+
+> parity 测试对比的参考实现是 `PC_PYTHON` 指向的 venv 中 pip 安装的 `construct==2.10.70`。
+
 ## 本地构建与测试
 
 Windows（PowerShell）：
@@ -37,7 +51,24 @@ cargo clippy --release -- -D warnings
 cargo test
 ```
 
-parity / system 测试需要 `PC_PYTHON`（安装了 `construct==2.10.70` 的参考环境）与 `CRS_PYTHON`（安装了 neoconstruct 的测试环境），详见 README 的“测试环境变量”一节。
+Python 侧测试：
+
+```bash
+python -m pytest tests/ -q
+```
+
+CI 配置见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)。
+
+### 测试环境变量
+
+parity / system 测试需要两个 Python 解释器，通过环境变量指定：
+
+| 变量 | 指向 | 用途 |
+|------|------|------|
+| `PC_PYTHON` | 安装了 `construct==2.10.70` 的 venv 的 python.exe | parity 测试的参考实现（推荐 `.venv-pc`） |
+| `CRS_PYTHON` | 安装了 neoconstruct 扩展的 venv 的 python.exe | system 测试的 neoconstruct 实现（推荐 `.venv`） |
+
+未设置时回退 `sys.executable`（仅当该解释器已装对应包时可用）。换机运行测试前必须设置，否则 system parity 会因找不到参考实现而失败。`CRS_PYTHON` 为历史沿用名，指向 neoconstruct 测试环境；`PC_PYTHON` 指向参考实现 construct 环境。
 
 ## 提交信息规范
 
