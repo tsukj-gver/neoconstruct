@@ -3,6 +3,9 @@
   "version": "0.0.0",
   "private": true,
   "description": "Repository tooling for neoconstruct (commit message linting)",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "scripts": {
     "lint:commit": "commitlint --edit",
     "lint:commits": "commitlint --from origin/main --to HEAD --verbose"

@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Allow release.yml to reuse this workflow as a required test gate.
+  workflow_call:
 
 permissions:
   contents: read
@@ -15,35 +17,105 @@ concurrency:
 jobs:
   commitlint:
     name: Commit messages
+    # NOTE: no job-level `if` here. A skipped job makes a reusable workflow
+    # call report a non-success `needs` result for its caller; instead this
+    # job always runs and the lint script exits 0 for tags (see below).
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: read
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: wagoid/commitlint-github-action@v6
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      # Use the repository's lockfile-pinned commitlint instead of a bundled action copy.
+      - name: Install locked commitlint
+        run: npm ci
+
+      - name: Lint commit messages
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          PUSH_AFTER_SHA: ${{ github.event.after }}
+        run: |
+          set -euo pipefail
+          zero=0000000000000000000000000000000000000000
+
+          # release.yml reuses this workflow on a tag push. There is no commit
+          # range to lint for a tag, so succeed early at STEP level (never by
+          # skipping the job, which would make the caller's `needs` non-success).
+          if [ "${REF_TYPE:-}" = "tag" ] || [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
+            echo "::notice::commitlint skipped for tag ref ${GITHUB_REF:-} (job result stays success)"
+            exit 0
+          fi
+
+          case "$EVENT_NAME" in
+            pull_request)
+              from="$PR_BASE_SHA"
+              to="$PR_HEAD_SHA"
+              ;;
+            push)
+              from="$PUSH_BEFORE_SHA"
+              to="$PUSH_AFTER_SHA"
+              ;;
+            *)
+              echo "::notice::commitlint skipped: unsupported event '$EVENT_NAME'"
+              exit 0
+              ;;
+          esac
+
+          if [ -z "$to" ] || [ "$to" = "$zero" ]; then
+            echo "::notice::commitlint skipped: no head commit (to='$to')"
+            exit 0
+          fi
+
+          # A new branch (or initial push) reports an all-zero "before" SHA.
+          # Fall back to the tip commit only: parent..to when the tip has a
+          # parent, otherwise lint the root commit's message directly.
+          if [ -z "$from" ] || [ "$from" = "$zero" ]; then
+            if git rev-parse --verify --quiet "${to}^" >/dev/null; then
+              from="$(git rev-parse "${to}^")"
+              echo "::notice::'before' is all zeros; falling back to ${from}..${to} (tip commit only)"
+            else
+              echo "::notice::'before' is all zeros and ${to} is a root commit; linting its message directly"
+              git log -1 --format=%B "${to}" | npx --no-install commitlint --verbose
+              exit $?
+            fi
+          fi
+
+          echo "commitlint range: ${from}..${to}"
+          npx --no-install commitlint --from "${from}" --to "${to}" --verbose
 
   rust-checks:
     name: Rust checks (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.13"
 
-      - uses: dtolnay/rust-toolchain@stable
+      # master SHA pinned; toolchain is selected explicitly so the pin stays in
+      # master history (the @stable branch tip is rewritten and not in master).
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (toolchain: stable)
         with:
+          toolchain: stable
           components: rustfmt, clippy
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: .
 
@@ -61,21 +133,24 @@ jobs:
   python-tests:
     name: Python tests (${{ matrix.python-version }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python-version: ["3.10", "3.12", "3.13"]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (toolchain: stable)
+        with:
+          toolchain: stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: .
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: ${{ matrix.python-version }}
 
