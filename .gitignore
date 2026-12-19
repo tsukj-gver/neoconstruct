@@ -1,6 +1,5 @@
 # Rust
 target/
-neoconstruct/Cargo.lock
 
 # DSH 本地 agent 配置
 .dsh/
