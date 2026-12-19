@@ -2987,6 +2987,7 @@ __all__ = [
     "Union",
     "SequenceDescriptor",
     "Sequence",
+    "Renamed",
     "ProcessXorDescriptor",
     "ProcessXor",
     "ProcessRotateLeftDescriptor",
@@ -3305,6 +3306,43 @@ def NoneOf(subcon, invalids):
     return NoneOfDescriptor(subcon, invalids)
 
 
+# ---------------------------------------------------------------------------
+# Renamed：命名字段包装器（Union / Sequence / FocusedSeq 共用）
+# ---------------------------------------------------------------------------
+#
+# 无内部依赖的叶子类，放在本模块（而非 _conditional）以消除
+# _descriptors ⇄ _conditional 的循环依赖。_conditional 顶层从本模块导入
+# Pass、Renamed；``neoconstruct._conditional.Renamed`` 作为重导出保持可用。
+
+
+class Renamed:
+    """命名包装器：为匿名 subcon 添加字段名（用于 Union / Sequence / FocusedSeq）。
+
+    对应 Python construct 的 ``Renamed``（core.py L2014），但 neoconstruct 中
+    仅用于 Union / Sequence / FocusedSeq 的字段命名（不作为通用 Adapter）。
+
+    通过 ``Renamed(name, subcon)`` 直接创建（Sequence 也可用关键字参数
+    ``Sequence(name=subcon)``，内部等价包装为 Renamed）。
+
+    :param name: 字段名（str）。
+    :param subcon: 被包装的子构造器。
+    """
+
+    __slots__ = ("name", "subcon")
+
+    def __init__(self, name, subcon):
+        """初始化 Renamed 包装器。
+
+        :param name: 字段名（str）。
+        :param subcon: 被包装的子构造器。
+        """
+        self.name = name
+        self.subcon = subcon
+
+    def __repr__(self):
+        return "{!r} / {!r}".format(self.name, self.subcon)
+
+
 class UnionDescriptor:
     """``Union(parsefrom, *subcons, **subconskw)`` 描述符。
 
@@ -3324,8 +3362,6 @@ class UnionDescriptor:
         """初始化 Union 描述符。"""
         self.parsefrom = parsefrom
         # 合并位置 + 关键字（关键字 subcon 用 Renamed 包装标记）
-        from ._conditional import Renamed  # 局部 import 避免循环
-
         merged = list(subcons)
         for name, sc in subconskw.items():
             merged.append(Renamed(name, sc))
@@ -3374,8 +3410,6 @@ class SequenceDescriptor:
 
     def __init__(self, *subcons, **subconskw):
         """初始化 Sequence 描述符。"""
-        from ._conditional import Renamed
-
         merged = list(subcons)
         for name, sc in subconskw.items():
             merged.append(Renamed(name, sc))

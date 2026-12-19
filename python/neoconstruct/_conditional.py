@@ -11,15 +11,14 @@ Switch keyfunc 接受 int 常量或字段名表达式（``_FieldDescriptor`` / `
 表达式引用同 Struct 前序字段。
 
 Select / Peek 不吞 ExplicitError，直接传播。
+
+``Renamed`` 定义在无依赖的 ``_descriptors`` 模块（与 ``Pass`` 一起顶层无条件
+导入），本模块将其重导出以保持 ``neoconstruct._conditional.Renamed`` 兼容。
 """
 
+from ._descriptors import Pass, Renamed
 from ._errors import CompilationError
 from ._mixin import _FieldDescriptor, _ExprRef
-
-try:
-    from ._descriptors import Pass
-except ImportError:  # pragma: no cover
-    Pass = None
 
 
 # ---------------------------------------------------------------------------
@@ -115,11 +114,6 @@ def If(condfunc, subcon):
     :param subcon: 条件为真时的子构造器。
     :return: ``IfThenElseDescriptor`` 实例（else=Pass）。
     """
-    if Pass is None:
-        raise ImportError(
-            "Pass descriptor is required for If macro but not available "
-            "(Rust extension not built)"
-        )
     return IfThenElseDescriptor(condfunc, subcon, Pass)
 
 
@@ -284,36 +278,8 @@ def Select(*subcons):
 
 
 # ---------------------------------------------------------------------------
-# FocusedSeqDescriptor / FocusedSeq + Renamed
+# FocusedSeqDescriptor / FocusedSeq（Renamed 定义在 _descriptors，本模块重导出）
 # ---------------------------------------------------------------------------
-
-
-class Renamed:
-    """命名包装器：为匿名 subcon 添加字段名（用于 FocusedSeq / Sequence）。
-
-    对应 Python construct 的 ``Renamed``（core.py L2014），但 neoconstruct 中
-    仅用于 FocusedSeq / Sequence 的字段命名（不作为通用 Adapter）。
-
-    通过 ``Renamed(name, subcon)`` 直接创建（Sequence 也可用关键字参数
-    ``Sequence(name=subcon)``，内部等价包装为 Renamed）。
-
-    :param name: 字段名（str）。
-    :param subcon: 被包装的子构造器。
-    """
-
-    __slots__ = ("name", "subcon")
-
-    def __init__(self, name, subcon):
-        """初始化 Renamed 包装器。
-
-        :param name: 字段名（str）。
-        :param subcon: 被包装的子构造器。
-        """
-        self.name = name
-        self.subcon = subcon
-
-    def __repr__(self):
-        return "{!r} / {!r}".format(self.name, self.subcon)
 
 
 class FocusedSeqDescriptor:
@@ -385,5 +351,6 @@ __all__ = [
     "Select",
     "FocusedSeqDescriptor",
     "FocusedSeq",
+    # 重导出：定义在 _descriptors（避免循环依赖），_conditional.Renamed 兼容保留。
     "Renamed",
 ]
