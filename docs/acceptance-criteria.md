@@ -1,8 +1,8 @@
 # 验收标准
 
-本文定义 neoconstruct 里"一项变更算完成、一个行为算合格"的标准：契约以什么为准、每类变更的检查清单、功能验收矩阵的写法，以及目前尚未满足的验收项。测试如何分层与运行见 [testing.md](testing.md)。
+本文定义 neoconstruct 中“一项变更算完成、一个行为算合格”的标准：契约来源与优先级、每类变更的检查清单、功能验收矩阵的写法，以及目前尚未满足的验收项。测试如何分层与运行见 [testing.md](testing.md)。
 
-## 1. 契约以什么为准
+## 1. 契约来源与优先级
 
 测试与 docstring 曾在事实上充当规范，并出现过漂移。两个仍然可见的例子都在 `Union` 的 docstring（[python/neoconstruct/_descriptors.py](../python/neoconstruct/_descriptors.py)）里：
 

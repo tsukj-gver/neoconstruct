@@ -28,7 +28,7 @@
 
 > 表中新确认的表达式透传、异常子类/BaseException、Context 快照/回滚、VM 32 槽、漏 `@dataclass`、`InitVar`、`sizeof`、`Bytes(2)`、Enum 内部类型双定义、GC 等，现有测试多数没有专门覆盖；它们是当前源码与独立探针的实测结果，详见 [known-issues.md](known-issues.md)。修复后应把这些转成回归测试并更新矩阵。
 
-## 2. 特别容易踩的边界
+## 2. 常见兼容性边界与注意事项
 
 ### `None`、默认值和 build 的边界
 
