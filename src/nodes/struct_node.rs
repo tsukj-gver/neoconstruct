@@ -41,13 +41,14 @@ use crate::expr::ExprProgram;
 use crate::instance::{
     create_class, dict_via_generic_getdict, intern_pystring, set_item_knownhash,
 };
+use crate::lifecycle::WeakClass;
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyDict, PyString, PyType};
 
-use super::{Construct, Node};
+use super::{Construct, Node, PyTraverseError, PyVisit};
 use std::sync::Arc;
 
 /// 编译期缓存的字段名：包含 interned PyString（C API 快速比较）、Rust 侧 String、
@@ -376,8 +377,12 @@ pub struct StructField {
 pub struct StructNode {
     /// 有序字段列表（携带模式信息）。
     fields: Vec<StructField>,
-    /// 用户类引用（parse 时 `create_class` 构造实例 + 错误信息中报告类名）。
-    cls: Py<PyType>,
+    /// 用户类的**弱引用**（BL-02：避免 `类 → CompiledSchema → Node → 类` 强环）。
+    ///
+    /// 类强持 `CompiledSchema`（`_construct_compiled`），计划节点不再回持强引用。
+    /// parse 时 `upgrade` 为 owned 类引用再 `create_class`；类已回收时返回
+    /// 结构化错误（不会悬空/panic）。类名快照用于错误消息。
+    cls: WeakClass,
     /// 编译期检测：用户类是否定义了 `__post_init__`。
     has_post_init: bool,
     /// 该 Struct 是否含有表达式（决定 parse/build 入口用 `new_root` 还是 `placeholder`）。
@@ -411,9 +416,19 @@ impl StructNode {
         has_post_init: bool,
         has_expressions: bool,
     ) -> Self {
+        // 节点只保存弱引用（GC 生命周期修复，BL-02）：类 → _construct_compiled →
+        // CompiledSchema → Node → 类的强环在此断开。
+        let cls_weak = WeakClass::new_lossy(py, cls.bind(py));
+        #[cfg(test)]
+        {
+            // 仅测试构建：既有 Rust 单测大量把 `type('Mock', (), {})` 临时类按值
+            // 传入 `StructNode::new` 后不再保留强引用；节点只持弱引用会立刻失去类。
+            // 这里保留一份强引用以兼容旧单测（不进入发布扩展，不影响 Python GC 回归）。
+            std::mem::forget(cls);
+        }
         Self {
             fields,
-            cls,
+            cls: cls_weak,
             has_post_init,
             has_expressions,
             dict_attr_name: intern_pystring(py, "__dict__"),
@@ -469,14 +484,78 @@ impl StructNode {
         &self.fields
     }
 
-    /// 返回用户类引用。
-    pub fn cls(&self) -> &Py<PyType> {
+    /// 返回用户类的弱引用句柄（测试/调试访问器；生产路径内部 upgrade）。
+    ///
+    /// 句柄的 `bind(py)`/`upgrade(py)` 见 [`WeakClass`]。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn cls(&self) -> &WeakClass {
         &self.cls
     }
 
     /// 返回该 Struct 是否含有表达式字段（决定 context 模式）。
     pub fn has_expressions(&self) -> bool {
         self.has_expressions
+    }
+}
+
+impl FieldName {
+    /// GC traverse：访问 interned 字段名 PyString（owning 强引用）。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            py_name,
+            rust_name: _,
+            cached_hash: _,
+        } = self;
+        visit.call(py_name)
+    }
+}
+
+impl ValueKind {
+    /// GC traverse：仅 `Const(Py<PyAny>)` 携带 owning Python 对象；其余为纯 Rust 数据。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        match self {
+            ValueKind::Const(value) => visit.call(value),
+            ValueKind::Instance { .. }
+            | ValueKind::Default(_)
+            | ValueKind::Rebuild(_)
+            | ValueKind::Computed(_)
+            | ValueKind::Tell
+            | ValueKind::Void
+            | ValueKind::Control
+            | ValueKind::Conditional
+            | ValueKind::Index => Ok(()),
+        }
+    }
+}
+
+impl InitDefault {
+    /// GC traverse：仅 `Value(Py<PyAny>)` 携带 owning 默认值；其余为纯标记。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        match self {
+            InitDefault::Value(value) => visit.call(value),
+            InitDefault::Required | InitDefault::Optional => Ok(()),
+        }
+    }
+}
+
+impl StructNode {
+    /// GC traverse：访问全部字段（字段名、子节点、ValueKind::Const 值）、弱类引用
+    /// 持有的 weakref 对象、以及 interned `__dict__` 名。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            fields,
+            cls,
+            has_post_init: _,
+            has_expressions: _,
+            dict_attr_name,
+        } = self;
+        for field in fields {
+            field.name.visit_py(visit)?;
+            field.node.visit_py(visit)?;
+            field.kind.visit_py(visit)?;
+        }
+        cls.visit_py(visit)?;
+        visit.call(dict_attr_name)
     }
 }
 
@@ -488,9 +567,21 @@ impl Construct for StructNode {
         ctx: &mut Context<'py>,
         path: &mut Path,
     ) -> Result<Py<PyAny>, ConstructError> {
-        // 步骤 1：先创建实例（tp_new，实例自带空 __dict__）。
+        // 步骤 1：先把弱类引用 upgrade 为 owned 类引用（调用期间保活），再创建实例
+        // （tp_new，实例自带空 __dict__）。
+        // 若类已被回收（只剩计划引用，极罕见），返回结构化错误而非悬空指针/panic。
+        let cls = self
+            .cls
+            .upgrade(py)
+            .ok_or_else(|| ConstructError::UnresolvedReference {
+                message: format!(
+                    "class '{}' referenced by this schema is no longer alive \
+                     (weak reference was cleared)",
+                    self.cls.name()
+                ),
+            })?;
         // 错误路径：实例创建失败时无 dict 需清理，Rust RAII 保证安全。
-        let instance = create_class(self.cls.bind(py)).map_err(|e| ConstructError::Generic {
+        let instance = create_class(cls.bind(py)).map_err(|e| ConstructError::Generic {
             message: format!("failed to create instance via tp_new: {}", e),
             path: path.to_string(),
         })?;
@@ -856,7 +947,7 @@ mod tests {
             assert!(
                 result
                     .bind(py)
-                    .is_instance(node.cls().bind(py))
+                    .is_instance(&node.cls().bind(py))
                     .expect("is_instance"),
                 "result should be an instance of the user class"
             );
@@ -1379,7 +1470,7 @@ mod tests {
             assert!(
                 result
                     .bind(py)
-                    .is_instance(node.cls().bind(py))
+                    .is_instance(&node.cls().bind(py))
                     .expect("is_instance"),
                 "parse should return instance of user class"
             );

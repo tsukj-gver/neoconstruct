@@ -47,6 +47,7 @@
 //!
 //! 永远返回 `Err`（对齐 Python L2703-2704）。
 
+use super::{PyTraverseError, PyVisit};
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::expr::{eval_expr_int, ExprProgram};
@@ -279,6 +280,22 @@ impl RepeatUntilNode {
 // ---------------------------------------------------------------------------
 // Construct impl
 // ---------------------------------------------------------------------------
+
+impl RepeatUntilNode {
+    /// GC traverse：访问 inner 子树与 element_field_name（interned PyString）。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            inner,
+            terminator: _,
+            element_field_idx: _,
+            element_field_name,
+            index_field_indices: _,
+            discard: _,
+        } = self;
+        inner.visit_py(visit)?;
+        visit.call(element_field_name)
+    }
+}
 
 impl super::Construct for RepeatUntilNode {
     fn parse<'py>(

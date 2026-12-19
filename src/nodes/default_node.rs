@@ -22,7 +22,7 @@ use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 use crate::nodes::Node;
 
 /// 默认值字段节点：build 时 obj 为 None 则用 value 表达式求值。
@@ -74,6 +74,14 @@ impl DefaultNode {
     /// 返回默认值表达式的引用。
     pub fn value(&self) -> &ExprProgram {
         &self.value
+    }
+}
+
+impl DefaultNode {
+    /// GC traverse：访问 inner 子树（value 为 ExprProgram，无 Py 引用）。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self { inner, value: _ } = self;
+        inner.visit_py(visit)
     }
 }
 

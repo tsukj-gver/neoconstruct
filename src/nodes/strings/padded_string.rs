@@ -12,6 +12,7 @@ use crate::expr::eval_expr_int;
 use crate::nodes::bytes::BytesLength;
 use crate::nodes::strings::encoding::Encoding;
 use crate::nodes::strings::rstrip_pad;
+use crate::nodes::{PyTraverseError, PyVisit};
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
@@ -116,6 +117,18 @@ impl PaddedStringNode {
                 Ok(n as usize)
             }
         }
+    }
+}
+
+impl PaddedStringNode {
+    /// GC traverse：length 为常量或 ExprProgram，encoding/pad 为 Rust 数据，无 Py 引用。
+    pub(crate) fn visit_py(&self, _visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            length: _,
+            encoding: _,
+            pad: _,
+        } = self;
+        Ok(())
     }
 }
 

@@ -26,7 +26,7 @@ use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 
 /// XOR pad 类型（编译期物化或运行期求值）。
 #[derive(Debug)]
@@ -68,6 +68,14 @@ impl ProcessXorNode {
     /// 返回 pad 引用。
     pub fn pad(&self) -> &XorPad {
         &self.pad
+    }
+}
+
+impl ProcessXorNode {
+    /// GC traverse：访问 inner 子树（pad 枚举无 owning Py 引用）。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self { inner, pad: _ } = self;
+        inner.visit_py(visit)
     }
 }
 

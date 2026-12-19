@@ -490,24 +490,34 @@ class TestExtractAndCompileExprs:
         assert result == {}
         assert repeat_untils == []
 
-    def test_descriptor_with_int_constant_param_compiles_as_const(self):
-        """``_expr_params`` 含 int 常量 → 编译为单条 Const ExprOp。
+    def test_static_param_int_constant_is_not_compiled(self):
+        """静态参数 ``length`` 的 int 常量不是 ExprSite → 不生成 ExprProgram（DEC-13）。
 
-        规则：int 常量也包装为单条 Const。
-        DefaultDescriptor.value / CheckDescriptor.func 需要 ExprProgram。
+        如 ``Bytes(2)`` 的 2 留在描述符中供 Rust 直接读取；常量参数不得把
+        字段从 Required 变成表达式派生 Optional（FR-EXPR-13）。
         """
         desc = _MockExprParamsDescriptor({"length": 4})
         result, _ = _extract_and_compile_exprs(desc, {}, "test")
-        assert result == {"length": [("const", 4)]}
+        assert result == {}
+
+    def test_expr_cond_int_constant_is_compiled_as_const(self):
+        """条件参数 ``cond`` 的 int 常量按表达式 Const 编译（Rust 只把 bool 当静态）。"""
+        desc = _MockExprParamsDescriptor({"cond": 1})
+        result, _ = _extract_and_compile_exprs(desc, {}, "test")
+        assert result == {"cond": [("const", 1)]}
 
     def test_descriptor_with_int_constant_zero(self):
-        """int 常量 0 编译为 ``[("const", 0)]``（常见用例 ``Default(Byte, 0)``）。"""
-        desc = _MockExprParamsDescriptor({"value": 0})
+        """表达式型参数 ``func`` 的 int 常量仍编译为 ``[("const", 0)]``。
+
+        常见用例 ``Default(Byte, 0)`` / ``Check`` 的 func 是 spec 明确声明的
+        表达式参数（不属于 DEC-13 的静态参数）。
+        """
+        desc = _MockExprParamsDescriptor({"func": 0})
         result, _ = _extract_and_compile_exprs(desc, {}, "test")
-        assert result == {"value": [("const", 0)]}
+        assert result == {"func": [("const", 0)]}
 
     def test_descriptor_with_negative_int_constant(self):
-        """负 int 常量编译为 ``[("const", N)]``。"""
+        """表达式型参数 ``value`` 的负 int 常量编译为 ``[("const", N)]``。"""
         desc = _MockExprParamsDescriptor({"value": -1})
         result, _ = _extract_and_compile_exprs(desc, {}, "test")
         assert result == {"value": [("const", -1)]}
@@ -539,18 +549,15 @@ class TestExtractAndCompileExprs:
         assert result == {"length": [("getint", 0), ("getint", 1), ("add",)]}
 
     def test_descriptor_with_mixed_params(self):
-        """``_expr_params`` 含 int 常量和表达式 → 全部编译（int 为 Const）。"""
+        """``_expr_params`` 含静态 int 常量 + 表达式 → 只编译表达式。"""
         a = field(Int8ub)
         idx_map = {id(a): 0}
         desc = _MockExprParamsDescriptor({
             "length": a,
-            "padding": 4,  # int 常量 → Const ExprOp
+            "padding": 4,  # 静态参数上的 int 常量 → 不编译（DEC-13）
         })
         result, _ = _extract_and_compile_exprs(desc, idx_map, "test")
-        assert result == {
-            "length": [("getint", 0)],
-            "padding": [("const", 4)],
-        }
+        assert result == {"length": [("getint", 0)]}
 
     def test_descriptor_with_multiple_expr_params(self):
         """``_expr_params`` 含多个表达式参数 → 全部编译。"""

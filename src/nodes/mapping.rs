@@ -24,7 +24,7 @@ use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 
 /// 通用对象映射节点：subcon 对象 ↔ 任意对象（key/value 可为任意 hashable）。
 ///
@@ -63,6 +63,20 @@ impl MappingNode {
     /// 返回编码映射 dict 引用。
     pub fn encmapping(&self) -> &Py<PyDict> {
         &self.encmapping
+    }
+}
+
+impl MappingNode {
+    /// GC traverse：访问 inner 子树与 decmapping/encmapping。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            inner,
+            decmapping,
+            encmapping,
+        } = self;
+        inner.visit_py(visit)?;
+        visit.call(decmapping)?;
+        visit.call(encmapping)
     }
 }
 

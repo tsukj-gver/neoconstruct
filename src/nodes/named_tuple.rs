@@ -26,7 +26,7 @@ use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString, PyType};
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 
 /// NamedTuple 字段提取模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +88,24 @@ impl NamedTupleNode {
     /// 返回 field_names 切片。
     pub fn field_names(&self) -> &[Py<PyString>] {
         &self.field_names
+    }
+}
+
+impl NamedTupleNode {
+    /// GC traverse：访问 inner 子树、factory 类与 field_names PyString 列表。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            inner,
+            factory,
+            mode: _,
+            field_names,
+        } = self;
+        inner.visit_py(visit)?;
+        visit.call(factory)?;
+        for name in field_names {
+            visit.call(name)?;
+        }
+        Ok(())
     }
 }
 

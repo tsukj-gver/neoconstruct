@@ -28,7 +28,7 @@ use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 use crate::nodes::Node;
 
 /// 多分支尝试节点（对应 Python construct `Select`，core.py L3830）。
@@ -84,6 +84,17 @@ impl SelectNode {
     /// has_expressions：递归检查任一 subcon 子树（与 Bitwise/Transform 同模式）。
     pub fn has_expressions(&self) -> bool {
         self.subcons.iter().any(|s| s.has_expressions())
+    }
+}
+
+impl SelectNode {
+    /// GC traverse：访问全部候选 subcons 子树。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self { subcons } = self;
+        for subcon in subcons {
+            subcon.visit_py(visit)?;
+        }
+        Ok(())
     }
 }
 

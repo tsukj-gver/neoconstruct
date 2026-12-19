@@ -8,6 +8,7 @@
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::nodes::strings::encoding::Encoding;
+use crate::nodes::{PyTraverseError, PyVisit};
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
@@ -42,6 +43,14 @@ impl GreedyStringNode {
     /// 返回编码。
     pub fn encoding(&self) -> Encoding {
         self.encoding
+    }
+}
+
+impl GreedyStringNode {
+    /// GC traverse：仅有 encoding（Rust 枚举），无 Py 引用。
+    pub(crate) fn visit_py(&self, _visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self { encoding: _ } = self;
+        Ok(())
     }
 }
 

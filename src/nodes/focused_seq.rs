@@ -25,7 +25,7 @@ use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 
-use super::{Construct, Node};
+use super::{Construct, Node, PyTraverseError, PyVisit};
 
 // ---------------------------------------------------------------------------
 // FocusedSeqField
@@ -147,6 +147,32 @@ impl FocusedSeqNode {
     /// 返回是否含表达式。
     pub fn has_expressions(&self) -> bool {
         self.has_expressions
+    }
+}
+
+impl FocusedSeqField {
+    /// GC traverse：访问可选命名字段（FieldName）与子节点。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self { name, node } = self;
+        if let Some(name) = name {
+            name.visit_py(visit)?;
+        }
+        node.visit_py(visit)
+    }
+}
+
+impl FocusedSeqNode {
+    /// GC traverse：访问全部字段。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            fields,
+            focus_idx: _,
+            has_expressions: _,
+        } = self;
+        for field in fields {
+            field.visit_py(visit)?;
+        }
+        Ok(())
     }
 }
 

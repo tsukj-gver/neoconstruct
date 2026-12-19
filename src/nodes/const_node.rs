@@ -19,7 +19,7 @@ use crate::stream::{BuildStream, ParseStream};
 use pyo3::basic::CompareOp;
 use pyo3::prelude::*;
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 use crate::nodes::Node;
 
 /// 常量字段节点：parse 校验子解析结果 == value；build 用 value（忽略 obj）。
@@ -68,6 +68,15 @@ impl ConstNode {
     /// 返回期望值的引用。
     pub fn value(&self) -> &Py<PyAny> {
         &self.value
+    }
+}
+
+impl ConstNode {
+    /// GC traverse：访问 inner 子树与常量值（value 可为任意 Python 对象，含用户类）。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self { inner, value } = self;
+        inner.visit_py(visit)?;
+        visit.call(value)
     }
 }
 

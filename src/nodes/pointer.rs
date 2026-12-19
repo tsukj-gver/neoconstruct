@@ -38,7 +38,7 @@ use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream, Whence};
 use pyo3::prelude::*;
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 use crate::nodes::Node;
 
 /// 绝对偏移读写节点：seek 到 offset 处理 subcon，再 seek 回原位置。
@@ -144,6 +144,18 @@ impl PointerNode {
         } else {
             Whence::Start
         }
+    }
+}
+
+impl PointerNode {
+    /// GC traverse：访问 subcon 子树（offset 枚举无 owning Py 引用）。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            offset: _,
+            relative: _,
+            subcon,
+        } = self;
+        subcon.visit_py(visit)
     }
 }
 

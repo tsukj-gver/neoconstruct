@@ -16,7 +16,7 @@ use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 
 /// HexDump 显示包装节点：与 HexNode 同模式，仅显示类不同。
 ///
@@ -47,6 +47,18 @@ impl HexDumpNode {
     /// 返回内部子树根节点的引用。
     pub fn inner(&self) -> &Node {
         &self.inner
+    }
+}
+
+impl HexDumpNode {
+    /// GC traverse：访问 inner 子树与显示类引用。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            inner,
+            display_classes,
+        } = self;
+        inner.visit_py(visit)?;
+        display_classes.visit_py(visit)
     }
 }
 

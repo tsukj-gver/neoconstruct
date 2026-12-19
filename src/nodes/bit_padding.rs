@@ -23,7 +23,7 @@ use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 
 // ---------------------------------------------------------------------------
 // BitPaddingNode
@@ -91,6 +91,17 @@ impl BitPaddingNode {
     /// 返回填充 bit 值（0 或 1）。
     pub fn pattern_bit(&self) -> u8 {
         self.pattern_bit
+    }
+}
+
+impl BitPaddingNode {
+    /// GC traverse：仅有长度/pattern bit 等 Rust 标量，无 Py 引用。
+    pub(crate) fn visit_py(&self, _visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            length: _,
+            pattern_bit: _,
+        } = self;
+        Ok(())
     }
 }
 

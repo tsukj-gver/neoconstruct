@@ -24,7 +24,7 @@ use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 
 /// 调试探针节点：parse/build 时打印 path + 可选 stream peek + 可选 context dump。
 ///
@@ -180,6 +180,21 @@ impl ProbeNode {
             .and_then(|b| b.getattr("print"))
             .and_then(|print| print.call1((sep,)));
 
+        Ok(())
+    }
+}
+
+impl ProbeNode {
+    /// GC traverse：访问 inner 子树与可选 into 字段名（interned PyString）。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            into,
+            lookahead: _,
+            path_label: _,
+        } = self;
+        if let Some(name) = into {
+            name.visit_py(visit)?;
+        }
         Ok(())
     }
 }

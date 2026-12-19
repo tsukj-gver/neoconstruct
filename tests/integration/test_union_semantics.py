@@ -120,14 +120,18 @@ class TestUnionBuild:
 class TestUnionValueSemantics:
     """Union 字段值语义（ValueKind 框架 D2/D3 面）。"""
 
-    def test_union_field_instantiation_optional(self):
-        """实例化：可省（u=None）——包装器字段缺省错误时机后移。[基线]"""
+    def test_union_field_instantiation_required(self):
+        """实例化：Union(None, raw=Bytes(2)) 的 Bytes(2) 长度是静态参数，
+        不是 ExprSite（DEC-13）→ 字段保持 Required；旧行为曾因 Const 程序把
+        字段误标为 Optional。显式 u=None 仍在 build 值使用点报缺值错误。"""
 
         @dataclass
         class U(StructMixin):
             u: Any = field(Union(None, raw=Bytes(2)))
 
-        inst = U()
+        with pytest.raises(TypeError):
+            U()
+        inst = U(u=None)
         assert inst.u is None
 
     def test_union_build_missing_value_raises_field_value_missing(self):

@@ -26,6 +26,7 @@
 //! 按 8 位组反序。**仅 length 为 8 倍数时有定义**（否则 Python 抛 ValueError，
 //! neoconstruct 返回 `Integer` 错误）。
 
+use super::{PyTraverseError, PyVisit};
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::path::Path;
@@ -128,6 +129,18 @@ impl BitsIntegerNode {
 // ---------------------------------------------------------------------------
 // Construct impl
 // ---------------------------------------------------------------------------
+
+impl BitsIntegerNode {
+    /// GC traverse：仅有长度/符号/字节序等 Rust 标量，无 Py 引用。
+    pub(crate) fn visit_py(&self, _visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            length: _,
+            signed: _,
+            swapped: _,
+        } = self;
+        Ok(())
+    }
+}
 
 impl super::Construct for BitsIntegerNode {
     fn parse(

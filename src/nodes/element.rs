@@ -36,6 +36,7 @@
 //!
 //! 这是实现细节，不影响用户面一致性。
 
+use super::{PyTraverseError, PyVisit};
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::path::Path;
@@ -87,6 +88,14 @@ impl ElementNode {
 // ---------------------------------------------------------------------------
 // Construct impl
 // ---------------------------------------------------------------------------
+
+impl ElementNode {
+    /// GC traverse：无字段单元节点，不拥有任何 Py 引用。
+    pub(crate) fn visit_py(&self, _visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {} = self;
+        Ok(())
+    }
+}
 
 impl super::Construct for ElementNode {
     fn parse<'py>(

@@ -15,6 +15,7 @@
 //! 的 parse/build 方法。ZigZag 仅多一次 XOR + shift，组合 Node
 //! 会引入额外 dispatch 开销。
 
+use super::{PyTraverseError, PyVisit};
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::nodes::varint::VarIntNode;
@@ -39,6 +40,14 @@ impl ZigZagNode {
 impl Default for ZigZagNode {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl ZigZagNode {
+    /// GC traverse：无字段单元节点，不拥有任何 Py 引用。
+    pub(crate) fn visit_py(&self, _visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {} = self;
+        Ok(())
     }
 }
 

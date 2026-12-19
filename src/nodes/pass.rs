@@ -19,7 +19,7 @@ use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 
 /// No-op 节点：parse 返回 `Py_None`，build 不写字节，sizeof=0。
 ///
@@ -44,6 +44,14 @@ impl PassNode {
     /// 创建一个 `PassNode`（零字段单元结构体）。
     pub fn new() -> Self {
         Self
+    }
+}
+
+impl PassNode {
+    /// GC traverse：无字段单元节点，不拥有任何 Py 引用。
+    pub(crate) fn visit_py(&self, _visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {} = self;
+        Ok(())
     }
 }
 

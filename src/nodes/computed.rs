@@ -27,7 +27,7 @@ use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 
 /// 从表达式计算值。对应 Python construct 的 `Computed`。
 ///
@@ -60,6 +60,14 @@ impl ComputedNode {
     /// 外层表达式环境（修复：此前落到通配 `_ => false`）。
     pub fn has_expressions(&self) -> bool {
         true
+    }
+}
+
+impl ComputedNode {
+    /// GC traverse：仅有 ExprProgram（纯 Rust 数据），无 Py 引用。
+    pub(crate) fn visit_py(&self, _visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self { expr: _ } = self;
+        Ok(())
     }
 }
 

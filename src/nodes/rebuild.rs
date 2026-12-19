@@ -27,7 +27,7 @@ use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 use crate::nodes::Node;
 
 /// build 时重算字段节点。
@@ -84,6 +84,14 @@ impl RebuildNode {
     /// 返回 build 表达式的只读引用（供字段分类 resolve 在 build 方向求值）。
     pub fn func(&self) -> &ExprProgram {
         &self.func
+    }
+}
+
+impl RebuildNode {
+    /// GC traverse：访问 inner 子树（func 为 ExprProgram，无 Py 引用）。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self { inner, func: _ } = self;
+        inner.visit_py(visit)
     }
 }
 

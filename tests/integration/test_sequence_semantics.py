@@ -86,9 +86,10 @@ class TestSequenceSemantics:
         assert parsed.seq == [3, b"ABC"]
         assert SN(seq=[3, b"ABC"]).build() == b"\x03ABC"
 
-    def test_sequence_field_instantiation_follows_composition(self):
-        """实例化：随子树构成——含变长/值提供内层（GreedyBytes/Default）可省
-        （None）；全定长原子内层必填（TypeError）。[基线]"""
+    def test_sequence_field_instantiation_follows_expression_derivation(self):
+        """实例化：只有“子构造树含表达式消费者”才可省（SD 的 Default.value
+        是表达式参数）；常量参数 Bytes(2) 不是 ExprSite，不使字段变 Optional
+        （DEC-13）——SV 与全定长原子的 SF 均保持 Required。"""
 
         @dataclass
         class SV(StructMixin):
@@ -102,8 +103,9 @@ class TestSequenceSemantics:
         class SF(StructMixin):
             items: Any = field(Sequence(Byte, Byte))
 
-        assert SV().items is None
         assert SD().items is None
+        with pytest.raises(TypeError):
+            SV()
         with pytest.raises(TypeError):
             SF()
 

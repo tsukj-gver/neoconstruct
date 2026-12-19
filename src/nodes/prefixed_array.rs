@@ -30,6 +30,7 @@
 //! - **PyList Vec 中转**：用 `Vec<Py<PyAny>>` 收集元素后一次性 `PyList::new_bound`。
 //! - parse 比 ArrayNode 多一次 countfield.parse（~15-30ns）。
 
+use super::{PyTraverseError, PyVisit};
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::path::Path;
@@ -100,6 +101,15 @@ impl PrefixedArrayNode {
 // ---------------------------------------------------------------------------
 // Construct impl
 // ---------------------------------------------------------------------------
+
+impl PrefixedArrayNode {
+    /// GC traverse：访问 countfield 与 inner 子树。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self { countfield, inner } = self;
+        countfield.visit_py(visit)?;
+        inner.visit_py(visit)
+    }
+}
 
 impl super::Construct for PrefixedArrayNode {
     fn parse<'py>(

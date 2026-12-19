@@ -7,6 +7,7 @@
 
 use crate::context::Context;
 use crate::error::ConstructError;
+use crate::nodes::{PyTraverseError, PyVisit};
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
@@ -107,6 +108,20 @@ impl NullTerminatedNode {
     /// has_expressions：递归检查 inner 子树（StructNode 编译期检查用）。
     pub fn has_expressions(&self) -> bool {
         self.inner.has_expressions()
+    }
+}
+
+impl NullTerminatedNode {
+    /// GC traverse：访问 inner 子树（term 为 Rust Vec<u8>，无 Py 引用）。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            inner,
+            term: _,
+            include: _,
+            consume: _,
+            require: _,
+        } = self;
+        inner.visit_py(visit)
     }
 }
 

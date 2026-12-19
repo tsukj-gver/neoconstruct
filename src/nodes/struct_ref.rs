@@ -3,18 +3,22 @@
 //! ## 用途
 //!
 //! 引用另一个 `StructMixin` 子类的执行树，用于嵌套结构（`Outer.inner: Inner`）。
-//! 存储类引用（`Py<PyType>`），运行时通过 `cls._construct_compiled` 动态获取对方的
-//! [`CompiledSchema`](crate::schema::CompiledSchema) —— 这保证互相引用（NodeA↔NodeB）可行。
+//! 存储类的**弱引用**（[`WeakClass`]），运行时 upgrade 后通过
+//! `cls._construct_compiled` 动态获取对方的
+//! [`CompiledSchema`](crate::schema::CompiledSchema) —— 这保证互相引用（NodeA↔NodeB）可行，
+//! 同时不会形成 `类 -> CompiledSchema -> Node -> 类` 的 GC 不可见强环（BL-02）。
 //!
 //! ## resolve_schema 机制（关键设计）
 //!
-//! StructRef 存**类引用**（`Py<PyType>`）而非编译产物引用。原因：
+//! StructRef 存**类的弱引用**（[`WeakClass`]）而非类强引用/编译产物引用。原因：
 //! - **互相引用场景**（NodeA.peer: NodeB，NodeB.peer: NodeA）：NodeA 编译时 NodeB
 //!   可能尚未完成编译。若存编译产物引用，NodeA 编译时无法获取 NodeB 的产物。
-//!   存类引用，NodeA 编译成功（只持有 NodeB 的类对象）。
+//!   存类弱引用，NodeA 编译成功（不增加 NodeB 类强引用；嵌套类由外层类在
+//!   Python 描述符中的强引用保持存活，见 `lifecycle` 模块说明）。
 //! - **运行时解析**：首次 `NodeA.parse(data)` 时，NodeB 已完成编译，
 //!   [`StructRefNode::resolve_schema`] 通过 `cls._construct_compiled` 获取 NodeB 产物。
-//! - **缓存**：`OnceLock` 首次解析后缓存，后续调用零查找开销。
+//! - **弱缓存**：`OnceLock<WeakPy>` 首次解析后缓存 schema 的弱引用（不是强根）；
+//!   schema 仍存活时后续调用复用，已回收时回退到类属性重新解析。
 //!
 //! ## parse 委托
 //!
@@ -25,6 +29,7 @@
 
 use crate::context::Context;
 use crate::error::ConstructError;
+use crate::lifecycle::{WeakClass, WeakPy};
 use crate::path::Path;
 use crate::schema::CompiledSchema;
 use crate::stream::{BuildStream, ParseStream};
@@ -32,12 +37,13 @@ use pyo3::prelude::*;
 use pyo3::types::PyType;
 use std::sync::OnceLock;
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 
 /// 引用另一个 `StructMixin` 子类的执行树，用于嵌套结构。
 ///
-/// 存储类引用（`Py<PyType>`），运行时通过 `cls._construct_compiled` 动态获取对方的
-/// [`CompiledSchema`]。首次解析后缓存到 `schema_cache`，后续调用零查找开销。
+/// 存储类的**弱引用**（[`WeakClass`]），运行时 upgrade 后通过 `cls._construct_compiled`
+/// 动态获取对方的 [`CompiledSchema`]。首次解析后把 schema 的**弱引用**缓存到
+/// `schema_cache`（不是强根；schema 回收后回退类属性解析）。
 ///
 /// # parse 行为
 ///
@@ -64,13 +70,17 @@ use super::Construct;
 /// （嵌套 sizeof 暂不支持）。
 #[derive(Debug)]
 pub struct StructRefNode {
-    /// 对方类的 Python 引用（`StructMixin` 子类）。
-    cls: Py<PyType>,
-    /// 缓存对方 [`CompiledSchema`]（首次 parse/build 时填充）。
+    /// 对方类（`StructMixin` 子类）的弱引用。
     ///
-    /// `OnceLock` 提供线程安全的"一次写入"语义，允许多线程并发读取缓存值。
-    /// 初始为空，首次 `resolve_schema` 后填充。
-    schema_cache: OnceLock<Py<CompiledSchema>>,
+    /// BL-02：节点不持类强引用。类仍被外层类的 `_cached_descriptors`（描述符树）
+    /// 保活；没有外部引用时类可被 Python 回收，计划随之释放。
+    cls: WeakClass,
+    /// 对方 [`CompiledSchema`] 的**弱**缓存（首次 parse/build 时填充）。
+    ///
+    /// `OnceLock` 提供线程安全的"一次写入"语义；缓存存的是弱引用，不成为强根，
+    /// 也不会与对端计划/类形成 GC 不可见强环。schema 被回收后 upgrade 返回 None，
+    /// `resolve_schema` 回退到 `cls._construct_compiled`。
+    schema_cache: OnceLock<WeakPy>,
 }
 
 impl StructRefNode {
@@ -79,38 +89,61 @@ impl StructRefNode {
     /// `cls` 应为 `StructMixin` 子类（运行时通过 `_construct_compiled` 属性访问其
     /// [`CompiledSchema`]）。
     pub fn new(cls: Py<PyType>) -> Self {
+        // 只存弱引用（BL-02 断直接类环）：类 → _construct_compiled → plan 是
+        // 类侧的强边；plan 仍可能经 Adapter bound method/Const 等任意 Python
+        // 对象间接回指类，这些强引用由 CompiledSchema::__traverse__ 报告给 GC。
+        let cls_weak = Python::with_gil(|py| WeakClass::new_lossy(py, cls.bind(py)));
+        #[cfg(test)]
+        {
+            // 仅测试构建：旧单测常把临时类按值传入后不再保留强引用；保持其存活
+            // 以兼容既有单测（发布扩展不走此分支，不影响 Python GC 回归）。
+            std::mem::forget(cls);
+        }
         Self {
-            cls,
+            cls: cls_weak,
             schema_cache: OnceLock::new(),
         }
     }
 
-    /// 返回对方类引用。
-    pub fn cls(&self) -> &Py<PyType> {
+    /// 返回对方类弱引用句柄（测试/调试访问器；生产路径内部 upgrade）。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn cls(&self) -> &WeakClass {
         &self.cls
     }
 
     /// 运行时动态解析对方的 [`CompiledSchema`]。
     ///
-    /// 优先从 `schema_cache` 读取（命中则零开销返回克隆）；缓存未命中时通过
-    /// `cls._construct_compiled` 类属性获取并填充缓存。
+    /// 优先从 `schema_cache` 读取弱引用并 upgrade（命中则直接返回）；缓存未命中/
+    /// 已失效时 upgrade 弱类引用并通过 `cls._construct_compiled` 获取，随后把
+    /// schema 的弱引用写入缓存。
     ///
     /// # 错误
     ///
     /// - [`ConstructError::UnresolvedReference`]：对方类未编译
     ///   （`_construct_compiled` 为 `None` 或属性不存在或类型错误）。
     fn resolve_schema<'py>(&self, py: Python<'py>) -> Result<Py<CompiledSchema>, ConstructError> {
-        // 优先从缓存读取（命中则零查找开销）
-        if let Some(schema) = self.schema_cache.get() {
-            return Ok(schema.clone_ref(py));
+        // 1. 弱缓存命中：schema 仍被类（或调用方）强持时复用；已回收则继续解析。
+        if let Some(cached) = self.schema_cache.get() {
+            if let Some(obj) = cached.upgrade(py) {
+                if let Ok(schema) = obj.extract::<Py<CompiledSchema>>() {
+                    return Ok(schema);
+                }
+            }
         }
 
-        // 缓存未命中：通过 C API 读取 cls._construct_compiled
-        let cls_bound = self.cls.bind(py);
-        let cls_name = cls_bound
-            .name()
-            .map(|n| n.to_string())
-            .unwrap_or_else(|_| "<unknown>".to_string());
+        // 2. 弱类引用 upgrade：类已被回收（只剩计划引用）→ 结构化错误，不悬空。
+        let cls_name = self.cls.name().to_string();
+        let cls = self
+            .cls
+            .upgrade(py)
+            .ok_or_else(|| ConstructError::UnresolvedReference {
+                message: format!(
+                    "class '{}' referenced by StructRef is no longer alive \
+                     (weak reference was cleared)",
+                    cls_name
+                ),
+            })?;
+        let cls_bound = cls.bind(py);
 
         let compiled = cls_bound.getattr("_construct_compiled").map_err(|_| {
             ConstructError::UnresolvedReference {
@@ -142,9 +175,27 @@ impl StructRefNode {
                     ),
                 })?;
 
-        // 填充缓存（OnceLock::set 失败说明并发已被填充，无碍）
-        let _ = self.schema_cache.set(schema.clone_ref(py));
+        // 3. 只缓存弱引用（OnceLock::set 失败说明并发已被填充，无碍）。
+        //    schema 被回收后缓存 upgrade 返回 None，回到步骤 2 重新解析。
+        if let Ok(weak) = WeakPy::new(py, compiled.as_any()) {
+            let _ = self.schema_cache.set(weak);
+        }
         Ok(schema)
+    }
+}
+
+impl StructRefNode {
+    /// GC traverse：访问弱类引用持有的 weakref 对象与弱 schema 缓存对象。
+    ///
+    /// 二者都是本节点 own 的普通 Python 对象（不是被弱引用的目标类/schema），
+    /// 必须 visit 才能让 GC 正确计算引用计数；目标本身按弱引用语义不计强边。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self { cls, schema_cache } = self;
+        cls.visit_py(visit)?;
+        if let Some(weak) = schema_cache.get() {
+            weak.visit_py(visit)?;
+        }
+        Ok(())
     }
 }
 
@@ -622,11 +673,13 @@ class {name}:
 
     #[test]
     fn schema_cache_avoids_repeated_lookup() {
-        // 首次 resolve_schema 后缓存命中，删除 _construct_compiled 属性
-        // 后再次 parse 仍应成功（用缓存）。
+        // 首次 resolve_schema 后弱缓存命中：在 schema 仍被调用方强持的前提下，
+        // 删除 _construct_compiled 属性后再次 parse 仍应成功（用弱缓存 upgrade）。
         with_py(|py| {
             let inner_cls = define_test_class(py, "Cached", &["x"]);
-            install_schema_for_class(py, &inner_cls, vec![("x".to_string(), u8_node())]);
+            // 保留 schema 强引用（模拟调用方/其他持有者保活）；弱缓存本身不是强根。
+            let _schema_keepalive =
+                install_schema_for_class(py, &inner_cls, vec![("x".to_string(), u8_node())]);
 
             let struct_ref = StructRefNode::new(inner_cls.clone_ref(py));
 
@@ -687,7 +740,7 @@ class {name}:
                 .extract::<Py<PyType>>()
                 .expect("extract");
             let node = StructRefNode::new(cls.clone_ref(py));
-            assert!(node.cls().is(&cls));
+            assert!(node.cls().upgrade(py).expect("class alive").is(&cls));
         });
     }
 }

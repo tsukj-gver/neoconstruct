@@ -19,7 +19,7 @@ use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 
 /// 断言检查节点：parse/build 求值表达式，非真抛 CheckError。
 ///
@@ -47,6 +47,14 @@ impl CheckNode {
     /// 返回断言表达式的引用。
     pub fn func(&self) -> &ExprProgram {
         &self.func
+    }
+}
+
+impl CheckNode {
+    /// GC traverse：仅有 ExprProgram（纯 Rust 数据），无 Py 引用。
+    pub(crate) fn visit_py(&self, _visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self { func: _ } = self;
+        Ok(())
     }
 }
 

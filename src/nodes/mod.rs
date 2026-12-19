@@ -122,6 +122,7 @@ use probe::ProbeNode;
 use process_rotate_left::ProcessRotateLeftNode;
 use process_xor::{ProcessXorNode, XorPad};
 use pyo3::prelude::*;
+pub(crate) use pyo3::pyclass::{PyTraverseError, PyVisit};
 use raw_copy::RawCopyNode;
 use rebuild::RebuildNode;
 use repeat_until::RepeatUntilNode;
@@ -533,10 +534,90 @@ impl Node {
             Node::ProcessXor(p) => {
                 p.inner().has_expressions() || matches!(p.pad(), XorPad::Expr(_))
             }
-            // ProcessRotateLeft 恒含 amount/group 表达式。
-            Node::ProcessRotateLeft(_) => true,
+            // ProcessRotateLeft：amount/group 均为单条 Const 且 inner 无表达式 → false；
+            // 任一为运行期表达式（字段引用）或 inner 含表达式 → true（与 Aligned 同型）。
+            Node::ProcessRotateLeft(p) => p.has_expressions(),
             // NamedTuple 递归检查 inner（与 Subconstruct 同模式）。
             Node::NamedTuple(n) => n.inner().has_expressions(),
+        }
+    }
+
+    /// GC traverse：穷尽访问本节点（及其子树）拥有的全部 Python 强引用。
+    ///
+    /// 供 `CompiledSchema::__traverse__` 调用。与 [`Node::has_expressions`] 一样
+    /// 使用**无通配**的 match：新增节点变体时编译器会强制在此声明它的
+    /// owning Py 引用/子节点访问方式，避免 GC 漏报（漏报会导致 refcount under-count
+    /// 继续泄漏）。
+    ///
+    /// 约定：各节点 `visit_py` 用不带 `..` 的结构体解构列出全部字段，新增
+    /// owning Py 字段同样会编译失败提醒补充 visit；`visit.call` 只登记引用，
+    /// 不获取 GIL、不创建/销毁引用（`__traverse__` 内禁止 GIL 操作）。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        match self {
+            // ===== 无 owning Python 引用、也无子节点的叶子节点（各自显式实现 visit_py） =====
+            Node::FormatField(n) => n.visit_py(visit),
+            Node::Bytes(n) => n.visit_py(visit),
+            Node::GreedyBytes(n) => n.visit_py(visit),
+            Node::Tell(n) => n.visit_py(visit),
+            Node::Computed(n) => n.visit_py(visit),
+            Node::BitsInteger(n) => n.visit_py(visit),
+            Node::BitPadding(n) => n.visit_py(visit),
+            Node::Padding(n) => n.visit_py(visit),
+            Node::Index(n) => n.visit_py(visit),
+            Node::StopIf(n) => n.visit_py(visit),
+            Node::Element(n) => n.visit_py(visit),
+            Node::Pass(n) => n.visit_py(visit),
+            Node::VarInt(n) => n.visit_py(visit),
+            Node::ZigZag(n) => n.visit_py(visit),
+            Node::BytesInteger(n) => n.visit_py(visit),
+            Node::CString(n) => n.visit_py(visit),
+            Node::GreedyString(n) => n.visit_py(visit),
+            Node::PaddedString(n) => n.visit_py(visit),
+            Node::Seek(n) => n.visit_py(visit),
+            Node::Check(n) => n.visit_py(visit),
+            Node::Terminated(n) => n.visit_py(visit),
+
+            // ===== 复合/包装/持有 Py 对象的节点（逐节点 visit_py） =====
+            Node::Struct(s) => s.visit_py(visit),
+            Node::StructRef(r) => r.visit_py(visit),
+            Node::Bitwise(b) => b.visit_py(visit),
+            Node::Bytewise(b) => b.visit_py(visit),
+            Node::Transform(t) => t.visit_py(visit),
+            Node::Array(a) => a.visit_py(visit),
+            Node::GreedyRange(g) => g.visit_py(visit),
+            Node::PrefixedArray(p) => p.visit_py(visit),
+            Node::RepeatUntil(r) => r.visit_py(visit),
+            Node::Subconstruct(s) => s.visit_py(visit),
+            Node::Peek(p) => p.visit_py(visit),
+            Node::RawCopy(r) => r.visit_py(visit),
+            Node::Rebuild(r) => r.visit_py(visit),
+            Node::AdapterCallback(a) => a.visit_py(visit),
+            Node::PascalString(p) => p.visit_py(visit),
+            Node::NullTerminated(n) => n.visit_py(visit),
+            Node::NullStripped(n) => n.visit_py(visit),
+            Node::IfThenElse(i) => i.visit_py(visit),
+            Node::Switch(s) => s.visit_py(visit),
+            Node::Select(s) => s.visit_py(visit),
+            Node::FocusedSeq(f) => f.visit_py(visit),
+            Node::Pointer(p) => p.visit_py(visit),
+            Node::Prefixed(p) => p.visit_py(visit),
+            Node::Const(c) => c.visit_py(visit),
+            Node::Default(d) => d.visit_py(visit),
+            Node::Aligned(a) => a.visit_py(visit),
+            Node::Hex(h) => h.visit_py(visit),
+            Node::HexDump(h) => h.visit_py(visit),
+            Node::Checksum(c) => c.visit_py(visit),
+            Node::Probe(p) => p.visit_py(visit),
+            Node::Enum(e) => e.visit_py(visit),
+            Node::FlagsEnum(f) => f.visit_py(visit),
+            Node::Mapping(m) => m.visit_py(visit),
+            Node::OneOf(o) => o.visit_py(visit),
+            Node::NoneOf(n) => n.visit_py(visit),
+            Node::Union(u) => u.visit_py(visit),
+            Node::Sequence(s) => s.visit_py(visit),
+            Node::ProcessXor(p) => p.visit_py(visit),
+            Node::ProcessRotateLeft(p) => p.visit_py(visit),
+            Node::NamedTuple(n) => n.visit_py(visit),
         }
     }
 }

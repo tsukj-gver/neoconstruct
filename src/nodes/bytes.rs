@@ -13,6 +13,7 @@
 //! build 时接受 bytes-like 输入（`bytes` / `bytearray` / `memoryview`，
 //! 语义等同 `bytes`）；int / str 等其他类型拒绝。
 
+use super::{PyTraverseError, PyVisit};
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::expr::{eval_expr_int, ExprProgram};
@@ -127,6 +128,14 @@ impl BytesNode {
 // ---------------------------------------------------------------------------
 // Construct impl
 // ---------------------------------------------------------------------------
+
+impl BytesNode {
+    /// GC traverse：length 为常量或 ExprProgram，无 Py 引用。
+    pub(crate) fn visit_py(&self, _visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self { length: _ } = self;
+        Ok(())
+    }
+}
 
 impl super::Construct for BytesNode {
     fn parse(

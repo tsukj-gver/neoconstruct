@@ -17,6 +17,7 @@
 //! `Int8ub.build(300)` 返回 `FormatFieldError`（300 超出 u8 范围），
 //! `Int8ub.build(-1)` 同样返回 `FormatFieldError`（无符号不接受负数）。
 
+use super::{PyTraverseError, PyVisit};
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::path::Path;
@@ -297,6 +298,17 @@ impl FormatFieldNode {
 // ---------------------------------------------------------------------------
 // Construct impl
 // ---------------------------------------------------------------------------
+
+impl FormatFieldNode {
+    /// GC traverse：仅有格式枚举/长度等 Rust 标量，无 Py 引用。
+    pub(crate) fn visit_py(&self, _visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            format: _,
+            length: _,
+        } = self;
+        Ok(())
+    }
+}
 
 impl super::Construct for FormatFieldNode {
     fn parse(

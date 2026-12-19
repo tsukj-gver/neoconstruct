@@ -27,6 +27,7 @@
 //! 所有整数相关错误统一用 [`ConstructError::Integer`]（对应 Python `IntegerError`），
 //! 与 `core.py:1248-1267` 对齐。
 
+use super::{PyTraverseError, PyVisit};
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::path::Path;
@@ -85,6 +86,18 @@ impl BytesIntegerNode {
     /// 是否小端。
     pub fn swapped(&self) -> bool {
         self.swapped
+    }
+}
+
+impl BytesIntegerNode {
+    /// GC traverse：仅有长度/符号/字节序等 Rust 标量，无 Py 引用。
+    pub(crate) fn visit_py(&self, _visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            length: _,
+            signed: _,
+            swapped: _,
+        } = self;
+        Ok(())
     }
 }
 

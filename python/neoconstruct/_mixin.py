@@ -15,10 +15,18 @@
 
 关键约束：``__init_subclass__`` 在 ``@dataclass`` **之前**执行，因此不能
 依赖 ``__dataclass_fields__``（尚不存在），从类体原始属性提取字段信息。
+
+表达式参数（spec 明确声明的表达式型参数，其 int 常量也编译为 Const
+ExprProgram）：``func``、``value``、``start``、``end``、``cond``。
+``RepeatUntil.terminator`` 由专门的 RepeatUntil 编译分支按表达式处理。
+其余 ``_expr_params`` 参数（``length``、``count``、``modulus``、``at``、
+``offset`` 等）上的 int 常量是编译期静态参数，不是 ExprSite（DEC-13）。
 """
 
 import dataclasses
+import inspect
 import operator
+import re
 import threading
 import weakref
 
@@ -597,11 +605,41 @@ _EXPR_SLOT_NAMES = (
 # 槽位值守卫：这些类型的值不可能是子描述符（常量叶子），直接跳过。
 _EXPR_SLOT_LEAF_TYPES = (bool, int, float, str, bytes)
 
+# ``_expr_params`` 中“参数值本身是表达式”的参数名（spec 明确声明的表达式参数）。
+# 这些参数上的 int 常量是合法表达式（编译为单条 Const ExprProgram），
+# 例如 Default(Byte, 0).value / Rebuild(Byte, 5).func / Computed(42).func /
+# Check(1).func / Checksum(..., start=0, end=4) 的 StreamRange 表达式 /
+# IfThenElse(1, ...) / StopIf(1) 的 cond（int 条件按表达式 Const 求值；
+# Rust 编译期只把 Python bool 当作静态条件）。
+# 说明：在 ConstructorSpec/ExprSite 注册表落地前，这里以参数名区分表达式型参数
+# 与静态参数（同一批描述符现行协议）；新增表达式型参数时必须同步登记。
+# 其余参数（length/count/modulus/at/offset/pad/amount/group…）上的 int 常量
+# 是“静态参数”：不生成 ExprProgram，也不是 ExprSite（DEC-13）。注意
+# RepeatUntil.terminator 仍是 ExprSite，但它由专门的 RepeatUntil 分支
+# （_collect_exprs_from_node 的 ru_cls 路径）编译，不经过此参数名清单。
+_EXPR_VALUE_PARAM_NAMES = frozenset({"func", "value", "start", "end", "cond"})
+
+
+def _is_static_int_param(param_name, param_value):
+    """``_expr_params`` 中的这个 int 常量是否是静态参数（不生成 ExprProgram）。
+
+    静态参数上的整型常量留在描述符中供 Rust 侧直接读取（如 Bytes(2) 的
+    ``length``、Array(2, X) 的 ``count``、Bitwise 内 BitsInteger(8) 的
+    ``length``）。只有字段引用/表达式 AST（或 ``_EXPR_VALUE_PARAM_NAMES``
+    明确声明的表达式参数）才构成站点（DEC-13 / FR-EXPR-13）。
+    """
+    if param_name in _EXPR_VALUE_PARAM_NAMES:
+        return False
+    return isinstance(param_value, int) and not isinstance(param_value, bool)
+
 
 def _compile_expr_param_value(param_value, field_index_map, field_name):
     """编译单个 ``_expr_params`` 参数值为 ExprOp 指令列表。
 
     :param param_value: 参数值（FieldRef/ExprRef、预编译 ops list 或 int 常量）。
+                        int 常量只应在调用方判定为“表达式型参数”时传入
+                        （见 ``_is_static_int_param``）；静态参数的 int 常量
+                        在调用前已跳过。
     :param field_index_map: ``{id(descriptor): field_index}``。
     :param field_name: 字段名（用于错误信息）。
     :return: ExprOp 指令元组列表；不可编译的常量值（bytes/str 等，留在描述符
@@ -616,10 +654,9 @@ def _compile_expr_param_value(param_value, field_index_map, field_name):
         return param_value
     if isinstance(param_value, int) and not isinstance(param_value, bool):
         # int 常量编译为单条 Const ExprOp。
-        # DefaultDescriptor.value / CheckDescriptor.func 需要 ExprProgram
-        # （int 常量也包装为单条 Const）。
-        # BytesDescriptor.length 的常量路径由 Rust 侧直接从描述符读取，
-        # 此处的 ExprProgram 冗余但无害（Rust 优先 extract::<usize>）。
+        # 仅表达式型参数会走到这里（DefaultDescriptor.value /
+        # CheckDescriptor.func 等需要 ExprProgram）；静态参数（如
+        # BytesDescriptor.length）的 int 常量已在调用方跳过（DEC-13）。
         return [("const", param_value)]
     # 其他常量值（bytes/str）不编译（留在描述符中供 Rust 侧读取）
     return None
@@ -695,7 +732,13 @@ def _collect_exprs_from_node(node, field_index_map, field_name, out,
     ``.terminator``，保证延迟重编译路径幂等；任意深度的 RU 都记入
     ``repeat_untils`` 供 ``_finalize_repeat_until`` 注入。
     """
-    if isinstance(node, (_FieldDescriptor, _ExprRef)) or isinstance(node, type):
+    if isinstance(node, (_FieldDescriptor, _ExprRef)):
+        return
+    if isinstance(node, type):
+        # 嵌套 StructMixin 类引用（字段类型）：在宿主类编译期校验其声明协议，
+        # 避免内层类缺 @dataclass 时由 StructRef 直接进入 Rust 而绕过首次使用校验。
+        if issubclass(node, StructMixin):
+            _ensure_declaration_protocol(node)
         return
     node_id = id(node)
     if node_id in seen:
@@ -717,6 +760,10 @@ def _collect_exprs_from_node(node, field_index_map, field_name, out,
         expr_params = getattr(node, "_expr_params", None)
         if expr_params:
             for param_name, param_value in expr_params.items():
+                if _is_static_int_param(param_name, param_value):
+                    # DEC-13：静态参数的编译期整型常量不是 ExprSite，留在描述符
+                    # 中供 Rust 直接读取（不生成 ExprProgram / 不置 expr_derived）。
+                    continue
                 ops = _compile_expr_param_value(
                     param_value, field_index_map, field_name
                 )
@@ -1187,6 +1234,7 @@ def _install_lazy_stubs(cls):
     @classmethod
     def _lazy_parse(cls_, data):
         """延迟 parse 桩：首次调用时重试编译，然后执行 parse。"""
+        _ensure_declaration_protocol(cls_)
         _retry_compile()
         schema = cls_._construct_compiled
         if schema is None:
@@ -1198,6 +1246,7 @@ def _install_lazy_stubs(cls):
 
     def _lazy_build(self):
         """延迟 build 桩：首次调用时重试编译，然后执行 build。"""
+        _ensure_declaration_protocol(type(self))
         _retry_compile()
         schema = type(self)._construct_compiled
         if schema is None:
@@ -1267,6 +1316,7 @@ class StructMixin:
         super().__init_subclass__(**kwargs)
         _reject_struct_subclassing(cls)
         _reject_dataclasses_field_shadowing(cls)
+        _validate_declaration_pre_dataclass(cls)
         _compile_schema_for_class(cls)
 
     @classmethod
@@ -1279,8 +1329,13 @@ class StructMixin:
 
         :param data: 待解析的字节数据。
         :return: 本类的实例，字段值从 ``data`` 中解析得到。
+        :raises CompilationError: 声明协议违规（缺 @dataclass、InitVar、带参
+                                  ``__post_init__``、slots）；在首次 parse 前校验。
         :raises ConstructError: 编译未完成或解析失败（字节不足、格式错误等）。
+
+        声明契约：parse 绕过 ``__init__``，只调用无参 ``__post_init__()``。
         """
+        _ensure_declaration_protocol(cls)
         schema = cls._construct_compiled
         if schema is None:
             raise ConstructError(
@@ -1297,8 +1352,10 @@ class StructMixin:
         直接写入输出缓冲区。
 
         :return: 构建的字节数据。
+        :raises CompilationError: 声明协议违规（同 ``parse``，首次 build 前校验）。
         :raises ConstructError: 编译未完成或构建失败（属性缺失、类型错误等）。
         """
+        _ensure_declaration_protocol(type(self))
         schema = type(self)._construct_compiled
         if schema is None:
             raise ConstructError(
@@ -1370,6 +1427,179 @@ def _restore_format_field_descriptor(name):
     import neoconstruct
 
     return getattr(neoconstruct, name)
+
+
+# ---------------------------------------------------------------------------
+# 声明协议校验（DEC-14 / FR-DESC-14 / AC-DESC-14）
+#
+# StructMixin.__init_subclass__ 早于 @dataclass 执行，因此分两阶段校验：
+#
+# 1. 编译期（_validate_declaration_pre_dataclass）：类体已可见，可立即拒绝
+#    InitVar 与带参 __post_init__。@dataclass(slots=True) 会重建类并再次触发
+#    __init_subclass__，由 compile_schema 的 __slots__ 检查在类定义时拒绝。
+# 2. 首次 parse/build 前（_ensure_declaration_protocol）：@dataclass 已执行，
+#    可检查类的 __dataclass_fields__，拒绝缺 @dataclass / 残余违规形态。
+# ---------------------------------------------------------------------------
+
+# 已通过声明协议校验的类（WeakSet：不阻止用户类被 GC 回收）。
+_declaration_validated_classes = weakref.WeakSet()
+
+_FIELD_INITVAR = getattr(dataclasses, "_FIELD_INITVAR", None)
+
+
+def _annotation_is_initvar(annotation):
+    """注解（实际类型对象或 PEP 563 字符串）是否表示 ``dataclasses.InitVar``。"""
+    if annotation is dataclasses.InitVar:
+        return True
+    try:
+        if isinstance(annotation, dataclasses.InitVar):
+            return True
+    except TypeError:  # pragma: no cover - 防御性：InitVar 非类时忽略
+        pass
+    if isinstance(annotation, str):
+        # "InitVar[int]" / "dataclasses.InitVar[int]"；\b 避免匹配 *InitVar*Like 名称。
+        return re.search(r"\bInitVar\b", annotation) is not None
+    return False
+
+
+def _post_init_missing_required_args(cls):
+    """``self.__post_init__()`` 无参调用时缺失的必需参数名；可无参调用返回空列表。
+
+    不能只看 ``getattr(cls, "__post_init__")`` 的签名：类访问 staticmethod 得到
+    底层函数（不绑定 self），classmethod 得到已绑定 cls 的方法，普通函数则仍是
+    未绑定函数。必须用 ``inspect.getattr_static`` 取原始描述符，按实际的
+    instance/class 绑定语义检查调用 ``self.__post_init__()`` 是否成立：
+
+    - 普通函数 / 未绑定方法描述符：实例调用自动绑定 self；
+    - ``staticmethod``：不绑定，按 ``func()`` 检查；
+    - ``classmethod``：绑定 cls，按 ``func(cls)`` 检查；
+    - 已绑定方法对象：不再绑定，按 ``func()`` 检查；
+    - 其他 callable：无法通用模拟绑定，保守接受 ``()`` 或占位实例调用。
+    """
+    try:
+        raw = inspect.getattr_static(cls, "__post_init__")
+    except AttributeError:
+        return []
+
+    if isinstance(raw, staticmethod):
+        func = raw.__func__
+        bound_args_list = [()]
+    elif isinstance(raw, classmethod):
+        func = raw.__func__
+        bound_args_list = [(cls,)]
+    elif inspect.ismethod(raw):
+        # 类属性里存放的已绑定方法：调用时不再自动传入 self/cls。
+        func = raw
+        bound_args_list = [()]
+    elif inspect.isfunction(raw) or inspect.ismethoddescriptor(raw):
+        # 普通函数 / 方法描述符：经实例调用时自动绑定 self（用占位对象检查）。
+        func = raw
+        bound_args_list = [(None,)]
+    else:
+        # 其他 callable / 自定义描述符：无法通用模拟绑定；保守地接受
+        # “() 或占位实例”任一可调用的情况（不误伤合法 callable 对象）。
+        # staticmethod/classmethod 已在上面精确处理，不会走此宽松分支。
+        try:
+            func = raw.__get__(None, cls)
+        except Exception:
+            func = raw
+        if not callable(func):
+            return []
+        bound_args_list = [(), (None,)]
+
+    try:
+        sig = inspect.signature(func)
+    except (TypeError, ValueError):
+        # 无法取签名（如 C 实现）时不误拒。
+        return []
+
+    for bound_args in bound_args_list:
+        try:
+            sig.bind(*bound_args)
+            return []
+        except TypeError:
+            continue
+
+    # 用一个绑定候选的实参个数，报告缺失的必需参数名。
+    bound_args = bound_args_list[0]
+    params = list(sig.parameters.values())[len(bound_args):]
+    missing = []
+    for param in params:
+        if param.default is inspect.Parameter.empty and param.kind not in (
+            inspect.Parameter.VAR_POSITIONAL,
+            inspect.Parameter.VAR_KEYWORD,
+        ):
+            missing.append(param.name)
+    return missing or [p.name for p in params] or ["__post_init__"]
+
+
+def _initvar_compilation_error(cls, field_name):
+    return CompilationError(
+        "类 '{}' 的字段 '{}' 使用了 dataclasses.InitVar，不支持："
+        "StructMixin 的 parse 绕过 __init__，无法提供 InitVar 伪字段的值。"
+        "请改用普通字段/计算字段（如 Computed），或把初始化逻辑移到类外。".format(
+            cls.__name__, field_name
+        )
+    )
+
+
+def _post_init_compilation_error(cls, missing):
+    return CompilationError(
+        "类 '{}' 的 __post_init__ 需要参数（{}），不支持：parse 只调用无参 "
+        "__post_init__()（绕过 __init__）。请为这些参数提供默认值，"
+        "或把必需参数的逻辑移到类外。".format(cls.__name__, ", ".join(missing))
+    )
+
+
+def _validate_declaration_pre_dataclass(cls):
+    """编译期（@dataclass 之前）即可判定的声明协议检查：InitVar / 带参 post-init。"""
+    annotations = cls.__dict__.get("__annotations__", None) or {}
+    for field_name, annotation in annotations.items():
+        if _annotation_is_initvar(annotation):
+            raise _initvar_compilation_error(cls, field_name)
+
+    missing = _post_init_missing_required_args(cls)
+    if missing:
+        raise _post_init_compilation_error(cls, missing)
+
+
+def _validate_declaration_protocol(cls):
+    """首次 parse/build 前的完整声明协议校验（此时 @dataclass 已执行）。"""
+    if "__dataclass_fields__" not in cls.__dict__:
+        raise CompilationError(
+            "类 '{}' 缺少 @dataclass 装饰器：StructMixin/BitStructMixin 子类必须用 "
+            "@dataclass 装饰（parse/build 依赖 dataclass 字段协议与生成的 __init__）。"
+            "请改为：\n    @dataclass\n    class {}(StructMixin): ...".format(
+                cls.__name__, cls.__name__
+            )
+        )
+
+    if getattr(cls, "__slots__", None) is not None:
+        raise CompilationError(
+            "类 '{}' 使用了 __slots__ / @dataclass(slots=True)，不支持："
+            "StructMixin 的 parse 需要实例 __dict__ 来注入字段。"
+            "请使用普通 @dataclass（不要传 slots=True）。".format(cls.__name__)
+        )
+
+    for field_name, f in getattr(cls, "__dataclass_fields__", {}).items():
+        is_initvar = (
+            _FIELD_INITVAR is not None
+            and getattr(f, "_field_type", None) is _FIELD_INITVAR
+        ) or _annotation_is_initvar(getattr(f, "type", None))
+        if is_initvar:
+            raise _initvar_compilation_error(cls, field_name)
+
+    missing = _post_init_missing_required_args(cls)
+    if missing:
+        raise _post_init_compilation_error(cls, missing)
+
+
+def _ensure_declaration_protocol(cls):
+    """首次 parse/build 前校验声明协议（成功后按类缓存，避免重复签名检查）。"""
+    if cls in _declaration_validated_classes:
+        return
+    _validate_declaration_protocol(cls)
+    _declaration_validated_classes.add(cls)
 
 
 def _reject_dataclasses_field_shadowing(cls):

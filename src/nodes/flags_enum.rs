@@ -31,7 +31,7 @@ use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyLong, PyString};
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 
 /// 标志位枚举节点：subcon 整数 → dict（每 flag 一 bool）。
 ///
@@ -66,6 +66,22 @@ impl FlagsEnumNode {
     /// 返回 flags 列表切片。
     pub fn flags(&self) -> &[(Py<PyString>, i64)] {
         &self.flags
+    }
+}
+
+impl FlagsEnumNode {
+    /// GC traverse：访问 inner 子树、flags 名称 PyString 列表与 encmapping。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            inner,
+            flags,
+            encmapping,
+        } = self;
+        inner.visit_py(visit)?;
+        for (name, _) in flags {
+            visit.call(name)?;
+        }
+        visit.call(encmapping)
     }
 }
 

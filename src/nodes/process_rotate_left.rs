@@ -20,13 +20,13 @@
 
 use crate::context::Context;
 use crate::error::ConstructError;
-use crate::expr::{eval_expr_int, ExprProgram};
+use crate::expr::{eval_expr_int, ExprOp, ExprProgram};
 use crate::nodes::Node;
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 
 /// 预计算单字节旋转表（对应 Python L5454 precomputed_single_rotations）。
 /// 8 个表（amount 0..7），每表 256 值。const 表，零运行时初始化。
@@ -87,6 +87,40 @@ impl ProcessRotateLeftNode {
     /// 返回 group 表达式引用。
     pub fn group(&self) -> &ExprProgram {
         &self.group
+    }
+
+    /// 返回 amount 是否为编译期常量（单条 `ExprOp::Const` 指令）。
+    fn amount_is_const(&self) -> bool {
+        matches!(self.amount.ops(), [ExprOp::Const(_)])
+    }
+
+    /// 返回 group 是否为编译期常量（单条 `ExprOp::Const` 指令）。
+    fn group_is_const(&self) -> bool {
+        matches!(self.group.ops(), [ExprOp::Const(_)])
+    }
+
+    /// 判断此节点（含子树）是否含运行期表达式字段。
+    ///
+    /// - amount 或 group 是运行期表达式（非单条 Const，如字段引用）→ `true`
+    /// - inner 子树含表达式 → `true`
+    /// - amount/group 都是编译期常量且 inner 无表达式 → `false`
+    ///
+    /// 与 `AlignedNode::has_expressions` 同型：决定 Struct build 入口
+    /// context 模式（new_root vs placeholder）与 static_size 缓存。
+    pub fn has_expressions(&self) -> bool {
+        !self.amount_is_const() || !self.group_is_const() || self.inner.has_expressions()
+    }
+}
+
+impl ProcessRotateLeftNode {
+    /// GC traverse：访问 inner 子树（amount/group 为 ExprProgram，无 Py 引用）。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            inner,
+            amount: _,
+            group: _,
+        } = self;
+        inner.visit_py(visit)
     }
 }
 
@@ -385,5 +419,61 @@ mod tests {
             let s = format!("{:?}", node);
             assert!(s.contains("ProcessRotateLeftNode"), "got: {}", s);
         });
+    }
+
+    // ======================================================================
+    // has_expressions：编译期常量 amount/group 不计入表达式（M1）
+    // ======================================================================
+
+    #[test]
+    fn has_expressions_const_amount_and_group_no_expr_inner_returns_false() {
+        // amount=Const(1), group=Const(8), inner 无表达式 → false
+        let node = make_rotate_node(1, 8);
+        assert!(
+            !node.has_expressions(),
+            "const amount/group + no-expr inner should not count as expression"
+        );
+    }
+
+    #[test]
+    fn has_expressions_runtime_amount_returns_true() {
+        // amount 是运行期表达式（GetInt）→ true
+        let inner = Node::FormatField(FormatFieldNode::new(PythonFormat::UnsignedInt16Big));
+        let amount_prog = ExprProgram::new(vec![ExprOp::GetInt(0)]);
+        let group_prog = ExprProgram::new(vec![ExprOp::Const(8)]);
+        let node = ProcessRotateLeftNode::new(inner, amount_prog, group_prog);
+        assert!(
+            node.has_expressions(),
+            "runtime amount expression should count as expression"
+        );
+    }
+
+    #[test]
+    fn has_expressions_runtime_group_returns_true() {
+        // group 是运行期表达式（GetInt）→ true
+        let inner = Node::FormatField(FormatFieldNode::new(PythonFormat::UnsignedInt16Big));
+        let amount_prog = ExprProgram::new(vec![ExprOp::Const(1)]);
+        let group_prog = ExprProgram::new(vec![ExprOp::GetInt(0)]);
+        let node = ProcessRotateLeftNode::new(inner, amount_prog, group_prog);
+        assert!(
+            node.has_expressions(),
+            "runtime group expression should count as expression"
+        );
+    }
+
+    #[test]
+    fn has_expressions_const_params_with_expr_inner_returns_true() {
+        // amount/group 是常量，但 inner 含表达式（Rebuild）→ true（递归检查子树）
+        let inner = Node::Rebuild(crate::nodes::rebuild::RebuildNode::new(
+            Node::FormatField(FormatFieldNode::new(PythonFormat::UnsignedInt16Big)),
+            ExprProgram::new(vec![ExprOp::GetInt(0), ExprOp::Const(1), ExprOp::Add]),
+        ));
+        let amount_prog = ExprProgram::new(vec![ExprOp::Const(1)]);
+        let group_prog = ExprProgram::new(vec![ExprOp::Const(8)]);
+        let node = ProcessRotateLeftNode::new(inner, amount_prog, group_prog);
+        assert!(
+            node.has_expressions(),
+            "const amount/group but expr inner should count as expression"
+        );
     }
 }

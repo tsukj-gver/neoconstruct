@@ -31,7 +31,7 @@ use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 use pyo3::types::PyList;
 
-use super::{Construct, Node};
+use super::{Construct, Node, PyTraverseError, PyVisit};
 
 /// Sequence 字段（name 可选 + node + field_kind + 值来源分类）。
 #[derive(Debug)]
@@ -112,6 +112,37 @@ impl SequenceNode {
     /// 返回是否含表达式。
     pub fn has_expressions(&self) -> bool {
         self.has_expressions
+    }
+}
+
+impl SequenceField {
+    /// GC traverse：访问命名字段（FieldName）、子节点与 ValueKind（Const 值）。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            name,
+            node,
+            field_kind: _,
+            value_kind,
+        } = self;
+        if let Some(name) = name {
+            name.visit_py(visit)?;
+        }
+        node.visit_py(visit)?;
+        value_kind.visit_py(visit)
+    }
+}
+
+impl SequenceNode {
+    /// GC traverse：访问全部字段（名字/子节点/ValueKind）。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            fields,
+            has_expressions: _,
+        } = self;
+        for field in fields {
+            field.visit_py(visit)?;
+        }
+        Ok(())
     }
 }
 

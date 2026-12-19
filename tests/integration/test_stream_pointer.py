@@ -149,12 +149,15 @@ class TestPointerCompileBoundaries:
             class PS(StructMixin):
                 ptr: bytes = field(Pointer(8, Bytes(1), stream=lambda ctx: None))
 
-    def test_pointer_field_optional_instantiation(self):
-        """实例化：随 inner 根分类——over Bytes 可省（None，缺值错误后移到
-        build 值使用点）。[基线]"""
+    def test_pointer_field_required_instantiation(self):
+        """实例化：Pointer(8, Bytes(1)) 的 offset 与 Bytes(1) 长度都是静态参数，
+        不是 ExprSite（DEC-13）→ 字段保持 Required；旧行为曾因 Const 程序把
+        字段误标为 Optional。显式传 None 仍在 build 值使用点报缺值错误。"""
 
         @dataclass
         class P(StructMixin):
             ptr: bytes = field(Pointer(8, Bytes(1)))
 
-        assert P().ptr is None
+        with pytest.raises(TypeError):
+            P()
+        assert P(ptr=None).ptr is None

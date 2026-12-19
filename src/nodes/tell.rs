@@ -25,7 +25,7 @@ use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 
 /// 记录当前流位置。对应 Python construct 的 `Tell`。
 ///
@@ -47,6 +47,14 @@ impl TellNode {
 impl Default for TellNode {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl TellNode {
+    /// GC traverse：无字段单元节点，不拥有任何 Py 引用。
+    pub(crate) fn visit_py(&self, _visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {} = self;
+        Ok(())
     }
 }
 

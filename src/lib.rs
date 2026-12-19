@@ -10,6 +10,7 @@ pub mod descriptors;
 pub mod error;
 pub mod expr;
 pub mod instance;
+pub(crate) mod lifecycle;
 pub mod nodes;
 pub mod path;
 pub mod schema;

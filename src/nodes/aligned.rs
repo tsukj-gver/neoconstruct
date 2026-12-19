@@ -20,7 +20,7 @@ use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 use crate::nodes::Node;
 
 /// 对齐包装节点：inner 解析/构建后，填充字节到 modulus 的整数倍。
@@ -99,6 +99,18 @@ impl AlignedNode {
     /// static_size 缓存（schema.rs 在 has_expressions=false 时计算预分配容量）。
     pub fn has_expressions(&self) -> bool {
         !self.modulus_is_const() || self.inner.has_expressions()
+    }
+}
+
+impl AlignedNode {
+    /// GC traverse：访问 inner 子树（modulus 表达式无 Py 引用）。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            inner,
+            modulus: _,
+            pattern: _,
+        } = self;
+        inner.visit_py(visit)
     }
 }
 

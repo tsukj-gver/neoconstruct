@@ -147,7 +147,7 @@ def test_bitstruct_field_path_on_build_missing_value():
         y: int = field(BitsInteger(4))
 
     with pytest.raises(FieldValueMissingError) as exc_info:
-        B.build(B(x=1))
+        B.build(B(x=1, y=None))
 
     assert exc_info.value.path == "root.y"
     assert "root.y" in str(exc_info.value)

@@ -9,6 +9,7 @@
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::nodes::strings::encoding::Encoding;
+use crate::nodes::{PyTraverseError, PyVisit};
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
@@ -70,6 +71,17 @@ impl PascalStringNode {
     /// has_expressions：递归检查 lengthfield 子树。
     pub fn has_expressions(&self) -> bool {
         self.lengthfield.has_expressions()
+    }
+}
+
+impl PascalStringNode {
+    /// GC traverse：访问 lengthfield 子树（encoding 无 Py 引用）。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            lengthfield,
+            encoding: _,
+        } = self;
+        lengthfield.visit_py(visit)
     }
 }
 

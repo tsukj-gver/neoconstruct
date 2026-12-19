@@ -27,6 +27,7 @@
 //! - 每次迭代记录 `fallback = stream.tell()`（~1ns），失败时 seek 回退。
 //! - `ctx.set_index` 是栈字段写入（~1ns）。
 
+use super::{PyTraverseError, PyVisit};
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::path::Path;
@@ -102,6 +103,14 @@ impl GreedyRangeNode {
 // ---------------------------------------------------------------------------
 // Construct impl
 // ---------------------------------------------------------------------------
+
+impl GreedyRangeNode {
+    /// GC traverse：访问 inner 子树。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self { inner, discard: _ } = self;
+        inner.visit_py(visit)
+    }
+}
 
 impl super::Construct for GreedyRangeNode {
     fn parse<'py>(

@@ -44,7 +44,7 @@ use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 use crate::nodes::Node;
 
 /// bit 域包装器节点：建立 bit 级游标边界，结束时校验"消耗 bit 数为 8 倍数"。
@@ -79,6 +79,14 @@ impl BitwiseNode {
     /// 返回内部子树根节点的引用。
     pub fn inner(&self) -> &Node {
         &self.inner
+    }
+}
+
+impl BitwiseNode {
+    /// GC traverse：访问 inner 子树。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self { inner } = self;
+        inner.visit_py(visit)
     }
 }
 

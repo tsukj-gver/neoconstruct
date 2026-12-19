@@ -27,7 +27,7 @@ use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream, Whence};
 use pyo3::prelude::*;
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 
 /// 流定位节点：parse/build 执行 stream.seek，返回新位置。
 ///
@@ -97,6 +97,14 @@ impl SeekNode {
                 e
             }),
         }
+    }
+}
+
+impl SeekNode {
+    /// GC traverse：at 为常量/ExprProgram，whence 为枚举，均无 Py 引用。
+    pub(crate) fn visit_py(&self, _visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self { at: _, whence: _ } = self;
+        Ok(())
     }
 }
 

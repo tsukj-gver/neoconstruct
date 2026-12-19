@@ -29,7 +29,7 @@ use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 use crate::nodes::Node;
 
 /// 长度前缀子流节点：lengthfield 给出字节数，subcon 在该子流上处理。
@@ -94,6 +94,19 @@ impl PrefixedNode {
     /// has_expressions：lengthfield 或 subcon 含表达式。
     pub fn has_expressions(&self) -> bool {
         self.lengthfield.has_expressions() || self.subcon.has_expressions()
+    }
+}
+
+impl PrefixedNode {
+    /// GC traverse：访问 lengthfield 与 subcon 子树。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            lengthfield,
+            subcon,
+            includelength: _,
+        } = self;
+        lengthfield.visit_py(visit)?;
+        subcon.visit_py(visit)
     }
 }
 

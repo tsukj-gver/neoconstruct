@@ -21,7 +21,7 @@ use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 use pyo3::types::PyFrozenSet;
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 
 /// 单值校验节点：parse/build 校验 inner 结果 ∈ valids。
 ///
@@ -52,6 +52,15 @@ impl OneOfNode {
     /// 返回合法值集合引用。
     pub fn valids(&self) -> &Py<PyFrozenSet> {
         &self.valids
+    }
+}
+
+impl OneOfNode {
+    /// GC traverse：访问 inner 子树与 valids frozenset。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self { inner, valids } = self;
+        inner.visit_py(visit)?;
+        visit.call(valids)
     }
 }
 
@@ -142,6 +151,15 @@ impl NoneOfNode {
     /// 返回非法值集合引用。
     pub fn invalids(&self) -> &Py<PyFrozenSet> {
         &self.invalids
+    }
+}
+
+impl NoneOfNode {
+    /// GC traverse：访问 inner 子树与 invalids frozenset。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self { inner, invalids } = self;
+        inner.visit_py(visit)?;
+        visit.call(invalids)
     }
 }
 

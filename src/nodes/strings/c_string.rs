@@ -8,6 +8,7 @@
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::nodes::strings::encoding::Encoding;
+use crate::nodes::{PyTraverseError, PyVisit};
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
@@ -86,6 +87,19 @@ impl CStringNode {
     /// 是否在 EOF 时报错。
     pub fn require(&self) -> bool {
         self.require
+    }
+}
+
+impl CStringNode {
+    /// GC traverse：仅有 encoding/term/include/require 等 Rust 数据，无 Py 引用。
+    pub(crate) fn visit_py(&self, _visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            encoding: _,
+            term: _,
+            include: _,
+            require: _,
+        } = self;
+        Ok(())
     }
 }
 

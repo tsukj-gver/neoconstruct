@@ -17,6 +17,7 @@
 //! - 仅支持非负整数（build 负数返回 `IntegerError`，与 Python 一致）
 //! - sizeof 永远返回 `Err(SizeofError)`（变长，无法预知）
 
+use super::{PyTraverseError, PyVisit};
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::path::Path;
@@ -44,6 +45,14 @@ impl VarIntNode {
 impl Default for VarIntNode {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl VarIntNode {
+    /// GC traverse：无字段单元节点（编码器为模块级 GILOnceCell 缓存，不属计划树）。
+    pub(crate) fn visit_py(&self, _visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {} = self;
+        Ok(())
     }
 }
 

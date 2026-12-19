@@ -26,6 +26,7 @@
 //!
 //! Python 等价：`Struct._parse` 用 `except StopFieldError` 捕获（core.py L2200 附近）。
 
+use super::{PyTraverseError, PyVisit};
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::expr::{eval_expr_int, ExprProgram};
@@ -175,6 +176,14 @@ pub(crate) fn eval_condition(
 // ---------------------------------------------------------------------------
 // Construct impl
 // ---------------------------------------------------------------------------
+
+impl StopIfNode {
+    /// GC traverse：cond 为常量或 ExprProgram，无 Py 引用。
+    pub(crate) fn visit_py(&self, _visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self { cond: _ } = self;
+        Ok(())
+    }
+}
 
 impl super::Construct for StopIfNode {
     fn parse<'py>(

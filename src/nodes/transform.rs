@@ -25,7 +25,7 @@ use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 use crate::nodes::Node;
 
 // ---------------------------------------------------------------------------
@@ -158,6 +158,17 @@ impl TransformNode {
     /// 返回变换种类。
     pub fn transform(&self) -> ByteTransform {
         self.transform
+    }
+}
+
+impl TransformNode {
+    /// GC traverse：访问 inner 子树（变换枚举无 Py 引用）。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            inner,
+            transform: _,
+        } = self;
+        inner.visit_py(visit)
     }
 }
 

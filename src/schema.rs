@@ -9,10 +9,27 @@
 //!
 //! ## 组成
 //!
-//! - Rust 内部访问方法（[`CompiledSchema::new`]、
-//!   [`CompiledSchema::root`]、[`CompiledSchema::cls`]）。
+//! - Rust 内部访问方法（[`CompiledSchema::new`]、[`CompiledSchema::root`]）。
 //! - Python 可见的 parse/build 方法（`_parse_raw` / `_build_raw`）作为
 //!   `#[pymethods]` 块，提供 parse/build 的 FFI 执行入口。
+//!
+//! ## GC 生命周期（BL-02）
+//!
+//! `CompiledSchema` **不直接持有用户类强引用**：类通过类属性 `_construct_compiled`
+//! 强持本句柄，计划节点（[`crate::nodes::struct_node::StructNode`] /
+//! [`crate::nodes::struct_ref::StructRefNode`]）只持用户类的弱引用。
+//!
+//! 但计划**仍合法拥有任意 Python 对象强引用**：`Const` 值（可持用户类/容器）、
+//! `Switch` key、`Enum`/`OneOf` 映射、Adapter 的 `_decode`/`_encode` bound
+//! method（可经 Adapter 实例→subcon 回指用户类）、`init_defaults` 默认值等。
+//! 这些对象可能间接回指用户类，因此 `CompiledSchema` 实现了完整的 `__traverse__`：
+//! 穷尽访问执行树（[`Node::visit_py`]）与 `init_defaults` 的全部 owning Py 引用。
+//! CPython GC 因而能看见「计划→任意对象→…→类→计划」的环并正常回收，无外部强
+//! 引用的动态 StructMixin 类不会泄漏，本句柄随类一起释放。
+//!
+//! 本类型不可变且可能被多处共享，不实现 `__clear__`：环由 GC 清理环中其它
+//! Python 对象（类 `__dict__`、adapter 实例、容器等）的 `tp_clear` 断开；
+//! 计划本身不清空、不失效。
 
 // pyo3 0.22 的 #[pymethods] 宏在展开返回 PyResult<T> 的包装代码时，
 // 会生成 `PyErr.into()` 形式的冗余转换，触发 clippy::useless_conversion。
@@ -27,12 +44,15 @@ use crate::nodes::{Construct, Node};
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
+use pyo3::pyclass::{PyTraverseError, PyVisit};
 use pyo3::types::{PyAny, PyBytes, PyType};
 
 /// 编译产物：一棵不可变的执行树，关联到用户类。
 ///
 /// `#[pyclass(frozen)]` 使 Python 侧无法修改其属性。Rust 侧 `root`（[`Node`]）
-/// 与 `cls` 不可变，运行时不允许增删节点或修改参数。
+/// 不可变，运行时不允许增删节点或修改参数。句柄不直接强持用户类（节点只持类
+/// 弱引用），但持有任意 Python 对象强引用，由 `__traverse__` 完整报告给 GC
+/// （见模块级 GC 说明）。
 ///
 /// parse 入口（[`CompiledSchema::_parse_raw`]）直接返回用户类实例（Rust
 /// 内部 create_class + 借用 `__dict__` 构造，不返回 dict 到 Python）。
@@ -44,16 +64,12 @@ use pyo3::types::{PyAny, PyBytes, PyType};
 ///
 /// `CompiledSchema` 是 frozen pyclass，内部 [`Node`] 不可变，可被多线程安全共享
 /// （在 GIL 约束下）。parse/build 调用无副作用，可并发。
-#[pyclass(frozen, name = "CompiledSchema", module = "neoconstruct")]
+// `weakref`：允许 `StructRefNode.schema_cache` 以 WeakPy 弱缓存本句柄（不成为强根）。
+#[pyclass(frozen, name = "CompiledSchema", module = "neoconstruct", weakref)]
 #[derive(Debug)]
 pub struct CompiledSchema {
     /// 执行树根节点（通常是 [`Node::Struct`]）。
     root: Node,
-    /// 用户类的 Python 引用（`StructMixin` 子类）。
-    ///
-    /// 用于：调试与错误信息中报告类名。Rust 内部由 StructNode 持有独立的
-    /// `cls` 引用，此字段为元数据。
-    cls: Py<PyType>,
     /// 缓存：根 StructNode 是否含表达式（创建时计算一次）。
     ///
     /// 决定 `_build_raw` 入口使用 `Context::new_root`（有表达式）还是
@@ -87,12 +103,14 @@ impl CompiledSchema {
     /// # 参数
     ///
     /// - `root`：执行树根节点（通常是 `Node::Struct(StructNode { ... })`）
-    /// - `cls`：用户类（`StructMixin` 子类）的 Python 引用
+    /// - `_cls`：用户类（`StructMixin` 子类）的 Python 引用。**仅为兼容既有调用
+    ///   签名保留；不再存入 `CompiledSchema`**（BL-02：避免 GC 不可见强环，
+    ///   类引用在函数返回时释放；节点内部只保存弱引用）。
     /// - `py`：GIL token（用于 sizeof 的 placeholder context）
     /// - `init_defaults`：每字段的实例化默认值三态（编译期推导）
     pub fn new(
         root: Node,
-        cls: Py<PyType>,
+        _cls: Py<PyType>,
         py: Python<'_>,
         init_defaults: Vec<InitDefault>,
     ) -> Self {
@@ -105,7 +123,6 @@ impl CompiledSchema {
         };
         Self {
             root,
-            cls,
             has_expressions,
             static_size,
             init_defaults,
@@ -118,11 +135,6 @@ impl CompiledSchema {
     /// 递归遍历以处理嵌套结构。
     pub fn root(&self) -> &Node {
         &self.root
-    }
-
-    /// 获取用户类引用。
-    pub fn cls(&self) -> &Py<PyType> {
-        &self.cls
     }
 
     /// 判断根节点（StructNode）是否含有表达式字段。
@@ -145,6 +157,25 @@ impl CompiledSchema {
 
 #[pymethods]
 impl CompiledSchema {
+    /// GC traverse：访问执行树与 `init_defaults` 拥有的全部 Python 强引用。
+    ///
+    /// 必须保持完整：漏掉任一 owning Py 引用都会让 GC 少算引用计数，计划持有的
+    /// 任意 Python 对象回指用户类的环仍会泄漏（如 Adapter bound method 回指、
+    /// `Const` 值持自身类）。节点树的全部 owning Py 字段由 `Node::visit_py`
+    /// 穷尽访问（node match 无通配；各节点 visit_py 用完整字段解构，新增字段会
+    /// 编译失败提醒补充）。
+    ///
+    /// 只做 visit，不实现/不调用任何 clear：`CompiledSchema` 发布后不可变且可能
+    /// 被多处共享；环由其它 Python 对象（用户类 `__dict__`、adapter 实例、容器等）
+    /// 的 tp_clear 断开，计划本身不应被清空。
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        self.root.visit_py(&visit)?;
+        for default in &self.init_defaults {
+            default.visit_py(&visit)?;
+        }
+        Ok(())
+    }
+
     /// 返回每个字段的实例化默认值三态（编译期一次计算，冷路径）。
     ///
     /// Python 可见签名：
@@ -317,7 +348,7 @@ mod tests {
     }
 
     #[test]
-    fn new_stores_root_and_cls() {
+    fn new_stores_root_without_retaining_class() {
         with_py(|py| {
             let builtins = py.import_bound("builtins").expect("import builtins");
             let object_cls = builtins
@@ -331,8 +362,8 @@ mod tests {
 
             // root 返回的 Node 是 Struct 变体
             assert!(matches!(schema.root(), Node::Struct(s) if s.is_empty()));
-            // cls 与传入一致（指针相等）
-            assert!(schema.cls().is(&object_cls));
+            // BL-02：CompiledSchema 不再保存用户类强引用（无 cls 字段/访问器）；
+            // 传入的 cls 强引用在 new 返回时已释放（此处仅验证 root 构建成功）。
         });
     }
 

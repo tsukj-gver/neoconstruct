@@ -27,7 +27,7 @@ use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 
-use super::{Construct, Node};
+use super::{Construct, Node, PyTraverseError, PyVisit};
 
 /// 双分支条件节点（对应 Python construct `IfThenElse`，core.py L3944）。
 ///
@@ -94,6 +94,19 @@ impl IfThenElseNode {
     /// 与 [`crate::nodes::stop_if::StopIfNode::has_expressions`] 同模式。
     pub fn has_expressions(&self) -> bool {
         self.cond.is_expr()
+    }
+}
+
+impl IfThenElseNode {
+    /// GC traverse：访问 then/else 两个分支子树（cond 为常量或 ExprProgram，无 Py）。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            cond: _,
+            then_sub,
+            else_sub,
+        } = self;
+        then_sub.visit_py(visit)?;
+        else_sub.visit_py(visit)
     }
 }
 

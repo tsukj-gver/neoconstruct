@@ -22,7 +22,7 @@ use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 
 // ---------------------------------------------------------------------------
 // PaddingNode
@@ -82,6 +82,17 @@ impl PaddingNode {
     /// 返回填充字节模式。
     pub fn pattern(&self) -> u8 {
         self.pattern
+    }
+}
+
+impl PaddingNode {
+    /// GC traverse：仅有长度/pattern 等 Rust 标量，无 Py 引用。
+    pub(crate) fn visit_py(&self, _visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            length: _,
+            pattern: _,
+        } = self;
+        Ok(())
     }
 }
 

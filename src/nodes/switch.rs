@@ -30,7 +30,7 @@ use crate::stream::{BuildStream, ParseStream};
 use pyo3::ffi;
 use pyo3::prelude::*;
 
-use super::{Construct, Node};
+use super::{Construct, Node, PyTraverseError, PyVisit};
 
 // ---------------------------------------------------------------------------
 // SwitchKey
@@ -279,6 +279,45 @@ fn py_eq(a: &Py<PyAny>, b: &Py<PyAny>, _py: Python<'_>) -> bool {
 // ---------------------------------------------------------------------------
 // Construct impl
 // ---------------------------------------------------------------------------
+
+impl SwitchKey {
+    /// GC traverse：FieldRef 持有 FieldName（PyString）；整数/表达式 key 无 Py。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        match self {
+            SwitchKey::ConstInt(_) | SwitchKey::IntExpr(_) => Ok(()),
+            SwitchKey::FieldRef(name) => name.visit_py(visit),
+        }
+    }
+}
+
+impl SwitchCase {
+    /// GC traverse：访问 Python key 对象（可回指用户类）与 case 子节点。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            key_py,
+            key_int: _,
+            subcon,
+        } = self;
+        visit.call(key_py)?;
+        subcon.visit_py(visit)
+    }
+}
+
+impl SwitchNode {
+    /// GC traverse：访问 key、全部 case（key + 子节点）与 default 子树。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            key,
+            cases,
+            default,
+        } = self;
+        key.visit_py(visit)?;
+        for case in cases {
+            case.visit_py(visit)?;
+        }
+        default.visit_py(visit)
+    }
+}
 
 impl Construct for SwitchNode {
     fn parse<'py>(

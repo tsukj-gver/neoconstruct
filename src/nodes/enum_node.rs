@@ -32,7 +32,7 @@ use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyLong, PyType};
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 
 /// 枚举映射节点：subcon 整数 ↔ label 字符串。
 ///
@@ -80,6 +80,22 @@ impl EnumNode {
     /// 返回编码映射 dict 引用。
     pub fn encmapping(&self) -> &Py<PyDict> {
         &self.encmapping
+    }
+}
+
+impl EnumNode {
+    /// GC traverse：访问 inner 子树与三份物化的 Python 映射/类引用。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            inner,
+            decmapping,
+            encmapping,
+            enum_integer_cls,
+        } = self;
+        inner.visit_py(visit)?;
+        visit.call(decmapping)?;
+        visit.call(encmapping)?;
+        visit.call(enum_integer_cls)
     }
 }
 

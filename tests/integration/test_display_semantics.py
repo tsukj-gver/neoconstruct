@@ -115,14 +115,18 @@ class TestHexBytesSemantics:
         assert HB(data=b"\xde\xad\xbe\xef").build() == b"\xde\xad\xbe\xef"
         assert HB.parse(b"\xde\xad\xbe\xef").build() == b"\xde\xad\xbe\xef"
 
-    def test_hex_bytes_field_optional_instantiation(self):
-        """实例化：over Bytes → 可省（None）——随 inner 根分类。[基线]"""
+    def test_hex_bytes_field_required_instantiation(self):
+        """实例化：Hex(Bytes(4)) 的 Bytes(4) 常量是静态参数，不是 ExprSite
+        （DEC-13）→ 字段保持 Required；旧行为曾因 Const 程序把它误标为 Optional。
+        """
 
         @dataclass
         class HB(StructMixin):
             data: Any = field(Hex(Bytes(4)))
 
-        assert HB().data is None
+        with pytest.raises(TypeError):
+            HB()
+        assert HB(data=b"\xde\xad\xbe\xef").data == b"\xde\xad\xbe\xef"
 
 
 class TestHexDumpSemantics:

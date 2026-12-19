@@ -35,7 +35,7 @@ use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 use crate::nodes::Node;
 
 /// bit→byte 适配器节点：在 bit 域内为内部 subcon 重建字节对齐的子流。
@@ -69,6 +69,14 @@ impl BytewiseNode {
     /// 返回内部子树根节点的引用。
     pub fn inner(&self) -> &Node {
         &self.inner
+    }
+}
+
+impl BytewiseNode {
+    /// GC traverse：访问 inner 子树。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self { inner } = self;
+        inner.visit_py(visit)
     }
 }
 

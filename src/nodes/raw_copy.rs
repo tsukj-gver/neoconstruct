@@ -26,7 +26,7 @@ use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 use crate::nodes::Node;
 
 /// 原始字节捕获节点：parse 返回 dict(data,value,offset1,offset2,length)。
@@ -69,6 +69,14 @@ impl RawCopyNode {
     /// 返回内部子树根节点的引用。
     pub fn inner(&self) -> &Node {
         &self.inner
+    }
+}
+
+impl RawCopyNode {
+    /// GC traverse：访问 inner 子树。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self { inner } = self;
+        inner.visit_py(visit)
     }
 }
 

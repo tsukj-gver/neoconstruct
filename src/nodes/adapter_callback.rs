@@ -32,7 +32,7 @@ use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 use crate::nodes::Node;
 
 /// Adapter 回调节点：嵌入 Struct 字段时，subcon 在 Rust 执行，adapter 的
@@ -89,6 +89,23 @@ impl AdapterCallbackNode {
     /// 返回 `_encode` 方法引用。
     pub fn encode(&self) -> &Py<PyAny> {
         &self.encode
+    }
+}
+
+impl AdapterCallbackNode {
+    /// GC traverse：访问 subcon 子树与 `_decode`/`_encode` bound method。
+    ///
+    /// bound method 强持 adapter 实例；adapter 的 subcon 又可回指用户类，
+    /// 因此这两个 owning 引用必须被 GC 看到（否则该类环继续泄漏）。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            subcon,
+            decode,
+            encode,
+        } = self;
+        subcon.visit_py(visit)?;
+        visit.call(decode)?;
+        visit.call(encode)
     }
 }
 

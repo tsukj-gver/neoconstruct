@@ -20,6 +20,7 @@
 //!   避免 `PyList::append` 慢路径（capacity 检查 + realloc）。
 //! - `ctx.set_index` 是栈字段写入（~1ns），不走 PyDict。
 
+use super::{PyTraverseError, PyVisit};
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::expr::{eval_expr_int, ExprProgram};
@@ -140,6 +141,18 @@ impl ArrayNode {
 // ---------------------------------------------------------------------------
 // Construct impl
 // ---------------------------------------------------------------------------
+
+impl ArrayNode {
+    /// GC traverse：访问 inner 子树（count 表达式无 Py 引用）。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            inner,
+            count: _,
+            discard: _,
+        } = self;
+        inner.visit_py(visit)
+    }
+}
 
 impl super::Construct for ArrayNode {
     fn parse<'py>(

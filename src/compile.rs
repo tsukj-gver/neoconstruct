@@ -100,7 +100,7 @@ use crate::nodes::{Construct, Node};
 use crate::schema::CompiledSchema;
 use crate::stream::Whence;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyFrozenSet, PyList, PyString, PyTuple, PyType};
+use pyo3::types::{PyDict, PyFrozenSet, PyInt, PyList, PyString, PyTuple, PyType};
 
 /// StructMixin 子类通过此属性标识自身（由纯 Python 的 StructMixin 设置）。
 const STRUCTMIXIN_COMPILED_ATTR: &str = "_construct_compiled";
@@ -204,9 +204,8 @@ pub fn compile_schema(
 
     // 2. 检测 __slots__
     //    手写 __slots__ 在 __init_subclass__ 时已可见，编译期报错（fail fast）。
-    //    @dataclass(slots=True) 的 __slots__ 在 __init_subclass__ 后才生成，
-    //    可能漏检，由 parse 时 getattr("__dict__") 失败兜底（struct_node.rs
-    //    错误信息已含 slots 提示）。
+    //    @dataclass(slots=True) 会通过元类重建类并再次触发 __init_subclass__
+    //    （新类带 __slots__），同样在类定义时被这里拒绝。
     if check_has_slots(cls)? {
         let cls_name = cls
             .name()
@@ -214,8 +213,9 @@ pub fn compile_schema(
             .unwrap_or_else(|_| "<unknown>".to_string());
         return Err(ConstructError::Compilation {
             message: format!(
-                "类 {} 使用了 __slots__，不支持 slots dataclass（无 __dict__）。\
-                 请移除 __slots__ 或使用普通 @dataclass。",
+                "类 {} 使用了 __slots__（含 @dataclass(slots=True)），不支持：\
+                 StructMixin 的 parse 需要实例 __dict__ 注入字段。\
+                 请移除 __slots__ 或使用普通 @dataclass（不要传 slots=True）。",
                 cls_name
             ),
         }
@@ -352,6 +352,30 @@ fn build_node_from_descriptor(
         // 尝试 extract 为 usize（常量长度）
         if let Ok(n) = length_obj.extract::<usize>() {
             return Ok(Node::Bytes(BytesNode::new_const(n)));
+        }
+
+        // 编译期整型常量取不出 usize（负数或超出 usize 上界）。Python 侧对
+        // int 常量不再生成 ExprProgram（DEC-13 静态参数），因此下面没有
+        // program 可走表达式路径——但不能把这种 int 误报成 "non-constant"。
+        // - 负数且可放入 i64：走既有 ExprProgram(Const(n)) 求值路径，保留
+        //   parse/build 时 FieldLengthError("...negative...") 的旧行为；
+        // - 其余越界值：编译期给出准确的 CompilationError。
+        if length_obj.is_instance_of::<PyInt>() {
+            if let Ok(n) = length_obj.extract::<i64>() {
+                if n < 0 {
+                    let program = ExprProgram::new(vec![ExprOp::Const(n)]);
+                    return Ok(Node::Bytes(BytesNode::new_expr(program)));
+                }
+            }
+            return Err(ConstructError::Compilation {
+                message: format!(
+                    "Bytes length {} is out of range: constant length must be a \
+                     non-negative integer that fits in usize (0..={}) (field index {})",
+                    length_obj,
+                    usize::MAX,
+                    field_index
+                ),
+            });
         }
 
         // 表达式长度：从 expr_programs 取该字段的 "length" 参数

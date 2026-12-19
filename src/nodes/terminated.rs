@@ -19,7 +19,7 @@ use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 
 /// EOF 断言节点：parse 时若 stream 未到 EOF 抛 TerminatedError。
 ///
@@ -39,6 +39,14 @@ impl TerminatedNode {
     /// 创建 `TerminatedNode`（零字段单元结构体）。
     pub fn new() -> Self {
         Self
+    }
+}
+
+impl TerminatedNode {
+    /// GC traverse：无字段单元节点，不拥有任何 Py 引用。
+    pub(crate) fn visit_py(&self, _visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {} = self;
+        Ok(())
     }
 }
 

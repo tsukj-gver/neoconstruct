@@ -16,7 +16,7 @@ use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 use crate::nodes::Node;
 
 /// 单子构造器包装节点：parse/build/sizeof 全部转发给 inner。
@@ -49,6 +49,14 @@ impl SubconstructNode {
     /// 返回内部子树根节点的引用。
     pub fn inner(&self) -> &Node {
         &self.inner
+    }
+}
+
+impl SubconstructNode {
+    /// GC traverse：访问 inner 子树。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self { inner } = self;
+        inner.visit_py(visit)
     }
 }
 

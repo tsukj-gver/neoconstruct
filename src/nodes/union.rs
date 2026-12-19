@@ -30,7 +30,7 @@ use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString};
 
-use super::{Construct, Node};
+use super::{Construct, Node, PyTraverseError, PyVisit};
 
 /// parsefrom 的解析结果（编译期从用户输入编译）。
 ///
@@ -112,6 +112,45 @@ impl UnionNode {
     /// 返回是否含表达式。
     pub fn has_expressions(&self) -> bool {
         self.has_expressions
+    }
+}
+
+impl ParseFrom {
+    /// GC traverse：Name 变体持有 name PyString（owning）；其余策略无 Py 引用。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        match self {
+            ParseFrom::None | ParseFrom::Index(_) | ParseFrom::Expr(_) => Ok(()),
+            ParseFrom::Name {
+                name,
+                resolved_index: _,
+            } => visit.call(name),
+        }
+    }
+}
+
+impl UnionSubcon {
+    /// GC traverse：访问可选命名字段（FieldName）与 subcon 子树。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self { name, node } = self;
+        if let Some(name) = name {
+            name.visit_py(visit)?;
+        }
+        node.visit_py(visit)
+    }
+}
+
+impl UnionNode {
+    /// GC traverse：访问全部 subcon 与 parsefrom（含 Name 的 PyString）。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            subcons,
+            parsefrom,
+            has_expressions: _,
+        } = self;
+        for subcon in subcons {
+            subcon.visit_py(visit)?;
+        }
+        parsefrom.visit_py(visit)
     }
 }
 

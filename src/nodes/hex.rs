@@ -28,7 +28,7 @@ use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyLong, PyString, PyType};
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 
 /// Hex 三类显示类的引用（编译期物化）。
 ///
@@ -161,6 +161,46 @@ impl HexNode {
     /// 返回编译期 intern 的 fmtstr 引用。
     pub fn fmtstr(&self) -> Option<&Py<PyString>> {
         self.fmtstr.as_ref()
+    }
+}
+
+impl HexDisplayClasses {
+    /// GC traverse：访问 3 个显示类引用（int/bytes/dict 子类，强引用）。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            integer,
+            bytes_cls,
+            dict,
+        } = self;
+        visit.call(integer)?;
+        visit.call(bytes_cls)?;
+        visit.call(dict)
+    }
+}
+
+impl HexDumpDisplayClasses {
+    /// GC traverse：访问 2 个显示类引用（bytes/dict 子类，强引用）。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self { bytes_cls, dict } = self;
+        visit.call(bytes_cls)?;
+        visit.call(dict)
+    }
+}
+
+impl HexNode {
+    /// GC traverse：访问 inner 子树、显示类引用与可选 fmtstr（interned PyString）。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            inner,
+            display_classes,
+            fmtstr,
+        } = self;
+        inner.visit_py(visit)?;
+        display_classes.visit_py(visit)?;
+        if let Some(fmtstr) = fmtstr {
+            visit.call(fmtstr)?;
+        }
+        Ok(())
     }
 }
 

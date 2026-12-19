@@ -27,7 +27,7 @@ use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 
 /// 内置哈希算法（编译期从 HashAlgo enum 编译）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,6 +152,29 @@ pub fn compute_builtin_hash(algo: BuiltinHash, data: &[u8]) -> Vec<u8> {
             let adler = adler::adler32_slice(data);
             adler.to_be_bytes().to_vec()
         }
+    }
+}
+
+impl HashFunc {
+    /// GC traverse：Python callable 是 owning Py 引用；内置 hashfunc 无 Py 引用。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        match self {
+            HashFunc::BuiltIn(_) => Ok(()),
+            HashFunc::PythonCallable(callable) => visit.call(callable),
+        }
+    }
+}
+
+impl ChecksumNode {
+    /// GC traverse：访问 checksumfield 子树与 hashfunc 的 Python callable。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self {
+            checksumfield,
+            hashfunc,
+            bytes_source: _,
+        } = self;
+        checksumfield.visit_py(visit)?;
+        hashfunc.visit_py(visit)
     }
 }
 

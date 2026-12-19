@@ -29,6 +29,12 @@
 # RepeatUntilDescriptor.__init__ 需要的 CompilationError（callable 检查）。
 from ._errors import CompilationError
 
+# EnumInteger / EnumIntegerString 规范定义在叶子模块 _internals
+# （Rust 编译/运行期也从它加载）；此处导入并重导出以保持旧导入路径与
+# 类对象 identity 一致（FR-DESC-15 / AC-DESC-15）。_internals 不依赖本包
+# 其它模块，因此不会引入导入环。
+from ._internals import EnumInteger, EnumIntegerString
+
 # 从 Rust 扩展导入描述符类与单例。
 # 扩展未构建时静默跳过（允许纯 Python 开发模式）。
 try:
@@ -3011,36 +3017,7 @@ __all__ = [
 # ---------------------------------------------------------------------------
 
 
-class EnumInteger(int):
-    """Enum 无映射 fallback 的 int 子类（对应 Python core.py L1899）。
-
-    parse 时若 subcon 返回值不在 decmapping 中，构造 EnumInteger(value) 返回。
-    纯类型标记，无额外方法。**仅用于 EnumNode 的 fallback 路径**。
-    """
-
-    pass
-
-
-class EnumIntegerString(str):
-    """Enum decmapping 的值类型（对应 Python core.py L1904）。
-
-    str 子类，带 ``.intvalue`` 属性（原始 int 值）。``__int__`` 返回 intvalue。
-    EnumDescriptor 在编译期把 decmapping 的值预构造为 EnumIntegerString 实例，
-    parse 时直接返回（不调 factory）。
-
-    :param intvalue: 原始 int 值。
-    :param stringvalue: label 字符串。
-    """
-
-    @staticmethod
-    def new(intvalue, stringvalue):
-        """构造 EnumIntegerString 实例（对应 Python core.py L1914 staticmethod）。"""
-        obj = EnumIntegerString(stringvalue)
-        obj.intvalue = intvalue
-        return obj
-
-    def __int__(self):
-        return getattr(self, "intvalue", 0)
+__all__ = list(__all__) + ["EnumInteger", "EnumIntegerString"]
 
 
 class EnumDescriptor:

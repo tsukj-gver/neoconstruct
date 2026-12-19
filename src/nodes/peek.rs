@@ -20,7 +20,7 @@ use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 
-use super::Construct;
+use super::{Construct, PyTraverseError, PyVisit};
 use crate::nodes::Node;
 
 /// 预读节点：parse 子解析后回退 stream 到入口位置（不消费字节）。
@@ -65,6 +65,14 @@ impl PeekNode {
 /// Explicit 类，Peek 不吞掉、直接传播。
 fn is_explicit_error(e: &ConstructError) -> bool {
     matches!(e, ConstructError::Explicit { .. })
+}
+
+impl PeekNode {
+    /// GC traverse：访问 inner 子树。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let Self { inner } = self;
+        inner.visit_py(visit)
+    }
 }
 
 impl Construct for PeekNode {
