@@ -415,15 +415,41 @@ pub enum Node {
 impl Node {
     /// 判断此节点（或其子树）是否含有表达式字段。
     ///
-    /// 当前仅 [`Node::Struct`] 携带 `has_expressions` 标志（编译期计算），
-    /// [`Node::Bitwise`] / [`Node::Bytewise`] / [`Node::Transform`] 递归检查内部子树。
-    /// 其他节点变体（原子节点、`StructRef`、`Tell`、`Computed`、填充节点）返回 `false`。
+    /// 递归覆盖全部携带表达式的节点：表达式长度 `Bytes(Expr)`、`Computed`、
+    /// `Rebuild`/`Default`/`Check`/`Checksum`/`ProcessRotateLeft`，以及所有包装器
+    /// 内部的子树（`Bitwise` / `Transform` / `Array` / `Prefixed*` / 条件 / 字符串 /
+    /// `Union` / `Sequence` / `FocusedSeq` / `Enum` 家族等）。
+    ///
+    /// `match` 穷尽所有 [`Node`] 变体（无通配 `_`）：新增节点类型时编译器会强制
+    /// 在此声明是否含表达式，避免再出现 `Bytes(Expr)`/`Computed` 被静默漏判。
     ///
     /// `struct_ref.rs` 与 `schema.rs` 通过此方法判断内层/根节点是否含表达式，
     /// 决定是否创建带 `PyDict` 的 context（避免重复 `matches!(root, Node::Struct(s) if ...)`）。
     pub fn has_expressions(&self) -> bool {
         match self {
+            // ===== 原子节点 =====
+            // FormatField / GreedyBytes / BitsInteger / VarInt / ZigZag /
+            // BytesInteger：格式/位宽编译期固定，无表达式。
+            Node::FormatField(_) => false,
+            Node::GreedyBytes(_) => false,
+            Node::BitsInteger(_) => false,
+            Node::VarInt(_) => false,
+            Node::ZigZag(_) => false,
+            Node::BytesInteger(_) => false,
+            // Bytes：长度可为表达式（BytesLength::Expr）→ 需要外层 Struct
+            // init_expr_values（修复：此前落到通配返回 false，导致
+            // Sequence/Union 等 child Context 未初始化）。
+            Node::Bytes(b) => b.has_expressions(),
+            // ===== Struct =====
             Node::Struct(s) => s.has_expressions(),
+            // StructRef：嵌套 StructMixin 子类在自己的编译期决定 has_expressions，
+            // 并在运行时用独立 child context 求值；对外层而言不触发 init_expr_values。
+            Node::StructRef(_) => false,
+            // ===== RO =====
+            // Tell 无表达式；Computed 恒含表达式（此前落到通配返回 false → 修复）。
+            Node::Tell(_) => false,
+            Node::Computed(c) => c.has_expressions(),
+            // ===== 包装器（递归 inner） =====
             Node::Bitwise(b) => b.inner().has_expressions(),
             Node::Bytewise(b) => b.inner().has_expressions(),
             Node::Transform(t) => t.inner().has_expressions(),
@@ -442,10 +468,17 @@ impl Node {
             Node::Rebuild(_) => true,
             // Pass / AdapterCallback 无表达式字段（AdapterCallback 的 _decode/_encode
             // 是 Python 回调，不走 ExprProgram）。
+            Node::Pass(_) => false,
+            Node::AdapterCallback(_) => false,
+            // 填充节点无表达式。
+            Node::BitPadding(_) => false,
+            Node::Padding(_) => false,
             // Strings：
             // PaddedString 的 BytesLength::Expr 时返回 true；
             // PascalString / NullTerminated / NullStripped 递归检查 inner 子树；
             // CString / GreedyString 无表达式（encoding 是编译期 enum）。
+            Node::CString(_) => false,
+            Node::GreedyString(_) => false,
             Node::PaddedString(p) => p.has_expressions(),
             Node::PascalString(p) => p.has_expressions(),
             Node::NullTerminated(n) => n.has_expressions(),
@@ -504,7 +537,6 @@ impl Node {
             Node::ProcessRotateLeft(_) => true,
             // NamedTuple 递归检查 inner（与 Subconstruct 同模式）。
             Node::NamedTuple(n) => n.inner().has_expressions(),
-            _ => false,
         }
     }
 }

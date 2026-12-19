@@ -52,6 +52,15 @@ impl ComputedNode {
     pub fn expr(&self) -> &ExprProgram {
         &self.expr
     }
+
+    /// 是否含表达式：Computed 恒携带 ExprProgram，总返回 true。
+    ///
+    /// 供 [`Node::has_expressions`](crate::nodes::Node::has_expressions) 递归判定，
+    /// 确保外层包装器（Sequence / Union / FocusedSeq 等）的 child Context 继承
+    /// 外层表达式环境（修复：此前落到通配 `_ => false`）。
+    pub fn has_expressions(&self) -> bool {
+        true
+    }
 }
 
 impl Construct for ComputedNode {
@@ -132,6 +141,12 @@ mod tests {
         let node = ComputedNode::new(prog);
         assert_eq!(node.expr().ops(), &[ExprOp::Const(42)]);
         assert!(!node.expr().is_empty());
+    }
+
+    #[test]
+    fn has_expressions_always_true() {
+        let node = ComputedNode::new(ExprProgram::new(vec![ExprOp::Const(1)]));
+        assert!(node.has_expressions());
     }
 
     #[test]

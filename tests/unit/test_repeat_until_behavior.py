@@ -8,6 +8,8 @@
   EOF 无哨兵即报错——[文档] RepeatUntil docstring 契约）
 - build 无元素满足终止条件 → ``RepeatError``
 - Prefixed 子流内 RepeatUntil（子流边界与哨兵交互）
+- terminator 引用 Index 字段且迭代超过 256 次（临时 PyLong 生命周期回归，
+  parse/build 对称）
 
 期望值来源标注：[文档]=RepeatUntil/Element docstring 契约；
 [自然]=语义自然性（parse/build 对称、最小惊讶）；[基线]=既有绿灯行为锚定。
@@ -18,8 +20,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from neoconstruct import (
+    Array,
     CompilationError,
+    Computed,
     Element,
+    Index,
     Int8sb,
     Int8ub,
     Prefixed,
@@ -230,3 +235,65 @@ def test_repeat_until_inside_prefixed_substream():
     built = P.build(P(payload=RU(items=[1, 6])))
     assert built == bytes([2, 1, 6])
     assert P.parse(built).payload.items == [1, 6]
+
+
+# ---------------------------------------------------------------------------
+# Index 字段在 terminator 中同步（临时 PyLong 生命周期回归）
+# ---------------------------------------------------------------------------
+
+
+def _make_index_terminated_struct():
+    """构造 Index 字段参与 terminator 的 RepeatUntil schema。
+
+    Index 字段必须在数组迭代上下文内声明（否则 parse 直接抛 IndexFieldError），
+    因此外层用 ``Array(1, Inner)`` 提供下标 0 的迭代上下文。
+    terminator ``(e + i) >= 300`` 在 i == 300（e == 1）时首次成立，
+    覆盖超过 CPython 小整数缓存上限（256）的下标。
+    """
+
+    @dataclass
+    class Inner(StructMixin):
+        i: int = rfield(Index())
+        e: int = rfield(Element())
+        items: list = field(RepeatUntil((e + i) >= 300, Int8ub))
+        # 后继字段表达式在 RepeatUntil 结束后再次读取 Index 槽位：
+        # 槽位应已恢复为同步前由 fields dict 保活的 i（外层 Array 下标 0），
+        # 不能留下指向已释放临时 PyLong 的 borrowed 指针。
+        tail: int = rfield(Computed(i))
+
+    @dataclass
+    class Packet(StructMixin):
+        inner: list = field(Array(1, Inner))
+
+    return Inner, Packet
+
+
+def test_index_terminator_beyond_small_int_cache_parse_and_build():
+    """terminator 引用 Index 字段且迭代 301 次（i == 300 > 256）：parse/build 对称。
+
+    回归：sync_index_fields 曾把临时 PyLong 的 borrowed 指针写入
+    expr_values_buf，函数返回即 DECREF；i > 256 时该对象不在 CPython 小整数
+    缓存中，随后 eval_terminator/get_int_at 解引用已释放对象（UB）。修复后
+    临时下标的所有权必须活到本次 terminator 求值结束。
+
+    双重断言：parse 结果（含终止元素 1，长度 301）；build 字节（在 i == 300
+    停止，不写出哨兵之后的 9）；roundtrip。
+    """
+    Inner, Packet = _make_index_terminated_struct()
+    payload = [0] * 300 + [1]
+
+    parsed = Packet.parse(bytes(payload + [9]))
+    assert len(parsed.inner) == 1
+    assert parsed.inner[0].i == 0
+    assert parsed.inner[0].e is None
+    assert parsed.inner[0].items == payload
+    assert len(parsed.inner[0].items) == 301
+    # 后继字段 Computed(i) 再次读取 Index 槽位：应读到同步前由 fields dict
+    # 保活的 0，而非指向已释放临时 PyLong 的悬空指针。
+    assert parsed.inner[0].tail == 0
+
+    built = Packet.build(Packet(inner=[Inner(items=payload + [9])]))
+    assert built == bytes(payload)
+    reparsed = Packet.parse(built)
+    assert reparsed.inner[0].items == payload
+    assert reparsed.inner[0].tail == 0

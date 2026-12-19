@@ -158,8 +158,10 @@ impl Construct for FocusedSeqNode {
         ctx: &mut Context<'py>,
         path: &mut Path,
     ) -> Result<Py<PyAny>, ConstructError> {
-        // 1. context nesting（Python L3237: Container(_ = context, ...)）
-        let mut child_ctx = Context::new_child(ctx, py)?;
+        // 1. context nesting（Python L3237: Container(_ = context, ...)）。
+        // 子节点表达式按外层 Struct 字段索引编译：父环境已初始化时继承其槽位
+        // 快照（此时 init_expr_values 为 no-op，命名字段只写 dict 不覆盖外层槽位）。
+        let mut child_ctx = Context::new_child_inherit_expr(ctx, py)?;
         if self.has_expressions {
             child_ctx.init_expr_values(self.fields.len());
         }
@@ -193,7 +195,8 @@ impl Construct for FocusedSeqNode {
         ctx: &mut Context<'_>,
         path: &mut Path,
     ) -> Result<(), ConstructError> {
-        let mut child_ctx = Context::new_child(ctx, py)?;
+        // 与 parse 同：继承外层表达式环境（父未初始化时退回本层独立环境）。
+        let mut child_ctx = Context::new_child_inherit_expr(ctx, py)?;
         if self.has_expressions {
             child_ctx.init_expr_values(self.fields.len());
         }

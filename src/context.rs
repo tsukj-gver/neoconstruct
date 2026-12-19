@@ -11,8 +11,10 @@
 //! `expr_values_buf` 按编译期字段索引存储 borrowed PyObject 指针，供 GetInt 快速访问
 //! （跳过 PyDict hash 查找）。GetInt 从 ~36ns 降至 ~6ns。
 //!
-//! 使用**栈分配的内联数组**（`[*mut PyObject; MAX_INLINE_FIELDS]`）而非 `Vec`，
-//! 避免每次 parse/build 的堆分配开销（Windows 上小对象 malloc ~30-50ns）。
+//! 槽位采用**混合存储**：前 [`MAX_INLINE_FIELDS`] 个（16 个）放在栈分配的内联数组
+//! `expr_values_buf`（热路径快，避免每次 parse/build 的堆分配开销，Windows 上小对象
+//! malloc ~30-50ns）；字段索引 >= 16 时，多出的槽位放进按需分配的
+//! `expr_values_overflow: Vec<*mut PyObject>`。字段数不再被静默截断。
 //!
 //! `expr_values_len == 0` 表示未初始化（无表达式的 Struct 或 placeholder），
 //! 仅 `has_expressions=true` 的 Struct 通过 [`Context::init_expr_values`] 初始化。
@@ -21,12 +23,11 @@ use crate::error::ConstructError;
 use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString};
-/// 内联 expr_values 缓冲区的最大槽位数。
+/// 内联 expr_values 缓冲区的槽位数（快路径）。
 ///
-/// 典型 Struct 有 2-8 个字段，16 覆盖绝大多数场景。
-/// 超过此数的 Struct 极少见——`init_expr_values` 会静默截断到
-/// 此上限，`get_int_at` 访问截断外的索引返回 `ExprFieldMissing`（防御性，
-/// 不 panic）。如需更多槽位，增大此常量重新编译即可。
+/// 典型 Struct 有 2-8 个字段，16 覆盖绝大多数场景。索引 < 此值的槽位位于
+/// 栈上内联数组（零堆分配）；字段索引 >= 此值（字段数 > 16）时改用
+/// `expr_values_overflow` 动态槽位，不再截断（旧实现静默丢弃超出的字段）。
 const MAX_INLINE_FIELDS: usize = 16;
 
 /// 解析/构建上下文。Rust 内部持有 Python dict 引用（按需创建）。
@@ -34,9 +35,11 @@ const MAX_INLINE_FIELDS: usize = 16;
 /// 字段值存入 `PyDict`（C API `PyDict_SetItem`），同时按编译期字段索引
 /// 在 `expr_values_buf` 中缓存 borrowed 指针，供 GetInt 快速访问（跳过 hash 查找）。
 ///
-/// `expr_values_buf` 为**栈分配的内联数组**（零堆分配），`expr_values_len == 0`
-/// 表示未初始化。仅 `has_expressions=true` 的 Struct 通过 [`Context::init_expr_values`]
-/// 初始化；无表达式的 Struct（placeholder）保持 `len == 0`，零额外开销。
+/// `expr_values` 槽位采用**混合存储**：前 [`MAX_INLINE_FIELDS`] 个位于栈分配的内联
+/// 数组（零堆分配，热路径），更多字段索引走 `expr_values_overflow`（仅 >16 字段的
+/// Struct 才堆分配）。`expr_values_len == 0` 表示未初始化。仅 `has_expressions=true`
+/// 的 Struct 通过 [`Context::init_expr_values`] 初始化；无表达式的 Struct（placeholder）
+/// 保持 `len == 0`，零额外开销。
 ///
 /// `fields` 为 `Option`：无表达式的入口使用 [`Context::placeholder`]
 /// 创建不持有 `PyDict` 的占位 context（零 Python 对象创建）；需要字段存储的
@@ -56,30 +59,61 @@ pub struct Context<'py> {
 
     /// 按编译期字段索引存储的 borrowed PyObject 指针，供 GetInt 快速访问。
     ///
-    /// 栈分配的内联数组（[`MAX_INLINE_FIELDS`] 个槽位），零堆分配。
+    /// 索引 `< MAX_INLINE_FIELDS` 的槽位：栈分配的内联数组（零堆分配）。
+    /// 索引 `>= MAX_INLINE_FIELDS` 的槽位：`expr_values_overflow`。
     /// 有效范围为 `[0..expr_values_len)`；`expr_values_len == 0` 表示未初始化。
     ///
     /// 每个槽位：
-    /// - 非 null：指向 `fields` PyDict 中对应字段的值对象（borrowed，不 incref）
+    /// - 非 null：通常指向 `fields` PyDict 中对应字段的值对象（borrowed，不 incref）；
+    ///   RepeatUntil 迭代窗口内，Element / Index 槽位会被临时改写为当前元素 /
+    ///   当前下标的 borrowed 指针（见 [`Context::set_expr_value_only`]）
     /// - null：WO 字段（不写入值）或未设置的字段
     ///
     /// GetInt(idx) 直接读 `buf[idx]` → `PyLong_AsLongLong`，跳过 PyDict hash 查找。
     ///
     /// # Safety（不变量）
     ///
-    /// 1. 指针仅在 [`Context::set_field_at`] 中写入（与 dict 写入同步）
-    /// 2. 指针仅在 [`Context::get_int_at`] 中读取（fields dict 存活期间）
-    /// 3. `fields` 与 `expr_values_buf` 同属 Context，生命周期一致
-    /// 4. dict 中的值不会被外部替换（Context API 是唯一写入路径）
-    /// 5. PyDict resize 时不移动值对象（PyObject 在堆上，dict 内部数组重分配
-    ///    不影响已存入值的对象指针）
+    /// 1. 常规写入：仅 [`Context::set_field_at`] / [`Context::set_field_at_knownhash`]
+    ///    在写 dict 的同时写槽位；对象由 `fields` dict 的强引用保活。
+    /// 2. 借用写入：仅 [`Context::set_expr_value_only`] / [`Context::set_expr_value_py`] /
+    ///    [`Context::set_expr_value_raw`] 在 **不写 dict、不 incref** 的情况下覆盖槽位。
+    ///    调用方必须持有被借用对象的强引用，保证它在槽位被读取期间存活（见各方法
+    ///    的 `# Safety`）：RepeatUntil 的 Element 槽位由迭代中的 `elems` Vec（parse）
+    ///    或 `items` Vec（build）保活；Index 槽位由 `IndexFieldSyncGuard` 持有的
+    ///    临时下标 PyLong 保活到 `eval_terminator` 返回，随后 guard 的 `restore`
+    ///    把槽位写回 fields dict 保活的旧指针。
+    /// 3. 槽位仅在 [`Context::get_int_at`] / [`Context::get_field_at`] 中解引用。
+    ///    解引用时 ptr 必须指向有效对象：owner 的强引用仍存活，或槽位已恢复为
+    ///    fields dict 保活的值。owner 释放后残留的 borrowed 指针不得再被读取（UB）。
+    /// 4. PyDict resize 时不移动值对象（PyObject 在堆上，dict 内部数组重分配
+    ///    不影响已存入值的对象指针）。
     expr_values_buf: [*mut ffi::PyObject; MAX_INLINE_FIELDS],
 
-    /// `expr_values_buf` 中有效槽位的数量。
+    /// 字段索引 `>= MAX_INLINE_FIELDS` 的动态槽位（索引 = `idx - MAX_INLINE_FIELDS`）。
+    ///
+    /// 仅当当前 Struct 字段数 > 16 时由 [`Context::init_expr_values`] 分配；
+    /// ≤16 字段时 Vec 为空（零堆分配）。槽位语义与 `expr_values_buf` 完全一致。
+    expr_values_overflow: Vec<*mut ffi::PyObject>,
+
+    /// `expr_values` 中有效槽位的数量（= 字段数，不再截断）。
     ///
     /// `0` 表示未初始化（placeholder 或未调用 `init_expr_values`）。
-    /// `> 0` 表示已初始化，`buf[0..len)` 为有效槽位。
+    /// `> 0` 表示已初始化，索引 `[0..len)` 的槽位有效（内联 + overflow）。
     expr_values_len: usize,
+
+    /// 是否继承父 context 的表达式环境（Sequence/Union/FocusedSeq 的 inline 子节点）。
+    ///
+    /// 这些包装器内部的表达式按**外层 Struct 字段索引**编译（见
+    /// `_compile_expressions` 的递归收集），因此其 child context 在父 `expr_values`
+    /// 已初始化时通过 [`Context::new_child_inherit_expr`] 复制一份父槽位快照作为
+    /// 求值环境：
+    ///
+    /// - `init_expr_values` 在继承模式下不重置槽位；
+    /// - `set_field_at*` 只写 PyDict，不覆盖继承来的槽位。
+    ///
+    /// 父环境未初始化时（如直接构造节点的单元测试）该标志为 false，退回各自
+    /// `init_expr_values(fields.len())` 的旧行为。
+    inherit_expr: bool,
 
     /// 当前数组迭代下标（仅 Array 系列节点设置）。
     ///
@@ -109,7 +143,9 @@ impl<'py> Context<'py> {
             fields: Some(PyDict::new_bound(py)),
             parent: None,
             expr_values_buf: [std::ptr::null_mut(); MAX_INLINE_FIELDS],
+            expr_values_overflow: Vec::new(),
             expr_values_len: 0,
+            inherit_expr: false,
             _index: None,
         })
     }
@@ -127,7 +163,9 @@ impl<'py> Context<'py> {
             fields: None,
             parent: None,
             expr_values_buf: [std::ptr::null_mut(); MAX_INLINE_FIELDS],
+            expr_values_overflow: Vec::new(),
             expr_values_len: 0,
+            inherit_expr: false,
             _index: None,
         }
     }
@@ -145,9 +183,41 @@ impl<'py> Context<'py> {
             fields: Some(PyDict::new_bound(py)),
             parent: Some(parent),
             expr_values_buf: [std::ptr::null_mut(); MAX_INLINE_FIELDS],
+            expr_values_overflow: Vec::new(),
             expr_values_len: 0,
+            inherit_expr: false,
             _index: parent._index,
         })
+    }
+
+    /// 创建嵌套 context，并**继承**父 context 的 expr_values 环境（槽位快照副本）。
+    ///
+    /// 用于 Sequence / Union / FocusedSeq：这些包装器内部的子节点表达式在编译期
+    /// 按外层 Struct 的字段索引编译（`_compile_expressions` 递归收集到宿主字段），
+    /// 运行期必须在外层字段槽位上求值。若子 context 另起一套
+    /// `init_expr_values(fields.len())`，就会读不到外层字段（ExprFieldMissing）
+    /// 或读到错位下标。
+    ///
+    /// 语义：
+    /// - 父 `expr_values` 已初始化（`len > 0`）→ 子 context 复制父槽位指针（borrowed，
+    ///   值对象由父 fields dict / 迭代 owner 在子生命周期内保活）并置
+    ///   `inherit_expr = true`：`init_expr_values` 不再重置、`set_field_at*` 只写
+    ///   子 dict 不覆盖槽位；RepeatUntil 等借用写入只修改子副本。
+    /// - 父 `expr_values` 未初始化（`len == 0`，如直接构造节点的单测）→ 等价于
+    ///   [`Context::new_child`]：子 context 自行 `init_expr_values(fields.len())`
+    ///   并在 `set_field_at` 时写槽位（既有行为不变）。
+    pub fn new_child_inherit_expr(parent: &'py Context<'py>, py: Python<'py>) -> PyResult<Self> {
+        let mut child = Self::new_child(parent, py)?;
+        let n = parent.expr_values_len;
+        if n > 0 {
+            child.init_expr_values_own(n);
+            for idx in 0..n {
+                let ptr = parent.expr_slot(idx);
+                child.write_expr_slot(idx, ptr);
+            }
+            child.inherit_expr = true;
+        }
+        Ok(child)
     }
 
     /// 创建不持有 `PyDict` 的嵌套 context（有 parent，无 fields）。
@@ -172,7 +242,9 @@ impl<'py> Context<'py> {
             fields: None,
             parent: Some(parent),
             expr_values_buf: [std::ptr::null_mut(); MAX_INLINE_FIELDS],
+            expr_values_overflow: Vec::new(),
             expr_values_len: 0,
+            inherit_expr: false,
             _index: parent._index,
         }
     }
@@ -180,7 +252,8 @@ impl<'py> Context<'py> {
     /// 初始化 expr_values 缓冲区（预分配 n 个 null 槽位）。
     ///
     /// 在 StructNode.parse/build 的 `has_expressions` 分支入口调用一次，
-    /// 在遍历字段之前。槽位数 = 当前 StructNode 的字段数（截断到 [`MAX_INLINE_FIELDS`]）。
+    /// 在遍历字段之前。槽位数 = 当前 StructNode 的字段数（**不再截断**：前
+    /// [`MAX_INLINE_FIELDS`] 个内联，超出部分放进 `expr_values_overflow`）。
     ///
     /// 后续 [`Context::set_field_at`] 按 idx 填充槽位（RW/RO 字段），
     /// WO 字段的槽位保持 null（编译期保证 GetInt 不引用 WO 字段）。
@@ -188,15 +261,62 @@ impl<'py> Context<'py> {
     /// 对占位 context（`fields = None`）安全：仅设置 len，不影响功能
     /// （无表达式的 Struct 不调用此方法，由编译期 `has_expressions` 标志保证）。
     ///
+    /// 继承表达式环境的子 context（`inherit_expr == true`）忽略此调用：其槽位
+    /// 是父环境的快照副本，长度与内容由父环境决定。
+    ///
     /// # 性能
     ///
-    /// 使用栈分配的内联数组，零堆分配。仅填充前 `n` 个槽位为 null
-    /// （`n` 个指针宽度 = 8n 字节，典型 n=2-4，~2-4ns）。
+    /// n ≤ 16 时只填充栈分配的内联数组，零堆分配（典型 n=2-4，~2-4ns）。
+    /// n > 16 时才为超出部分分配 `expr_values_overflow`。
     #[inline]
     pub fn init_expr_values(&mut self, n: usize) {
-        let n = n.min(MAX_INLINE_FIELDS);
-        self.expr_values_buf[..n].fill(std::ptr::null_mut());
+        if self.inherit_expr {
+            return;
+        }
+        self.init_expr_values_own(n);
+    }
+
+    /// `init_expr_values` 的实际实现（当前 context 拥有自己的表达式环境时使用）。
+    #[inline]
+    fn init_expr_values_own(&mut self, n: usize) {
+        let inline = n.min(MAX_INLINE_FIELDS);
+        self.expr_values_buf[..inline].fill(std::ptr::null_mut());
+        let overflow_len = n.saturating_sub(MAX_INLINE_FIELDS);
+        self.expr_values_overflow.clear();
+        if overflow_len > 0 {
+            self.expr_values_overflow
+                .resize(overflow_len, std::ptr::null_mut());
+        }
         self.expr_values_len = n;
+    }
+
+    /// 读取槽位的原始 borrowed 指针（越界/未初始化返回 null，不 deref、不 incref）。
+    #[inline]
+    fn expr_slot(&self, idx: usize) -> *mut ffi::PyObject {
+        if idx >= self.expr_values_len {
+            return std::ptr::null_mut();
+        }
+        if idx < MAX_INLINE_FIELDS {
+            self.expr_values_buf[idx]
+        } else {
+            self.expr_values_overflow
+                .get(idx - MAX_INLINE_FIELDS)
+                .copied()
+                .unwrap_or(std::ptr::null_mut())
+        }
+    }
+
+    /// 写入槽位的原始 borrowed 指针（idx 越界时防御性忽略，不 panic）。
+    #[inline]
+    fn write_expr_slot(&mut self, idx: usize, ptr: *mut ffi::PyObject) {
+        if idx >= self.expr_values_len {
+            return;
+        }
+        if idx < MAX_INLINE_FIELDS {
+            self.expr_values_buf[idx] = ptr;
+        } else if let Some(slot) = self.expr_values_overflow.get_mut(idx - MAX_INLINE_FIELDS) {
+            *slot = ptr;
+        }
     }
 
     /// 按索引写入字段值（同时写 PyDict + expr_values_buf）。
@@ -233,11 +353,12 @@ impl<'py> Context<'py> {
         if let Some(fields) = &self.fields {
             fields.set_item(name.bind(py), value)?;
             // 同步 borrowed 指针到 expr_values_buf（不 incref，依赖 dict 持有引用）。
-            if idx < self.expr_values_len {
-                self.expr_values_buf[idx] = value.as_ptr();
+            // 继承表达式环境的子 context（Sequence/Union/FocusedSeq）：槽位是外层
+            // Struct 的字段快照，本层命名字段只写 dict，不覆盖外层槽位。
+            if !self.inherit_expr {
+                self.write_expr_slot(idx, value.as_ptr());
             }
-            // idx >= expr_values_len：编译期保证 idx < fields.len() == init(n)。
-            // 防御性忽略（不 panic，符合编码红线）。
+            // idx >= expr_values_len：防御性忽略（不 panic）。
         }
         // 占位 context（fields = None）：无操作。
         Ok(())
@@ -277,8 +398,8 @@ impl<'py> Context<'py> {
             // 用 KnownHash 跳过运行期 hash 重算。
             crate::instance::set_item_knownhash(py, fields, name.bind(py), value, hash)?;
             // 同步 borrowed 指针到 expr_values_buf（与 set_field_at 一致）。
-            if idx < self.expr_values_len {
-                self.expr_values_buf[idx] = value.as_ptr();
+            if !self.inherit_expr {
+                self.write_expr_slot(idx, value.as_ptr());
             }
         }
         // 占位 context（fields = None）：无操作。
@@ -294,22 +415,30 @@ impl<'py> Context<'py> {
     /// StructNode 在处理 e 字段时写入的 None（语义正确：Element 字段不持有
     /// 真实数据）。
     ///
-    /// # Safety
+    /// # Safety（borrowed 指针的所有权）
     ///
-    /// `value.as_ptr()` 写入 `expr_values_buf[idx]`（borrowed 指针，不 incref）。
-    /// 调用方需保证 value 存活到下次 `set_expr_value_only` / `set_field_at`
-    /// 调用前。RepeatUntilNode 的生产路径中 value 是迭代 elem（owned by Vec），
-    /// 其生命周期覆盖整个终止表达式求值过程，GIL 持有期间无并发释放。
+    /// `value.as_ptr()` 写入 `expr_values_buf[idx]`（borrowed 指针，**不 incref**，
+    /// 不写 PyDict）。本方法返回后 `Bound` 可能被 drop，但槽位不会自动清空：
+    /// 调用方必须保证 value 指向的对象至少存活到本次读取结束，并在读取完成后
+    /// 恢复槽位原指针（或保证之后不再读取该槽位）。
+    ///
+    /// RepeatUntilNode 生产路径：
+    /// - Element 槽位（`set_expr_value_raw` / `set_expr_value_py`）：value 是迭代
+    ///   elem，由 `elems` Vec（parse）或 `items` Vec（build）保活，生命周期覆盖
+    ///   terminator 求值；GIL 持有期间无并发释放。
+    /// - Index 槽位（`RepeatUntilNode::sync_index_fields`）：value 是
+    ///   `i.into_py(py)` 产生的临时 PyLong（`i > 256` 时不在小整数缓存中）。
+    ///   所有权由 `IndexFieldSyncGuard` 持有到 `eval_terminator` 返回，随后 guard
+    ///   调用 `restore` 把槽位恢复为同步前 fields dict 保活的指针，再释放临时对象。
+    ///   若在求值前 drop 临时对象，`get_int_at` 会解引用悬空指针（UB）。
     ///
     /// # 性能
     ///
     /// ~1-2ns（直接指针写入栈分配内联数组），零 PyDict 开销。
     #[inline]
     pub fn set_expr_value_only(&mut self, idx: usize, value: &Bound<'_, PyAny>) {
-        if idx < self.expr_values_len {
-            self.expr_values_buf[idx] = value.as_ptr();
-        }
-        // idx >= expr_values_len：防御性忽略（不 panic）。
+        // idx >= expr_values_len：write_expr_slot 防御性忽略（不 panic）。
+        self.write_expr_slot(idx, value.as_ptr());
     }
 
     /// 仅写入 `expr_values_buf`（raw ptr 版本，避免 RepeatUntil 热路径 clone_ref）。
@@ -335,17 +464,17 @@ impl<'py> Context<'py> {
     /// ```
     /// 零 incref/decref。
     ///
-    /// # Safety
+    /// # Safety（borrowed 指针的所有权）
     ///
-    /// 同 [`Context::set_expr_value_only`]：value 存活到下次写入或 GetInt 读。
+    /// 同 [`Context::set_expr_value_only`]：本方法不 incref，只写裸指针；
+    /// `value` 的强引用必须存活到槽位被读取结束。RepeatUntil build 路径由
+    /// `items` Vec 持有元素到 `eval_terminator` 返回；提前 drop value 后再读
+    /// 槽位即悬空指针 UB。
     #[inline]
     pub fn set_expr_value_py(&mut self, idx: usize, value: &Py<PyAny>) {
-        if idx < self.expr_values_len {
-            // SAFETY: value.as_ptr() 返回 underlying PyObject 指针，
-            // 由 value（&Py<PyAny>）保证存活。
-            self.expr_values_buf[idx] = value.as_ptr();
-        }
-        // idx >= expr_values_len：防御性忽略（不 panic）。
+        // SAFETY: value.as_ptr() 返回 underlying PyObject 指针，
+        // 由 value（&Py<PyAny>）保证存活。idx 越界由 write_expr_slot 忽略。
+        self.write_expr_slot(idx, value.as_ptr());
     }
 
     /// 仅写入 `expr_values_buf`（raw `*mut PyObject` 版本，RepeatUntil 热路径专用）。
@@ -371,20 +500,31 @@ impl<'py> Context<'py> {
     ///
     /// # Safety
     ///
-    /// 调用方必须保证 `ptr` 指向一个有效 PyObject，且该对象在下次 `set_expr_value_*`
-    /// 写入同一 idx 或 `Context` 释放前保持有效（不被 GC 回收）。
+    /// 调用方必须保证 `ptr` 指向一个有效 PyObject，且该对象在槽位被读取期间
+    /// 保持有效（不被释放）。读取方是 `get_int_at` / `get_field_at`。若 owner
+    /// 释放后还有代码会读取该槽位，调用方必须先恢复原指针（或再次写入有效指针）。
     ///
     /// 生产路径安全性：RepeatUntilNode.parse 中 `ptr` 来自 `elem.as_ptr()`，
     /// - 非 discard 路径：elem 已被 move 到 Vec，PyObject 由 Vec 持有，存活到 Vec 释放
     /// - discard 路径：elem 仍 owned，在迭代作用域结束（eval_terminator 之后）drop
     ///
     /// 两种路径下 ptr 在 set_expr_value_raw + eval_terminator 期间都有效。
+    /// 本方法也用于 `IndexFieldSyncGuard::restore` 写回同步前由 fields dict
+    /// 保活的 Index 槽位指针（临时下标本身由 guard 持有到 restore 前）。
     #[inline]
     pub(crate) fn set_expr_value_raw(&mut self, idx: usize, ptr: *mut ffi::PyObject) {
-        if idx < self.expr_values_len {
-            self.expr_values_buf[idx] = ptr;
-        }
-        // idx >= expr_values_len：防御性忽略（不 panic）。
+        // idx >= expr_values_len：write_expr_slot 防御性忽略（不 panic）。
+        self.write_expr_slot(idx, ptr);
+    }
+
+    /// 读取 `expr_values_buf[idx]` 的原始 borrowed 指针（不 deref、不 incref）。
+    ///
+    /// 供 RepeatUntil 在借用写入前保存 Index 字段槽位的原指针，并在
+    /// terminator 求值后通过 [`Context::set_expr_value_raw`] 恢复。原指针通常
+    /// 指向 fields dict 中保活的字段值对象。越界或未初始化时返回 null。
+    #[inline]
+    pub(crate) fn expr_value_ptr(&self, idx: usize) -> *mut ffi::PyObject {
+        self.expr_slot(idx)
     }
 
     /// 存入字段（parse/build 每个字段完成后调用）。
@@ -454,19 +594,20 @@ impl<'py> Context<'py> {
                 path: String::new(),
             });
         }
-        let ptr = if idx < self.expr_values_len {
-            self.expr_values_buf[idx]
-        } else {
-            std::ptr::null_mut()
-        };
+        let ptr = self.expr_slot(idx);
         if ptr.is_null() {
             return Err(ConstructError::ExprFieldMissing {
                 field: format!("<index {}>", idx),
                 path: String::new(),
             });
         }
-        // SAFETY: ptr 来自 set_field_at 写入的 value.as_ptr()，指向 fields dict
-        // 中的值对象。dict 由 self.fields (Bound<PyDict>) 保证存活，值对象因此存活。
+        // SAFETY: ptr 是 expr_values_buf 的 borrowed PyObject 指针（不 incref），
+        // 解引用前必须仍有效。调用方保证读取时 owner 仍持有强引用：
+        // - 常规字段：fields dict 持有值对象；
+        // - RepeatUntil Element 槽位：迭代中的 elems Vec（parse）或 items Vec
+        //   （build）持有元素到 eval_terminator 返回；
+        // - RepeatUntil Index 槽位：IndexFieldSyncGuard 持有临时下标 PyLong 到
+        //   eval_terminator 返回（i > 256 不在小整数缓存），随后恢复旧指针。
         // PyLong_AsLongLong 对非 PyLong 对象返回 -1 并设置 OverflowError/TypeError，
         // 我们检查返回值区分错误类型。
         let v = unsafe { ffi::PyLong_AsLongLong(ptr) };
@@ -513,20 +654,18 @@ impl<'py> Context<'py> {
                 path: String::new(),
             });
         }
-        let ptr = if idx < self.expr_values_len {
-            self.expr_values_buf[idx]
-        } else {
-            std::ptr::null_mut()
-        };
+        let ptr = self.expr_slot(idx);
         if ptr.is_null() {
             return Err(ConstructError::ExprFieldMissing {
                 field: format!("<index {}>", idx),
                 path: String::new(),
             });
         }
-        // SAFETY: ptr 来自 set_field_at 写入的 value.as_ptr()，指向 fields dict
-        // 中的值对象。dict 由 self.fields (Bound<PyDict>) 保证存活，值对象因此存活。
-        // 返回 Borrowed 借用，借用周期绑定到 &'py self（dict 在 self.fields 中存活）。
+        // SAFETY: ptr 是 expr_values_buf 的 borrowed PyObject 指针（不 incref）。
+        // 常规字段由 fields dict 保活；RepeatUntil 借用槽位（Element / Index）由
+        // 对应 owner 保活到本次求值结束（见 get_int_at 的 SAFETY 说明）。
+        // 返回的 Bound 借用周期为 'a：调用方只能在 ptr 所指对象仍有效的窗口内
+        // 使用（借用槽位在 owner 释放后残留的指针不得再解引用）。
         Ok(unsafe { Bound::from_borrowed_ptr(py, ptr) })
     }
 
@@ -1334,6 +1473,176 @@ mod tests {
             // 外层 i=1
             outer.set_index(1);
             assert_eq!(outer.index(), Some(1));
+        });
+    }
+
+    // ======================================================================
+    // 混合 expr_values 槽位（> MAX_INLINE_FIELDS）
+    // ======================================================================
+
+    #[test]
+    fn init_expr_values_beyond_inline_capacity_keeps_all_slots() {
+        with_python(|py| {
+            let mut ctx = Context::new_root(py).expect("root");
+            ctx.init_expr_values(20);
+            assert_eq!(ctx.expr_values_len, 20);
+            // 20 个槽位 = 16 内联 + 4 overflow。
+            assert_eq!(ctx.expr_values_overflow.len(), 4);
+
+            for idx in [0usize, 15, 16, 19] {
+                let key = PyString::new_bound(py, &format!("f{}", idx)).unbind();
+                let val = (idx as i64 + 100).into_py(py);
+                ctx.set_field_at(idx, &key, val.bind(py), py)
+                    .expect("set_field_at");
+            }
+            for idx in [0usize, 15, 16, 19] {
+                assert_eq!(
+                    ctx.get_int_at(idx, py).expect("get_int_at"),
+                    idx as i64 + 100,
+                    "idx {} should be readable",
+                    idx
+                );
+            }
+            // 未写入的 overflow 槽位（idx 17）是 null → ExprFieldMissing（不 panic）。
+            match ctx.get_int_at(17, py) {
+                Err(ConstructError::ExprFieldMissing { .. }) => {}
+                other => panic!("expected ExprFieldMissing for null slot, got {:?}", other),
+            }
+            // 越界索引（idx 20）仍防御性返回 ExprFieldMissing。
+            match ctx.get_int_at(20, py) {
+                Err(ConstructError::ExprFieldMissing { .. }) => {}
+                other => panic!("expected ExprFieldMissing for idx 20, got {:?}", other),
+            }
+        });
+    }
+
+    #[test]
+    fn init_expr_values_shrink_clears_overflow_slots() {
+        with_python(|py| {
+            let mut ctx = Context::new_root(py).expect("root");
+            ctx.init_expr_values(20);
+            let key0 = PyString::new_bound(py, "a").unbind();
+            let val0 = 7i64.into_py(py);
+            ctx.set_field_at(0, &key0, val0.bind(py), py)
+                .expect("set idx 0");
+            let key19 = PyString::new_bound(py, "last").unbind();
+            let val19 = 9i64.into_py(py);
+            ctx.set_field_at(19, &key19, val19.bind(py), py)
+                .expect("set idx 19");
+            assert_eq!(ctx.get_int_at(19, py).expect("idx 19 before"), 9);
+
+            ctx.init_expr_values(3);
+            assert_eq!(ctx.expr_values_len, 3);
+            assert!(ctx.expr_values_overflow.is_empty());
+            match ctx.get_int_at(19, py) {
+                Err(ConstructError::ExprFieldMissing { .. }) => {}
+                other => panic!("expected ExprFieldMissing after shrink, got {:?}", other),
+            }
+            // 收缩后内联槽位也重置为 null。
+            match ctx.get_int_at(0, py) {
+                Err(ConstructError::ExprFieldMissing { .. }) => {}
+                other => panic!("expected ExprFieldMissing for idx 0, got {:?}", other),
+            }
+        });
+    }
+
+    #[test]
+    fn expr_value_ptr_and_borrow_write_support_overflow_slots() {
+        with_python(|py| {
+            let mut ctx = Context::new_root(py).expect("root");
+            ctx.init_expr_values(18);
+            let key = PyString::new_bound(py, "last").unbind();
+            let original = 7i64.into_py(py);
+            ctx.set_field_at(17, &key, original.bind(py), py)
+                .expect("set idx 17");
+            let old_ptr = ctx.expr_value_ptr(17);
+            assert!(!old_ptr.is_null());
+            assert_eq!(old_ptr, original.as_ptr());
+
+            // overflow 槽位同样支持 borrowed 写入与恢复。
+            let temp = 300i64.into_py(py);
+            ctx.set_expr_value_only(17, temp.bind(py));
+            assert_eq!(ctx.get_int_at(17, py).expect("borrowed idx 17"), 300);
+            assert_eq!(ctx.expr_value_ptr(17), temp.as_ptr());
+            ctx.set_expr_value_raw(17, old_ptr);
+            assert_eq!(ctx.get_int_at(17, py).expect("restored idx 17"), 7);
+        });
+    }
+
+    // ======================================================================
+    // 子 context 继承外层表达式环境（Sequence/Union/FocusedSeq）
+    // ======================================================================
+
+    #[test]
+    fn new_child_inherit_expr_copies_parent_slots_and_protects_them() {
+        with_python(|py| {
+            let mut parent = Context::new_root(py).expect("parent");
+            parent.init_expr_values(2);
+            let kn = PyString::new_bound(py, "n").unbind();
+            let vn = 10i64.into_py(py);
+            parent
+                .set_field_at(0, &kn, vn.bind(py), py)
+                .expect("parent set n");
+            let km = PyString::new_bound(py, "m").unbind();
+            let vm = 20i64.into_py(py);
+            parent
+                .set_field_at(1, &km, vm.bind(py), py)
+                .expect("parent set m");
+
+            let mut child = Context::new_child_inherit_expr(&parent, py).expect("child");
+            assert!(child.inherit_expr);
+            assert_eq!(child.get_int_at(0, py).expect("inherited n"), 10);
+            assert_eq!(child.get_int_at(1, py).expect("inherited m"), 20);
+
+            // 子层命名字段只写 dict，不覆盖继承来的外层槽位（即使 idx 相同）。
+            let kc = PyString::new_bound(py, "n").unbind();
+            let vc = 99i64.into_py(py);
+            child
+                .set_field_at(0, &kc, vc.bind(py), py)
+                .expect("child set n");
+            assert_eq!(
+                child
+                    .get_field("n")
+                    .expect("get dict n")
+                    .expect("n present")
+                    .extract::<i64>()
+                    .expect("extract n"),
+                99
+            );
+            assert_eq!(child.get_int_at(0, py).expect("slot still outer n"), 10);
+
+            // 子层 init_expr_values 是 no-op：不清空/不改变继承环境。
+            child.init_expr_values(5);
+            assert_eq!(child.expr_values_len, 2);
+            assert_eq!(child.get_int_at(1, py).expect("inherited m"), 20);
+
+            // 子层借用写入只影响子副本，父环境不变（borrowed 对象本作用域存活）。
+            let borrowed = 77i64.into_py(py);
+            child.set_expr_value_only(1, borrowed.bind(py));
+            assert_eq!(child.get_int_at(1, py).expect("child borrowed m"), 77);
+            assert_eq!(parent.get_int_at(1, py).expect("parent m unchanged"), 20);
+        });
+    }
+
+    #[test]
+    fn new_child_inherit_expr_falls_back_to_own_env_without_parent_values() {
+        with_python(|py| {
+            // 父 expr_values 未初始化（直接构造节点的单测场景）→ 子层独立环境。
+            let parent = Context::new_root(py).expect("parent");
+            let mut child = Context::new_child_inherit_expr(&parent, py).expect("child");
+            assert!(!child.inherit_expr);
+            child.init_expr_values(1);
+            let key = PyString::new_bound(py, "x").unbind();
+            let value = 5i64.into_py(py);
+            child
+                .set_field_at(0, &key, value.bind(py), py)
+                .expect("child set x");
+            assert_eq!(child.get_int_at(0, py).expect("child own slot"), 5);
+            // 父环境仍隔离（未初始化 → ExprContext）。
+            match parent.get_int_at(0, py) {
+                Err(ConstructError::ExprContext { .. }) => {}
+                other => panic!("expected ExprContext on parent, got {:?}", other),
+            }
         });
     }
 }

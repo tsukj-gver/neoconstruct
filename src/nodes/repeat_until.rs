@@ -85,6 +85,12 @@ use pyo3::types::PyString;
 /// RepeatUntilNode 会在每次迭代时通过 `set_expr_value_only` 把当前 `ctx._index`
 /// 值同步到 Index 字段槽位。这使 Index 字段在终止表达式中能取到当前迭代下标。
 ///
+/// `expr_values_buf` 只保存 borrowed 指针（不 incref）。当前下标是临时 PyLong
+/// （`i > 256` 时不在 CPython 小整数缓存中，创建它的局部变量作用域结束即被
+/// DECREF），其所有权由 `IndexFieldSyncGuard` 持有到本次终止表达式求值结束；
+/// 求值后 guard 再把各 Index 槽位恢复为同步前的 borrowed 指针（由 fields dict
+/// 保活），避免循环结束后槽位继续指向已释放对象。
+///
 /// # parse 行为
 ///
 /// 对齐 Python `RepeatUntil._parse`（core.py L2670-2682），但终止条件用编译期
@@ -116,6 +122,45 @@ pub struct RepeatUntilNode {
     index_field_indices: Vec<usize>,
     /// 是否丢弃解析结果（仍消耗流）。
     discard: bool,
+}
+
+/// Index 字段槽位同步的 RAII 守卫（临时下标 PyLong 的所有权 + 原槽位指针）。
+///
+/// [`Context::expr_values_buf`] 只保存 borrowed `*mut PyObject`，不 incref。
+/// RepeatUntil 每轮迭代把当前下标写成临时 PyLong（`i > 256` 时不在 CPython
+/// 小整数缓存中，若仅借用其指针，局部变量 drop 即悬空）。本守卫持有该对象的
+/// 强引用，保证 `eval_terminator` / `get_int_at` 求值期间槽位指针有效；
+/// [`Self::restore`] 再把各 Index 槽位恢复为同步前的指针，然后才释放该对象。
+///
+/// 使用约定：`sync_index_fields` 返回守卫后，调用方必须在 `eval_terminator`
+/// 返回后、且不再读取这些槽位前调用 `restore(ctx)`（成功/失败路径都要）。
+/// 守卫在未 restore 时 drop 会让槽位继续指向已释放对象（悬空），这正是本类型
+/// 要避免的 UB。
+struct IndexFieldSyncGuard {
+    /// 本次写入所有 Index 字段槽位的临时下标对象。
+    /// `None` 表示终止表达式未引用 Index 字段（未做任何槽位写入）。
+    value: Option<Py<PyAny>>,
+    /// `(字段槽位索引, 同步前的 borrowed 指针)`。
+    ///
+    /// 同步前指针来自 `fields` dict 中的值对象（Index 字段 parse/build 时
+    /// 由 `set_field_at` 写入），由 `ctx.fields` 强引用保活，因此恢复后安全。
+    previous: Vec<(usize, *mut pyo3::ffi::PyObject)>,
+}
+
+impl IndexFieldSyncGuard {
+    /// 恢复同步前的槽位指针，然后释放临时下标对象。
+    ///
+    /// 先恢复槽位、后 drop `value`：保证任何时刻槽位都不指向已释放对象。
+    #[inline]
+    fn restore(self, ctx: &mut Context<'_>) {
+        let Self { value, previous } = self;
+        // 逆序恢复：即使 index_field_indices 含重复槽位，最终也写回最早保存
+        // 的原指针，不会把后来保存的临时下标指针留在槽位里。
+        for (field_idx, old_ptr) in previous.into_iter().rev() {
+            ctx.set_expr_value_raw(field_idx, old_ptr);
+        }
+        drop(value);
+    }
 }
 
 impl RepeatUntilNode {
@@ -192,15 +237,39 @@ impl RepeatUntilNode {
     /// 把当前迭代下标同步到 Index 字段槽位（仅写 expr_values_buf，不写 PyDict）。
     ///
     /// 使终止表达式中引用的 Index 字段能取到当前下标。
+    ///
+    /// 返回的 [`IndexFieldSyncGuard`] 持有临时下标 PyLong 的所有权，并记录
+    /// 同步前的槽位指针。`expr_values_buf` 保存的是 borrowed 指针（不 incref）：
+    /// 调用方必须把 guard 持有到本次 [`Self::eval_terminator`] 结束，随后调用
+    /// `guard.restore(ctx)` 恢复原槽位并释放下标对象。若像旧实现那样在函数
+    /// 返回时直接 drop 临时 PyLong，`i > 256`（不在小整数缓存）时
+    /// `eval_terminator` → `get_int_at` 会解引用已释放对象（UB）。
     #[inline]
-    fn sync_index_fields(&self, ctx: &mut Context<'_>, py: Python<'_>, i: usize) {
+    fn sync_index_fields(
+        &self,
+        ctx: &mut Context<'_>,
+        py: Python<'_>,
+        i: usize,
+    ) -> IndexFieldSyncGuard {
         if self.index_field_indices.is_empty() {
-            return;
+            return IndexFieldSyncGuard {
+                value: None,
+                previous: Vec::new(),
+            };
         }
+        // 临时 PyLong：i > 256 时不在 CPython 小整数缓存中，必须由 guard
+        // 持有到 terminator 求值结束（提前 drop 会让槽位指针悬空）。
         let idx_py = i.into_py(py);
         let idx_bound = idx_py.bind(py);
+        let mut previous = Vec::with_capacity(self.index_field_indices.len());
         for &field_idx in &self.index_field_indices {
+            // 先保存同步前的 borrowed 指针（fields dict 保活），求值后恢复。
+            previous.push((field_idx, ctx.expr_value_ptr(field_idx)));
             ctx.set_expr_value_only(field_idx, idx_bound);
+        }
+        IndexFieldSyncGuard {
+            value: Some(idx_py),
+            previous,
         }
     }
 
@@ -278,11 +347,25 @@ impl super::Construct for RepeatUntilNode {
             ctx.set_expr_value_raw(self.element_field_idx, elem_ptr);
 
             // 同步 Index 字段槽位（使终止表达式中引用的 Index 字段取到当前下标）。
-            self.sync_index_fields(ctx, py, i);
+            // `expr_values_buf` 保存 borrowed 指针：guard 持有临时下标 PyLong 的
+            // 所有权直到 eval_terminator 结束（i > 256 时不在小整数缓存中，
+            // 提前 drop 会让槽位悬空 → get_int_at UB）。
+            let index_guard = self.sync_index_fields(ctx, py, i);
 
             // 求值终止表达式（快速路径优先，通用路径兜底）。
             // 表达式非零即终止（最后元素已包含在 Vec 中）。
-            if self.eval_terminator(ctx, py)? != 0 {
+            let term_result = self.eval_terminator(ctx, py);
+
+            // 先恢复 Index 槽位为同步前指针（fields dict 保活）并释放临时下标对象。
+            index_guard.restore(ctx);
+            let term = match term_result {
+                Ok(v) => v,
+                Err(e) => {
+                    ctx.restore_index(old_index);
+                    return Err(e);
+                }
+            };
+            if term != 0 {
                 break;
             }
 
@@ -328,10 +411,22 @@ impl super::Construct for RepeatUntilNode {
             ctx.set_expr_value_py(self.element_field_idx, elem);
 
             // 同步 Index 字段槽位（与 parse 同模式）。
-            self.sync_index_fields(ctx, py, i);
+            // guard 保活临时下标 PyLong 到 eval_terminator 结束（见 parse 注释）。
+            let index_guard = self.sync_index_fields(ctx, py, i);
 
             // 求值终止表达式。
-            if self.eval_terminator(ctx, py)? != 0 {
+            let term_result = self.eval_terminator(ctx, py);
+
+            // 恢复 Index 槽位并释放临时下标对象。
+            index_guard.restore(ctx);
+            let term = match term_result {
+                Ok(v) => v,
+                Err(e) => {
+                    ctx.restore_index(old_index);
+                    return Err(e);
+                }
+            };
+            if term != 0 {
                 matched = true;
                 break;
             }
@@ -790,6 +885,95 @@ mod tests {
                 }
                 other => panic!("expected Sizeof, got {:?}", other),
             }
+        });
+    }
+
+    // ======================================================================
+    // Index 字段同步：临时 PyLong 生命周期回归（i > 256）
+    // ======================================================================
+
+    /// 创建 RepeatUntilNode（terminator: `e + i >= threshold`），
+    /// `index_field_idx` 为需要按迭代同步下标的 Index 字段槽位。
+    fn make_ru_sum_ge(
+        byte: Node,
+        threshold: i64,
+        element_field_idx: usize,
+        index_field_idx: usize,
+    ) -> RepeatUntilNode {
+        let terminator = ExprProgram::new(vec![
+            ExprOp::GetInt(element_field_idx),
+            ExprOp::GetInt(index_field_idx),
+            ExprOp::Add,
+            ExprOp::Const(threshold),
+            ExprOp::Ge,
+        ]);
+        let elem_name = with_py(|py| intern_pystring(py, "e"));
+        RepeatUntilNode::new(
+            byte,
+            terminator,
+            element_field_idx,
+            elem_name,
+            vec![index_field_idx],
+            false,
+        )
+    }
+
+    /// 三字段 ctx：0=i（Index 字段，槽位初值 7，由 fields dict 持有），
+    /// 1=e（Element 字段，占位空槽），2 未用。
+    fn setup_index_ctx<'py>(py: Python<'py>) -> Context<'py> {
+        let mut ctx = Context::new_root(py).expect("ctx");
+        ctx.init_expr_values(3);
+        let key = PyString::new_bound(py, "i").unbind();
+        let initial = 7usize.into_py(py);
+        ctx.set_field_at(0, &key, initial.bind(py), py)
+            .expect("set initial index");
+        ctx
+    }
+
+    #[test]
+    fn parse_index_terminator_beyond_small_int_cache() {
+        // terminator: e + i >= 300。前 300 个元素为 0，第 301 个元素为 1（i=300）。
+        // i > 256 的临时 PyLong 不在 CPython 小整数缓存中：若槽位所有权未保活到
+        // eval_terminator 结束，get_int_at 会解引用已释放对象（UB）。
+        with_py(|py| {
+            let node = make_ru_sum_ge(byte_node(), 300, 1, 0);
+            let mut data = vec![0u8; 300];
+            data.extend_from_slice(&[1, 2]);
+            let mut stream = ParseStream::new(&data);
+            let mut ctx = setup_index_ctx(py);
+            let mut path = Path::new();
+            let result = node
+                .parse(py, &mut stream, &mut ctx, &mut path)
+                .expect("parse");
+            let list = result.bind(py).downcast::<PyList>().expect("list");
+            assert_eq!(list.len(), 301);
+            assert_eq!(list.get_item(300).unwrap().extract::<i64>().unwrap(), 1);
+            assert_eq!(stream.tell(), 301);
+            // 循环结束后 Index 槽位已恢复为同步前由 fields dict 保活的 7
+            // （不是指向已释放临时下标的悬空指针）。
+            assert_eq!(ctx.get_int_at(0, py).expect("restored index"), 7);
+        });
+    }
+
+    #[test]
+    fn build_index_terminator_beyond_small_int_cache() {
+        // build 方向同样在 i == 300 才满足终止表达式（e=1, i=300 → 301 >= 300）。
+        with_py(|py| {
+            let node = make_ru_sum_ge(byte_node(), 300, 1, 0);
+            let mut values = vec![0i64; 300];
+            values.extend_from_slice(&[1i64, 2i64]);
+            let items = PyList::new_bound(py, values);
+            let obj = items.into_any();
+            let mut stream = BuildStream::new();
+            let mut ctx = setup_index_ctx(py);
+            let mut path = Path::new();
+            node.build(py, &obj, &mut stream, &mut ctx, &mut path)
+                .expect("build");
+            let bytes = stream.as_bytes();
+            assert_eq!(bytes.len(), 301);
+            assert_eq!(bytes[300], 1);
+            // build 路径的 guard 同样在求值后恢复 Index 槽位（非悬空）。
+            assert_eq!(ctx.get_int_at(0, py).expect("restored index"), 7);
         });
     }
 }
