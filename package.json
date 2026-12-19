@@ -1,0 +1,14 @@
+{
+  "name": "neoconstruct-repo-tools",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Repository tooling for neoconstruct (commit message linting)",
+  "scripts": {
+    "lint:commit": "commitlint --edit",
+    "lint:commits": "commitlint --from origin/main --to HEAD --verbose"
+  },
+  "devDependencies": {
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0"
+  }
+}

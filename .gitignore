@@ -5,6 +5,9 @@ neoconstruct/Cargo.lock
 # DSH 本地 agent 配置
 .dsh/
 
+# Node tooling
+node_modules/
+
 # IDE
 .vscode/
 .idea/
