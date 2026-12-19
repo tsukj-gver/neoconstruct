@@ -294,7 +294,7 @@ pub enum Node {
     StopIf(StopIfNode),
     /// RepeatUntil 当前元素引用入口节点（Python construct 无对应物）。
     /// parse 始终返回 Py_None，值由
-    /// RepeatUntilNode 在迭代时 set_expr_value_raw/set_expr_value_py 借用设置；build 是 no-op；
+    /// RepeatUntilNode 在迭代时 set_expr_value_py 写入 owned clone；build 是 no-op；
     /// sizeof 返回 0；has_expressions 返回 false。
     Element(ElementNode),
     /// 单子构造器包装节点（对应 Python Subconstruct）。

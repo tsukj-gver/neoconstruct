@@ -13,9 +13,11 @@
 //!   核心原则 + "白名单+兜底"二分设计）
 //! - **终止表达式 = ExprProgram**：编译期从用户面表达式编译，运行时
 //!   Rust 内部栈式 VM 求值（零 FFI）
-//! - **Element 字段借用模式**：用户声明 `e: int = rfield(Element())`，RepeatUntil
-//!   在迭代时 `ctx.set_expr_value_raw/set_expr_value_py(element_field_idx, elem)` 借用
-//!   Element 字段槽位，终止表达式中的 `GetInt(element_field_idx)` 即取到此值
+//! - **Element 字段槽位（owned）**：用户声明 `e: int = rfield(Element())`，RepeatUntil
+//!   在迭代时 `ctx.set_expr_value_py(element_field_idx, &elem, py)` 把当前元素的
+//!   owned clone 写入 Element 字段槽位，终止表达式中的 `GetInt(element_field_idx)`
+//!   即取到此值。槽位自己持有强引用：discard=True 丢弃 elem、build 的 items Vec
+//!   释放后槽位仍安全；循环结束后保留最后一个元素。
 //! - **不引入 ExprOp::GetElem / _current_elem_ptr**：统一通过 Element 字段槽位
 //!   引用当前元素
 //!
@@ -27,7 +29,7 @@
 //!    - 设置 `ctx._index = i`（lazy path：成功路径不调 path.push_index/pop）
 //!    - inner.parse → elem（失败直接上抛，不像 GreedyRange 回退）
 //!    - 若 `!discard`，push elem 到 Vec
-//!    - `ctx.set_expr_value_raw(element_field_idx, elem)` 借用 Element 字段槽位
+//!    - `ctx.set_expr_value_py(element_field_idx, &elem, py)` 写入 Element 槽位 owned clone
 //!    - 求值终止表达式（GetInt(element_field_idx) 从 expr_values_buf 取到 elem）
 //!    - 非零 → 终止（最后元素已包含在 Vec 中）；零 → 继续迭代
 //! 4. 一次性 `PyList::new_bound` + 恢复 `ctx._index`
@@ -37,7 +39,7 @@
 //! 1. 收集 obj（list/tuple/iterable）到 Vec（调 collect_obj_to_vec）
 //! 2. 遍历元素：
 //!    - inner.build(e) 写入 stream
-//!    - `ctx.set_expr_value_py(element_field_idx, e)` 借用 Element 字段槽位
+//!    - `ctx.set_expr_value_py(element_field_idx, e, py)` 写入 Element 槽位 owned clone
 //!    - 求值终止表达式：非零 → matched=true，break
 //! 3. 若 !matched → `Repeat` 错误
 //!
@@ -72,8 +74,8 @@ use pyo3::types::PyString;
 ///
 /// 每次迭代：
 /// 1. inner.parse → elem（失败直接上抛）
-/// 2. `ctx.set_expr_value_raw(element_field_idx, elem)` 把当前元素借用为
-///    Element 字段槽位
+/// 2. `ctx.set_expr_value_py(element_field_idx, &elem, py)` 把当前元素的 owned
+///    clone 写入 Element 字段槽位
 /// 3. 求值终止表达式（GetInt(element_field_idx) 从 expr_values_buf 取到 elem）
 /// 4. 表达式非零 → 终止（最后元素包含在内）；零 → 继续迭代
 ///
@@ -85,11 +87,11 @@ use pyo3::types::PyString;
 /// RepeatUntilNode 会在每次迭代时通过 `set_expr_value_only` 把当前 `ctx._index`
 /// 值同步到 Index 字段槽位。这使 Index 字段在终止表达式中能取到当前迭代下标。
 ///
-/// `expr_values_buf` 只保存 borrowed 指针（不 incref）。当前下标是临时 PyLong
-/// （`i > 256` 时不在 CPython 小整数缓存中，创建它的局部变量作用域结束即被
-/// DECREF），其所有权由 `IndexFieldSyncGuard` 持有到本次终止表达式求值结束；
-/// 求值后 guard 再把各 Index 槽位恢复为同步前的 borrowed 指针（由 fields dict
-/// 保活），避免循环结束后槽位继续指向已释放对象。
+/// `expr_values` 槽位是 owned 强引用（`Option<Py<PyAny>>`）。当前下标
+/// （`i.into_py(py)`，`i > 256` 时不在 CPython 小整数缓存中）由
+/// `set_expr_value_py` clone_ref 一份写入槽位，槽位自己保活；求值后
+/// `IndexFieldSnapshot` 把覆盖前的 owned 旧值写回槽位（保持"循环结束后 Index
+/// 槽位恢复原值"的语义）。全程不使用裸指针，没有悬空指针风险。
 ///
 /// # parse 行为
 ///
@@ -110,9 +112,10 @@ pub struct RepeatUntilNode {
     /// 终止表达式（编译期从用户面表达式编译的 ExprProgram）。
     /// 求值结果非零即终止。
     terminator: ExprProgram,
-    /// Element 字段在当前 Struct 的 `expr_values_buf` 中的索引（编译期确定）。
-    /// RepeatUntil 每次迭代调 `ctx.set_expr_value_raw/set_expr_value_py(element_field_idx, ...)`
-    /// 把当前元素写入该槽位，终止表达式中的 GetInt(element_field_idx) 即取到此值。
+    /// Element 字段在当前 Struct 的 `expr_values` 中的索引（编译期确定）。
+    /// RepeatUntil 每次迭代调 `ctx.set_expr_value_py(element_field_idx, &elem, py)`
+    /// 把当前元素的 owned clone 写入该槽位，终止表达式中的
+    /// GetInt(element_field_idx) 即取到此值。循环结束后槽位保留最后元素（owned）。
     element_field_idx: usize,
     /// Element 字段名（interned PyString，供调试/自省；按 idx 写槽位，不作 key）。
     element_field_name: Py<PyString>,
@@ -124,42 +127,30 @@ pub struct RepeatUntilNode {
     discard: bool,
 }
 
-/// Index 字段槽位同步的 RAII 守卫（临时下标 PyLong 的所有权 + 原槽位指针）。
+/// Index 字段槽位同步的 owned 快照守卫。
 ///
-/// [`Context::expr_values_buf`] 只保存 borrowed `*mut PyObject`，不 incref。
-/// RepeatUntil 每轮迭代把当前下标写成临时 PyLong（`i > 256` 时不在 CPython
-/// 小整数缓存中，若仅借用其指针，局部变量 drop 即悬空）。本守卫持有该对象的
-/// 强引用，保证 `eval_terminator` / `get_int_at` 求值期间槽位指针有效；
-/// [`Self::restore`] 再把各 Index 槽位恢复为同步前的指针，然后才释放该对象。
+/// 每轮迭代进入时把 Index 字段槽位原来的 owned 值 `take_expr_value` 出来保存
+/// （不增引用），再用 `set_expr_value_py` 写入当前下标的 owned clone。
+/// terminator 求值结束调用 [`Self::restore`] 把旧 owned 值写回即可——不涉及任何
+/// 裸指针，即使 `i > 256`（不在 CPython 小整数缓存）也没有生命周期问题。
 ///
 /// 使用约定：`sync_index_fields` 返回守卫后，调用方必须在 `eval_terminator`
-/// 返回后、且不再读取这些槽位前调用 `restore(ctx)`（成功/失败路径都要）。
-/// 守卫在未 restore 时 drop 会让槽位继续指向已释放对象（悬空），这正是本类型
-/// 要避免的 UB。
-struct IndexFieldSyncGuard {
-    /// 本次写入所有 Index 字段槽位的临时下标对象。
-    /// `None` 表示终止表达式未引用 Index 字段（未做任何槽位写入）。
-    value: Option<Py<PyAny>>,
-    /// `(字段槽位索引, 同步前的 borrowed 指针)`。
-    ///
-    /// 同步前指针来自 `fields` dict 中的值对象（Index 字段 parse/build 时
-    /// 由 `set_field_at` 写入），由 `ctx.fields` 强引用保活，因此恢复后安全。
-    previous: Vec<(usize, *mut pyo3::ffi::PyObject)>,
+/// 返回后调用 `restore(ctx)`（成功/失败路径都要），以保持"循环结束后 Index 槽位
+/// 恢复为进入前值"的语义。
+struct IndexFieldSnapshot {
+    /// `(字段槽位索引, 覆盖前的 owned 值；None 表示原来未设置)`。
+    saved: Vec<(usize, Option<Py<PyAny>>)>,
 }
 
-impl IndexFieldSyncGuard {
-    /// 恢复同步前的槽位指针，然后释放临时下标对象。
+impl IndexFieldSnapshot {
+    /// 把覆盖前的 owned 值写回各 Index 槽位。
     ///
-    /// 先恢复槽位、后 drop `value`：保证任何时刻槽位都不指向已释放对象。
+    /// 逆序恢复：即使 index_field_indices 含重复槽位，最终也写回最早保存的旧值。
     #[inline]
     fn restore(self, ctx: &mut Context<'_>) {
-        let Self { value, previous } = self;
-        // 逆序恢复：即使 index_field_indices 含重复槽位，最终也写回最早保存
-        // 的原指针，不会把后来保存的临时下标指针留在槽位里。
-        for (field_idx, old_ptr) in previous.into_iter().rev() {
-            ctx.set_expr_value_raw(field_idx, old_ptr);
+        for (field_idx, old_value) in self.saved.into_iter().rev() {
+            ctx.put_expr_value(field_idx, old_value);
         }
-        drop(value);
     }
 }
 
@@ -234,43 +225,36 @@ impl RepeatUntilNode {
         true
     }
 
-    /// 把当前迭代下标同步到 Index 字段槽位（仅写 expr_values_buf，不写 PyDict）。
+    /// 把当前迭代下标同步到 Index 字段槽位（仅写 expr_values，不写 PyDict）。
     ///
     /// 使终止表达式中引用的 Index 字段能取到当前下标。
     ///
-    /// 返回的 [`IndexFieldSyncGuard`] 持有临时下标 PyLong 的所有权，并记录
-    /// 同步前的槽位指针。`expr_values_buf` 保存的是 borrowed 指针（不 incref）：
-    /// 调用方必须把 guard 持有到本次 [`Self::eval_terminator`] 结束，随后调用
-    /// `guard.restore(ctx)` 恢复原槽位并释放下标对象。若像旧实现那样在函数
-    /// 返回时直接 drop 临时 PyLong，`i > 256`（不在小整数缓存）时
-    /// `eval_terminator` → `get_int_at` 会解引用已释放对象（UB）。
+    /// 写入的是下标 PyLong 的 owned clone（`set_expr_value_py`），返回
+    /// [`IndexFieldSnapshot`] 保存被覆盖槽位的旧 owned 值；求值结束调用
+    /// `snapshot.restore(ctx)` 恢复。`expr_values` 槽位是 owned 强引用：
+    /// `i > 256` 时临时 PyLong 也不依赖 guard 保活（槽位自己 INCREF），不再有
+    /// 旧实现的悬空裸指针 UB。
     #[inline]
     fn sync_index_fields(
         &self,
         ctx: &mut Context<'_>,
         py: Python<'_>,
         i: usize,
-    ) -> IndexFieldSyncGuard {
+    ) -> IndexFieldSnapshot {
         if self.index_field_indices.is_empty() {
-            return IndexFieldSyncGuard {
-                value: None,
-                previous: Vec::new(),
-            };
+            return IndexFieldSnapshot { saved: Vec::new() };
         }
-        // 临时 PyLong：i > 256 时不在 CPython 小整数缓存中，必须由 guard
-        // 持有到 terminator 求值结束（提前 drop 会让槽位指针悬空）。
-        let idx_py = i.into_py(py);
-        let idx_bound = idx_py.bind(py);
-        let mut previous = Vec::with_capacity(self.index_field_indices.len());
+        // 临时 PyLong（i > 256 不在小整数缓存）：槽位通过 set_expr_value_py
+        // 持有自己的 owned clone，局部 idx_py 之后 drop 也安全。
+        let idx_py: Py<PyAny> = i.into_py(py);
+        let mut saved = Vec::with_capacity(self.index_field_indices.len());
         for &field_idx in &self.index_field_indices {
-            // 先保存同步前的 borrowed 指针（fields dict 保活），求值后恢复。
-            previous.push((field_idx, ctx.expr_value_ptr(field_idx)));
-            ctx.set_expr_value_only(field_idx, idx_bound);
+            // 先取走旧 owned 值（不增引用、无裸指针），再写入新下标的 owned clone。
+            let old = ctx.take_expr_value(field_idx);
+            saved.push((field_idx, old));
+            ctx.set_expr_value_py(field_idx, &idx_py, py);
         }
-        IndexFieldSyncGuard {
-            value: Some(idx_py),
-            previous,
-        }
+        IndexFieldSnapshot { saved }
     }
 
     /// 求值终止表达式（快速路径 + 通用路径兜底）。
@@ -329,35 +313,26 @@ impl super::Construct for RepeatUntilNode {
                 }
             };
 
-            // 避免 clone_ref（Py_INCREF+Py_DECREF 各一次 C 调用，~5-10ns/iter）
-            // + 单一代码路径（无 if/else 重复 sync_index_fields + eval_terminator）。
-            //
-            // 取 elem 的 PyObject 指针（稳定堆地址，与 Py<PyAny> 包装无关）后，
-            // 根据 discard 决定 move elem 到 Vec 或就地丢弃（discard 路径 elem 在
-            // 迭代作用域结束 drop，已晚于 eval_terminator 调用）。
-            //
-            // SAFETY: elem_ptr 由 elem.as_ptr() 取得。非 discard 路径 elem 被 move
-            // 到 Vec 中，PyObject 由 Vec 持有；discard 路径 elem 仍 owned 到作用域
-            // 结束。set_expr_value_raw + sync_index_fields + eval_terminator 期间
-            // elem_ptr 始终有效。
-            let elem_ptr = elem.as_ptr();
+            // Element 槽位写入当前元素的 owned clone（set_expr_value_py 内
+            // clone_ref，槽位自己持有强引用）。之后 elem 无论 move 到 elems
+            // （非 discard）还是在迭代作用域结束 drop（discard=True），槽位都
+            // 保持有效；循环结束后槽位保留最后一个元素（owned 保活）。
+            ctx.set_expr_value_py(self.element_field_idx, &elem, py);
             if !self.discard {
                 elems.push(elem);
             }
-            ctx.set_expr_value_raw(self.element_field_idx, elem_ptr);
 
             // 同步 Index 字段槽位（使终止表达式中引用的 Index 字段取到当前下标）。
-            // `expr_values_buf` 保存 borrowed 指针：guard 持有临时下标 PyLong 的
-            // 所有权直到 eval_terminator 结束（i > 256 时不在小整数缓存中，
-            // 提前 drop 会让槽位悬空 → get_int_at UB）。
-            let index_guard = self.sync_index_fields(ctx, py, i);
+            // 槽位是 owned 强引用：临时下标 PyLong 的 clone 由槽位自己 INCREF
+            //（i > 256 不在小整数缓存也安全）；snapshot 保存被覆盖槽位的旧 owned 值。
+            let index_snapshot = self.sync_index_fields(ctx, py, i);
 
             // 求值终止表达式（快速路径优先，通用路径兜底）。
             // 表达式非零即终止（最后元素已包含在 Vec 中）。
             let term_result = self.eval_terminator(ctx, py);
 
-            // 先恢复 Index 槽位为同步前指针（fields dict 保活）并释放临时下标对象。
-            index_guard.restore(ctx);
+            // 恢复 Index 槽位为进入前的 owned 值（保持循环后 Read Index 的原语义）。
+            index_snapshot.restore(ctx);
             let term = match term_result {
                 Ok(v) => v,
                 Err(e) => {
@@ -388,8 +363,8 @@ impl super::Construct for RepeatUntilNode {
         path: &mut Path,
     ) -> Result<(), ConstructError> {
         // build 路径统一调 collect_obj_to_vec 收集 obj 到 Vec。
-        // 注：必须物化到 Vec——终止表达式求值需要 owned elem
-        // 引用写入 expr_values_buf。
+        // 注：必须物化到 Vec——循环需要按元素迭代求值 terminator；Element 槽位
+        // 写入的是各元素的 owned clone（不依赖 items Vec 的生命周期）。
         let items = super::common::collect_obj_to_vec(obj, "RepeatUntil", path)?;
 
         // 保存外层 _index（嵌套数组支持）。
@@ -406,19 +381,18 @@ impl super::Construct for RepeatUntilNode {
                 return Err(e);
             }
 
-            // 把当前元素借用为 Element 字段槽位（与 parse 同模式，仅写 expr_values_buf）。
-            // 用 set_expr_value_py 避免 elem.bind(py) 重复构造 Bound。
-            ctx.set_expr_value_py(self.element_field_idx, elem);
+            // 把当前元素写入 Element 槽位（owned clone；与 parse 同模式）。
+            // 槽位自己 INCREF，items Vec 之后 drop 也不影响循环结束后读取最后元素。
+            ctx.set_expr_value_py(self.element_field_idx, elem, py);
 
-            // 同步 Index 字段槽位（与 parse 同模式）。
-            // guard 保活临时下标 PyLong 到 eval_terminator 结束（见 parse 注释）。
-            let index_guard = self.sync_index_fields(ctx, py, i);
+            // 同步 Index 字段槽位（与 parse 同模式：owned clone + owned 旧值快照）。
+            let index_snapshot = self.sync_index_fields(ctx, py, i);
 
             // 求值终止表达式。
             let term_result = self.eval_terminator(ctx, py);
 
-            // 恢复 Index 槽位并释放临时下标对象。
-            index_guard.restore(ctx);
+            // 恢复 Index 槽位为进入前的 owned 值。
+            index_snapshot.restore(ctx);
             let term = match term_result {
                 Ok(v) => v,
                 Err(e) => {
@@ -521,7 +495,7 @@ mod tests {
         let v0 = threshold.into_py(py);
         ctx.set_field_at(0, &key0, v0.bind(py), py)
             .expect("set threshold");
-        // e 字段（idx 1）保持 null（RepeatUntil 会借用 set_expr_value_only）
+        // e 字段（idx 1）保持 None（RepeatUntil 会用 owned clone 写入该槽位）
         ctx
     }
 
@@ -974,6 +948,70 @@ mod tests {
             assert_eq!(bytes[300], 1);
             // build 路径的 guard 同样在求值后恢复 Index 槽位（非悬空）。
             assert_eq!(ctx.get_int_at(0, py).expect("restored index"), 7);
+        });
+    }
+
+    // ======================================================================
+    // Element 槽位 owned 强引用：循环结束后仍保活最后元素（discard / build）
+    // ======================================================================
+
+    #[test]
+    fn parse_discard_keeps_owned_element_slot_after_loop() {
+        // terminator e > 300，Int16ub 元素 [1, 2, 301]（301 > 256 非小整数缓存），
+        // discard=True 丢弃结果 list：旧实现 elem 在迭代末尾 drop，Element 槽位
+        // 悬空；修复后槽位 owned 保活最后元素 301。
+        with_py(|py| {
+            let terminator =
+                ExprProgram::new(vec![ExprOp::GetInt(0), ExprOp::Const(300), ExprOp::Gt]);
+            let elem_name = intern_pystring(py, "e");
+            let node = RepeatUntilNode::new(int16ub_node(), terminator, 0, elem_name, vec![], true);
+            // Int16ub big-endian: 1, 2, 301。
+            let data: [u8; 6] = [0x00, 0x01, 0x00, 0x02, 0x01, 0x2D];
+            let mut stream = ParseStream::new(&data);
+            let mut ctx = Context::new_root(py).expect("ctx");
+            ctx.init_expr_values(1);
+            let mut path = Path::new();
+            let result = node
+                .parse(py, &mut stream, &mut ctx, &mut path)
+                .expect("parse");
+            let list = result.bind(py).downcast::<PyList>().expect("list");
+            assert_eq!(list.len(), 0, "discard=True returns empty list");
+            assert_eq!(stream.tell(), 6);
+            // 循环结束后 Element 槽位仍可读（owned 301；旧实现此处为悬空指针）。
+            assert_eq!(
+                ctx.get_int_at(0, py)
+                    .expect("owned element slot after discard"),
+                301
+            );
+        });
+    }
+
+    #[test]
+    fn build_keeps_owned_element_slot_after_items_vec_dropped() {
+        // 用生成器提供元素：range 产生的新 PyLong 只由 collect_obj_to_vec 的
+        // items Vec 持有；RepeatUntil.build 返回后 items drop。旧实现 Element
+        // 槽位悬空；修复后槽位 owned 保活最后元素 301。
+        with_py(|py| {
+            let terminator =
+                ExprProgram::new(vec![ExprOp::GetInt(0), ExprOp::Const(300), ExprOp::Gt]);
+            let elem_name = intern_pystring(py, "e");
+            let node =
+                RepeatUntilNode::new(int16ub_node(), terminator, 0, elem_name, vec![], false);
+            let obj = py
+                .eval_bound("(i for i in range(1, 302))", None, None)
+                .expect("generator");
+            let mut stream = BuildStream::new();
+            let mut ctx = Context::new_root(py).expect("ctx");
+            ctx.init_expr_values(1);
+            let mut path = Path::new();
+            node.build(py, &obj, &mut stream, &mut ctx, &mut path)
+                .expect("build");
+            assert_eq!(stream.as_bytes().len(), 301 * 2);
+            assert_eq!(
+                ctx.get_int_at(0, py)
+                    .expect("owned element slot after build"),
+                301
+            );
         });
     }
 }

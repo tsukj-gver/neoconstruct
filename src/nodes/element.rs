@@ -9,8 +9,9 @@
 //! 与 Index（引用"当前下标"）平行——两者都遵循"字段名即引用、所有引用统一走
 //! `_FieldDescriptor` + GetInt"哲学。
 //!
-//! - parse 返回 `Py_None`（Element 字段不持有真实数据——其值由 RepeatUntilNode
-//!   在迭代时通过 `ctx.set_expr_value_raw/set_expr_value_py(element_field_idx, elem)` 借用设置）
+//! - parse 返回 `Py_None`（Element 字段的 dict 值不持有真实数据——表达式槽位由
+//!   RepeatUntilNode 在迭代时通过 `ctx.set_expr_value_py(element_field_idx, &elem, py)`
+//!   写入当前元素的 owned clone）
 //! - build 是 no-op（sizeof=0，不写字节）
 //! - sizeof 返回 0
 //! - has_expressions 返回 false（ElementNode 自身不引用 Struct 字段，仅作为引用入口）
@@ -29,8 +30,9 @@
 //!
 //! ElementNode 与 IndexNode 同构——唯一的实现差异是值生命周期：
 //! - IndexNode：值由 IndexNode.parse 在 Struct 进入时一次性写入 ctx（单次 parse 周期）
-//! - ElementNode：值由 RepeatUntilNode 在每次迭代时主动 set_expr_value_raw/
-//!   set_expr_value_py 覆盖（RepeatUntil 单次迭代周期，借用模式）
+//! - ElementNode：表达式槽位值由 RepeatUntilNode 在每次迭代时主动
+//!   set_expr_value_py 覆盖（owned clone，槽位自己持有强引用；循环结束后保留
+//!   最后元素）
 //!
 //! 这是实现细节，不影响用户面一致性。
 
@@ -51,10 +53,10 @@ use pyo3::prelude::*;
 ///
 /// # parse 行为
 ///
-/// 始终返回 `Py_None`——ElementNode.parse 在用户面不可见。Element 字段的值
-/// 由 [`crate::nodes::repeat_until::RepeatUntilNode`] 在迭代时通过
-/// `ctx.set_expr_value_raw/set_expr_value_py(element_field_idx, elem)` 借用设置，
-/// 终止表达式通过 `GetInt(element_field_idx)` 取值。
+/// 始终返回 `Py_None`——ElementNode.parse 在用户面不可见。Element 字段的表达式
+/// 槽位由 [`crate::nodes::repeat_until::RepeatUntilNode`] 在迭代时通过
+/// `ctx.set_expr_value_py(element_field_idx, &elem, py)` 写入 owned clone，终止
+/// 表达式通过 `GetInt(element_field_idx)` 取值。
 ///
 /// # build 行为
 ///
@@ -94,8 +96,8 @@ impl super::Construct for ElementNode {
         _ctx: &mut Context<'py>,
         _path: &mut Path,
     ) -> Result<Py<PyAny>, ConstructError> {
-        // 始终返回 Py_None。Element 字段的值由 RepeatUntilNode 借用设置，
-        // 不在 StructNode.parse 处理 Element 字段时取值。
+        // 始终返回 Py_None。Element 字段的表达式槽位由 RepeatUntilNode 写入
+        // 当前元素的 owned clone，不在 StructNode.parse 处理 Element 字段时取值。
         Ok(py.None())
     }
 
@@ -167,7 +169,7 @@ mod tests {
     #[test]
     fn parse_returns_none_in_standalone_context() {
         // ElementNode.parse 在 RepeatUntil 之外返回 Py_None。
-        // Element 字段不持有真实数据——其值由 RepeatUntil 借用设置。
+        // Element 字段不持有真实数据——表达式槽位由 RepeatUntil 写入 owned clone。
         with_py(|py| {
             let node = ElementNode::new();
             let mut stream = ParseStream::new(b"");
