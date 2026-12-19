@@ -2,7 +2,7 @@
 
 [项目首页](../../README.md) · [功能](../features.md) · [已知限制](../limitations.md) · [性能](../performance.md) · [API 索引](README.md)
 
-这里的“表达式”是**由字段引用构造的整数运算树**，不是 Python `lambda`、`eval` 或可调用函数。它用于 `Bytes(n)`、`Array(n, ...)`、`Computed(a + b)`、`If(x > 0, ...)`、`Switch(k, ...)` 等参数。实现把它编译成有符号 64 位整数栈机指令，在解析/构建过程中求值。
+这里的“表达式”是**由字段引用构造的整数运算树**，不是 Python `lambda`、`eval` 或可调用函数。它用于 `Bytes(n)`、`Array(n, ...)`、`Computed(a + b)`、`If(x > 0, ...)`、`Switch(k, ...)` 等参数。实现把它编译成有符号 64 位整数栈机指令，在解析/构建过程中求值。**当前已确认的表达式透传、32 槽上限、Context 快照等偏差见 [known-issues.md](known-issues.md)。**
 
 <a id="model"></a>
 ## 1. 表达式从哪里来
@@ -72,7 +72,7 @@ class Packet(StructMixin):
 | `BitsInteger(length, ...)`、`Padding(length, ...)` | **只接受常量**；表达式在类编译时被拒绝 |
 | `Union(parsefrom, ...)` | **只接受 `None` / 非负整数 / 命名 str**；表达式在类编译时被拒绝 |
 
-`Select` 本身不接收表达式参数，但其候选子构造器内部的消费者可以写表达式。`Sequence` / `Union` / `FocusedSeq` / `NamedTuple` 等容器内部也按嵌套规则收集表达式参数。
+`Select` 本身不接收表达式参数，但其候选子构造器内部**单个**消费者可以写表达式（如 `Select(Bytes(a), Byte)`）；同一字段中出现多个同名但不同 ops 的消费者仍会冲突（如 `Select(Bytes(a), Bytes(b))` 的两个 `length`）。`Sequence` / `Union` 分支 / `FocusedSeq` 内部按嵌套规则继承外层表达式。**例外**：`Enum` / `FlagsEnum` / `Mapping` / `OneOf` / `NoneOf` / `NamedTuple` 编译 inner 时会丢弃表达式程序，`Enum(Bytes(n))` 等会被误报为“没有 expression program”；只有常量 inner（如 `Bytes(2)`）可用。详见 [known-issues.md](known-issues.md#expr-forwarding)。
 
 <a id="limits"></a>
 ## 4. 编译期限制与常见失败
@@ -101,6 +101,7 @@ Python 侧按宿主字段把嵌套子构造器的表达式参数扁平收集到�
 
 - `field(Inner)` 的**嵌套 `StructMixin` 类**有自己独立的编译上下文。`Inner` 内部的表达式只能看到 `Inner` 自己的前序字段，不能看到外层字段；外层也不能直接引用 `Inner` 的字段。
 - `Union(parsefrom=...)` 不支持表达式（见下）；`Union` 分支里的 `Bytes(n)` 则可以作为普通消费者读取外层 `n`（当前测试锁定）。
+- 表达式经继承的**槽位**读取外层字段，不代表所有按名读取的接口都能看到外层字段：在 `Sequence` 等子上下文里，`Probe(into="外层字段")` 会报 `<field ... missing>`，`Checksum(bytesfunc="外层字段")` 会报 `bytes field ... missing in context`。见 [known-issues.md](known-issues.md#context)。
 - 不要试图用字符串或闭包捕获跨层字段来绕过；没有支持的 context 注入 API。
 
 ### 明确不支持的表达式入口
@@ -115,13 +116,21 @@ class Bad(StructMixin):
 上面的类创建时报 `CompilationError`（`Union parsefrom as expression not yet supported (use None/int/str)`）。应使用 `Union(None, ...)`、整数下标或命名视角。此外，把 callable 传给 `bytesfunc`、`RepeatUntil` 的 terminator 等只接受字段表达式/字段名的参数，也不在支持范围。
 
 <a id="context"></a>
-## 5. 上下文里有哪些值
+## 5. 上下文里有哪些值、快照与失效边界
 
 - **parse**：按字段顺序解析；消费者只会看到此前已经写入 context 的字段有效值。`wfield` 字段不写入 context；`field` / `rfield` 在解析成功并存储后可见。`Index` / `Element` 在循环中特殊更新。
 - **build**：按字段顺序解析/补全当前字段的有效值，再写入 context 供后面的消费者使用。`Const` 会补常量、`Default` 会求默认、`Rebuild` 会求重算值、`Computed` 会计算；`Padding` 等无值节点写 `None`，条件根把值（可能为 `None`）交给所选分支。因此“`None` 表示缺省”不意味着表达式会读到旧值或 0。
 - **当前字段自身**不在上下文里；引用自身会被前序检查拒绝。
 - **循环**：`Index()` 读取当前迭代下标；`RepeatUntil` 的 `Element` 字段按当前元素临时更新。支持并验证的写法是声明为 `rfield(Index())` / `rfield(Element())` 的字段，且必须在消费者之前声明；编译器当前检查描述符类型与前序位置，不把 RO 模式作为额外拒绝条件，但不要依赖非规范模式。`RepeatUntil` 终止表达式第一个字段引用必须是 Element 字段。
-- **复合结构的子上下文**：见上一节的继承/隔离规则。不要通过 `__post_init__` 或 Python 回调修改正在使用的表达式 context；它们不是公开的 context 接口。
+- **Adapter 收到的 context 有三种形态**（当前实现，不是稳定可写接口）：
+  - 无表达式程序的 Struct：`None`（parse/build 都可能）；
+  - 有表达式程序的 Struct，parse：正在构造的实例 `__dict__` 本身；
+  - 有表达式程序的 Struct，build：独立 `dict`（不是实例 `__dict__`）。
+  独立调用 `Adapter.parse/build` 时为 `dict(kw)`。不要假定 `context` 总是 dict 或总能修改。
+- **快照语义**：表达式（`GetInt`）读 owned 槽位；Adapter 回调直接改 `context["x"]=99` 不会更新这些槽位，所以后续 `Bytes(x)`/`Switch(x, ...)`/`Computed(x+1)` 仍读旧值。这与 Python `construct` 的共享 dict 行为不同；当 parse 的 context 就是实例 `__dict__` 时，还会出现“实例 x=99，但表达式按旧 x 算长度/分支”的自相矛盾对象。不要依赖“改 context 就能影响表达式”，见 [known-issues.md](known-issues.md#context)。
+- **Select 失败不回滚 context**：候选失败只回退流位置，候选回调对 context/实例 dict 的修改会留下；见 [known-issues.md](known-issues.md#context)。
+- **失败候选、回调和 `__post_init__` 不是公开 context 写 API**：`__post_init__` 里直接改实例属性可以用，但 parse 已使用的表达式槽位不会重新计算；跨层需要的数据应显式声明为字段或 parse 后重算。
+- **子上下文按名读取有限**：`Probe(into=...)`、`Checksum(bytesfunc=...)` 等按名字查当前 dict，看不到外层字段；表达式则能经继承槽位读取外层字段。见 [known-issues.md](known-issues.md#context)。
 
 <a id="errors"></a>
 ## 6. 求值错误与异常
@@ -137,6 +146,8 @@ class Bad(StructMixin):
 | 表达式结果为负的 `Array` count | `RangeError` |
 | 表达式结果为负的 `Aligned` modulus | `PaddingError`（常量 `< 2` 则在类编译时报 `CompilationError`） |
 | 表达式结果超出 `i64` / 移位量过大 / 负移位 | 显式 `ConstructError` 族；不静默回绕。具体类取决于消费者（`Computed` 与 `Bytes` 的测试断言不同） |
+| 表达式程序需要超过 VM 的 32 个槽位 | 类创建时**不**报错；首次求值才 `GenericConstructError`（如 `max_stack 41 exceeds VM_STACK_SLOTS 32`），见 [known-issues.md](known-issues.md#vm-and-declarations) |
+| Adapter 回调中抛普通/程序异常（包括无法识别的子类、BaseException） | 在字段根被包成 `GenericConstructError`；在 `Select`/`Peek` 候选内被吞；没有结构化 `__cause__`，见 [errors.md](errors.md#special-control-flow) 与 [known-issues.md](known-issues.md#exceptions) |
 
 `path` 会定位到触发表达式的字段（例如 `root.c`、`root.data` 或 `root.items[1].n`）。表达式错误文案是诊断信息，不应逐字匹配；请捕获异常类并读取 `path`。
 
@@ -151,3 +162,4 @@ class Bad(StructMixin):
 | ≥18 字段、Sequence/Union/FocusedSeq 继承外层表达式 | [test_expression_context_limits.py](../../tests/unit/test_expression_context_limits.py) |
 | 溢出、除零、移位边界、负长度 | [test_expression_arithmetic.py](../../tests/unit/test_expression_arithmetic.py) |
 | 条件/校验/重建/默认值及嵌套包装器 | [test_value_semantics_matrix.py](../../tests/integration/test_value_semantics_matrix.py)、[test_field_value_regressions.py](../../tests/integration/test_field_value_regressions.py) |
+| 当前已知偏差（六类 wrapper 丢表达式、32 槽只运行期报错、Context 快照） | [known-issues.md](known-issues.md#expr-forwarding)（当前多数无专门回归测试，以独立探针/源码为准） |

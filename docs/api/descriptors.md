@@ -2,7 +2,7 @@
 
 [项目首页](../../README.md) · [功能](../features.md) · [已知限制](../limitations.md) · [性能](../performance.md) · [API 索引](README.md)
 
-本页按族说明构造器的签名、支持的参数形态、解析/构建结果和失败行为。完整逐名索引在 [reference.md](reference.md)；字段声明、默认值与 `parse()`/`build()` 的宿主规则见 [struct.md](struct.md)。
+本页按族说明构造器的签名、支持的参数形态、解析/构建结果和失败行为。完整逐名索引在 [reference.md](reference.md)；字段声明、默认值与 `parse()`/`build()` 的宿主规则见 [struct.md](struct.md)。**当前已确认的表达式透传、异常、Context 等偏差见 [known-issues.md](known-issues.md)。**
 
 <a id="overview"></a>
 ## 0. 通用调用规则
@@ -39,6 +39,8 @@ Bytes(2).parse(b"ab")          # AttributeError：没有 .parse
 - 整数长度、计数、键、条件等参数可接收整数常量或[字段表达式](expressions.md)。表达式只能引用**同一宿主 Struct 中、位于当前字段之前**的整数字段。
 - 除 `Checksum(hashfunc=...)` 的哈希函数和用户面 `Adapter` 的 `_decode`/`_encode`/`_validate` 外，不用 Python `lambda` / 可调用对象充当“字段表达式”。各构造器对 callable 的拒绝时机可能是构造时或类编译时，均写成不支持。
 - 同一字段内嵌套的表达式消费者共用一个扁平的参数命名空间（`length`、`count`、`key`、`cond` 等）；同名但指令不同的参数会在类编译时 `CompilationError`。见 [expressions.md](expressions.md#limits)。
+- 并非所有包装器都会把表达式程序传给 inner：`Enum` / `FlagsEnum` / `Mapping` / `OneOf` / `NoneOf` / `NamedTuple` 当前会丢失 inner 的表达式程序，只有常量参数可用；`Enum(Bytes(n))` 等会报误导性的“no expression program”。见 [known-issues.md](known-issues.md#expr-forwarding)。
+- 表达式 VM 固定 32 槽且只在运行期检查；更深的嵌套表达式可能类编译成功、首次求值才 `GenericConstructError`。见 [known-issues.md](known-issues.md#vm-and-declarations)。
 
 ### “读到当前流末尾”的构造器
 
@@ -258,7 +260,7 @@ Aligned(modulus, subcon, pattern=b"\x00")# AlignedDescriptor(...)
 ### 透传、预读与原始字节
 
 - **`Subconstruct(subcon)`**：完全转发 parse/build 的透传包装器（Python construct 里它是 Adapter 基类；这里已具体化）。没有额外转换或值语义。
-- **`Peek(subcon)`**：parse 从当前位置尝试子构造器，无论成功/失败都恢复流位置；成功返回子结果，普通失败返回 `None`。`ExplicitError` 透传；`CancelParsing` 被当作普通失败吞掉并返回 `None`。build 是 no-op（不校验对象），节点不写字节；通常作为 `rfield(Peek(...))`。
+- **`Peek(subcon)`**：parse 从当前位置尝试子构造器，无论成功/失败都恢复流位置；成功返回子结果，普通失败返回 `None`。精确的 `ExplicitError` 透传；精确的 `CancelParsing` 被当作普通失败吞掉并返回 `None`；**用户子类及其他普通/程序异常也被吞掉**（无法与未解析区分）。build 是 no-op（不校验对象），节点不写字节；通常作为 `rfield(Peek(...))`。见 [known-issues.md](known-issues.md#exceptions)。
 - **`RawCopy(subcon)`**：parse 记录 `offset1`，执行子解析，记录 `offset2`，重读并返回普通 `dict`：
   `{"data": 原始bytes, "value": 子解析值, "offset1": int, "offset2": int, "length": int}`。
   build 需要 `dict`：有 `"data"` 键时直接写该 bytes（优先）；否则有 `"value"` 键时调用子构造器；两者都没有 → `GenericConstructError`。build 不会把生成的原始字节回填到该 dict，也没有 construct 的返回容器。
@@ -271,7 +273,7 @@ Aligned(modulus, subcon, pattern=b"\x00")# AlignedDescriptor(...)
 - **`Default(subcon, value)`**：parse 转发；build 收到 `None` 时求值 `value`，否则使用实例值。`value` 必须是整数常量或引用前序字段的整数表达式；不支持 bytes/str 等任意 Python 默认值或 callable。
 - **`Check(func)`**：零字节校验节点。parse 和 build 都求值整数表达式；0 为假 → `CheckError`，非零通过。`func` 不是 callable 的布尔回调；例如 `Check(1)` 可通过，`Check(True)` 会因表达式 bool 不受支持而无法编译。推荐用 `rfield(Check(...))`。
 - **`Terminated`**：无参单例。parse 断言当前流已到 EOF，仍有剩余字节 → `TerminatedError`；空流通过。build 不写字节。放在结构末尾用 `rfield(Terminated)`。
-- **`Probe(into=None, lookahead=None)`**：调试探针。parse/build 时向 stdout 打印带 `Probe, path is ...` 的横幅、上下文（`into` 为字段名时只显示该字段；不存在该字段会打印 `<field ... missing>`）以及 `lookahead` 指定的后续字节 hex；不消费/不推进流。`into` 只接受字段名字符串或 `None`，`lookahead` 只接受整数或 `None`；不支持 `Probe(lambda ctx: ...)`。通常写 `rfield(Probe())`。
+- **`Probe(into=None, lookahead=None)`**：调试探针。parse/build 时向 stdout 打印带 `Probe, path is ...` 的横幅、上下文（`into` 为字段名时只显示该字段；不存在该字段会打印 `<field ... missing>`）以及 `lookahead` 指定的后续字节 hex；不消费/不推进流。`into` 只接受字段名字符串或 `None`，`lookahead` 只接受整数或 `None`；不支持 `Probe(lambda ctx: ...)`。通常写 `rfield(Probe())`。**stdout 输出是文档化用途，不是缺陷**；但在 `Sequence` 等包装器内时，按名查找看不到外层字段（打印 missing），而表达式可继承外层槽位，见 [known-issues.md](known-issues.md#context)。
 
 ### 对齐
 
@@ -310,6 +312,8 @@ ChecksumDescriptor(checksumfield, hashfunc, bytesfunc=None, start=None, end=None
 
 parse：先解析 `checksumfield`，再计算源数据的摘要，不相等 → `ChecksumError`；相等则返回已解析的校验字段值。build：重新计算摘要并写 `checksumfield`，**忽略实例中提供的校验字段值**（即使给了错误值也会重算；测试锁定）。parse/build 的摘要源都必须是可直接提取的 bytes（ContextBytes 模式的 `dict` 值不算 bytes）。
 
+注意 `bytesfunc` 走按名查当前 context：在 `Sequence` / `Union` / `FocusedSeq` 等子上下文中，它看不到外层 Struct 的字段名（会得到 `ChecksumError: bytes field '...' missing in context`），即使子层表达式能经继承槽位读取该外层字段。见 [known-issues.md](known-issues.md#context)。
+
 <a id="mapping"></a>
 ## 9. 映射、枚举与集合校验
 
@@ -320,6 +324,8 @@ Mapping(subcon, mapping)              # MappingDescriptor(subcon, mapping)
 OneOf(subcon, valids)                 # OneOfDescriptor(subcon, valids)
 NoneOf(subcon, invalids)              # NoneOfDescriptor(subcon, invalids)
 ```
+
+- **⚠️ inner 表达式限制**：以下 `Enum` / `FlagsEnum` / `Mapping` / `OneOf` / `NoneOf` 编译 inner 时会丢弃表达式程序；像 `Enum(Bytes(n), A=1)` 这样的写法在类编译时失败并给出误导性的“no expression program”错误。只有不依赖表达式的 inner（如 `Int8ub`、`Bytes(2)`）可用；见 [known-issues.md](known-issues.md#expr-forwarding)。
 
 - **`Enum`**：`*merge` 支持 `enum.IntEnum` 类或 `dict`，`**mapping` 是 label→int。parse 命中 label → `str` 子类 `EnumIntegerString`（`== label`、`str()` 是 label、`int(obj)` 是 raw、`.intvalue` 是 raw）；未命中 → `int` 子类 `EnumInteger`，**不报错**。这两个内部类型未从 `__all__` 导出。build：`int`（含 bool/int 子类）直接作为 raw 值；字符串 label 查映射；未知 label → `MappingError`。未知整数 build 也直接通过（由子整数节点决定范围）。
 - **`FlagsEnum`**：`**flags` 定义 `name=mask`；`*merge` 当前**只识别 `dict`**，传入 `enum.IntEnum` 类会被接受但不会展开 flags（实测得到空映射），因此不要使用 IntEnum merge，改用 `**flags` 或一个 dict。parse → 普通 `dict`，为每个声明的 flag 给 `bool`（无内部键）；build 接受部分键 dict（缺省为 False）、整数、或 `"A|B"` 竖线字符串；未知 label → `MappingError`。未声明的位不产生额外输出键。
@@ -355,6 +361,7 @@ NamedTuple(tuplename, tuplefields, subcon) # NamedTupleDescriptor(tuplename, tup
 
 - `tuplename` 是字符串；`tuplefields` 是空白分隔的字符串或字符串列表。其他类型 → `CompilationError`。
 - `subcon` 在编译后必须是 `Struct` / `StructRef`、`Sequence`、`Array` 或 `GreedyRange` 之一；其他根节点（如单独的 `Byte`、被 `Prefixed` 包装的结构）在类编译时 `CompilationError`，不会拖到 parse 才失败。
+- **⚠️ inner 表达式限制**：编译 `NamedTuple` 的 inner 时当前丢弃表达式程序；`NamedTuple("T", "a b", Sequence(Bytes(n), Byte))` 会在类编译时报 `Bytes field has non-constant length but no expression program was provided`。见 [known-issues.md](known-issues.md#expr-forwarding)。
 - Struct 模式：parse 按字段名取值构造 namedtuple；实例中额外的字段被忽略（与 Python construct 的差异）。Sequence 模式：parse 按位置传入；元素不足/过多或无法提取字段时 `NamedTupleError`。
 - build：Struct 模式接受带相应属性的 namedtuple 等；Sequence 模式接受 namedtuple 或可迭代对象；不可迭代 → `NamedTupleError`。实例字段仍是必需值（`Instance` 来源）。
 
@@ -380,7 +387,7 @@ Renamed(name, subcon)
 - 条件（`condfunc` / `keyfunc`）：可以是 `True`/`False` 常量（对 `IfThenElse` 与 `StopIf`；`Switch` 也接受 bool/int）或引用前序字段的整数表达式。**不接受 Python callable**；`SwitchDescriptor` 在构造时就拒绝 callable，其他写入类编译时失败。字段表达式里的 bool 常量仍是不允许的（要用 0/1）；这里的整个条件参数是特例。
 - `If` 是宏，不是单独的节点类型，返回 `IfThenElseDescriptor`；没有公开的 `IfDescriptor`。选择真/假分支时，另一个分支不消费任何字节。
 - `Switch(keyfunc, cases, default=None)`：`cases` 是 `{int: subcon}`；未命中用 `default`；`default=None` 会转成 `Pass`（不是 Python `None` 值）。不要传 callable 作为 key；`Switch` 的 `keyfunc` 支持单字段引用和算术表达式（实测 `typ + 1`）。`cases` 缺失/非 dict 会报错。
-- `Select(*subcons)`：按顺序尝试候选；第一个成功者返回，每次失败回退流位置。所有失败 → `SelectError`。`ExplicitError` 立即向上传播；`CancelParsing` 被视为候选失败并继续下一个（全部失败时是 `SelectError`）。build 在临时缓冲上逐一尝试，成功后才提交到主流；全部失败 → `SelectError`。空 `Select()` 在 parse/build 时 `SelectError`。
+- `Select(*subcons)`：按顺序尝试候选；第一个成功者返回，每次失败回退流位置。所有失败 → `SelectError`（`SelectError` 只有“no subconstruct matched”类消息，**没有候选错误列表/原因链**）。**精确的** `ExplicitError` 立即向上传播；精确 `CancelParsing`、它们的用户子类、普通异常、程序错误以及 `KeyboardInterrupt`/`SystemExit` 都被当作候选失败并继续下一个（全部失败时是 `SelectError`）。失败候选对 context 的修改不会回滚。build 在临时缓冲上逐一尝试，成功后才提交到主流；全部失败 → `SelectError`。空 `Select()` 在 parse/build 时 `SelectError`。见 [known-issues.md](known-issues.md#exceptions)。
 - `FocusedSeq(parsebuildfrom, *subcons)`：解析结果只返回焦点字段的值（不是整个序列/类实例）；build 也只接收一个焦点值，其余元素收到的输入为 `None`，必须由它们自己的节点语义处理（`Pass`/`Padding`/常量值节点可写，普通值节点会报错）。`parsebuildfrom` 必须是字符串并匹配一个用 `Renamed("name", subcon)` 声明的名字；否则在构造/编译时失败。`FocusedSeqDescriptor` 的类型版接收 `subcons` 列表；工厂版接收可变参数。
 - `Renamed(name, subcon)`：为 `Union` / `Sequence` / `FocusedSeq` 中的子构造器命名（通常通过字典关键字参数或别名参数使用）；不是通用字段 Adapter 或值转换器。
 - **表达式上下文**：这些条件/容器内部的表达式可读取宿主结构的前序字段，`Sequence` / `Union` / `FocusedSeq` 的子上下文也会继承外层表达式槽位（当前实现与测试锁定）；不要把整个条件容器当作跨嵌套 `StructMixin` 的字段访问。详见 [expressions.md](expressions.md#context)。

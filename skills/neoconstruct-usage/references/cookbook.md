@@ -2,7 +2,7 @@
 
 > 回 [入口 SKILL](../SKILL.md) · 查签名去 [api-reference.md](api-reference.md) · 排错去 [pitfalls.md](pitfalls.md) · 完整协议在 [examples.md](examples.md)
 
-这里是可以直接改写/运行的模式。每个带完整 import 和断言的代码块都是独立示例；若只复制其中一段，请保留 `@dataclass`、需要的 import 和先声明的依赖类。**描述符对象一般不能独立 `.parse()`/`.build()`**，下面统一放进 `StructMixin` 子类。
+这里是可以直接改写/运行的模式。每个带完整 import 和断言的代码块都是独立示例；若只复制其中一段，请保留 `@dataclass`、需要的 import 和先声明的依赖类。**描述符对象一般不能独立 `.parse()`/`.build()`**，下面统一放进 `StructMixin` 子类。当前已知问题（异常子类、Context 快照、包装器丢表达式等）见 [docs/api/known-issues.md](../../../docs/api/known-issues.md)。
 
 ## 1. 定义 Struct（嵌套 + 对齐）
 
@@ -143,7 +143,7 @@ assert P(value=b"AB").build() == b"AB"
 assert P(value=0x5A).build() == b"Z"
 ```
 
-`Select` 按顺序取首个成功者；全部失败抛 `SelectError`，候选内部显式抛出的 `ExplicitError` 不会被吞掉。把更具体的候选放前面，避免短候选抢先匹配。
+`Select` 按顺序取首个成功者；全部失败抛 `SelectError`（当前不保留候选错误链）。只有**精确的** `ExplicitError` 不会被吞；它的子类、`CancelParsing`、普通异常、程序错误以及 `KeyboardInterrupt`/`SystemExit` 都会被当候选项失败吞掉。失败候选改写的 context 不会回滚；不要在候选里靠修改 context 传状态。把更具体的候选放前面，避免短候选抢先匹配。见 [known-issues.md](../../../docs/api/known-issues.md#exceptions)。
 
 ### 3.5 FocusedSeq 与 Renamed
 
@@ -437,7 +437,7 @@ else:
 assert identifier == 0x123 and f.data == b""
 ```
 
-嵌套 Struct 的字段可以在 **parse 之后的 Python 代码**里正常访问（`f.can_id...`），但不要让父类字段表达式引用子字段：`Computed(can_id.eff)` 等跨层写法不可用。`field(..., context=...)` 也已明确为编译期错误。处理办法：
+嵌套 Struct 的字段可以在 **parse 之后的 Python 代码**里正常访问（`f.can_id...`），但不要让父类字段表达式引用子字段：`Computed(can_id.eff)` 等跨层写法不可用。`field(..., context=...)` 也已明确为编译期错误。另注意：Adapter 回调里的 `context` 不等同于可写字段视图（可能是 `None`、实例 `__dict__` 或独立 dict；改 dict 不影响表达式槽位快照，`Select` 失败也不回滚），详见 [known-issues.md](../../../docs/api/known-issues.md#context)。处理办法：
 
 - 把需要参与条件/长度的字段提升到同一层（协议允许时直接定义成父字段）；
 - 在父类用 `Peek`/同层字段预读、预计算后分派，或对子层使用 `Switch` 选择不同结构；
@@ -487,9 +487,9 @@ else:
     raise AssertionError("Mapping 未命中应抛 MappingError")
 ```
 
-- `Enum` parse 命中返回带整数信息的标签字符串（`str(x)`、`x == "READ"`、`int(x) == 1` 都成立）；未命中返回整数 fallback，build 接受标签或整数，未知标签抛 `MappingError`。
-- `FlagsEnum` parse 返回全部 flag 键的 bool dict；build 接受全量/部分键 dict、int 或 `"A|B"` 字符串；未知标签抛 `MappingError`。
-- `Mapping` 支持任意映射对象，parse 保持对象同一性，反向 build 用映射表查找；未知对象 `MappingError`。`Enum`/`FlagsEnum`/`Mapping` 的 `field()` 通常是必填实参（除非另给 default）。
+- `Enum` parse 命中返回带整数信息的标签字符串（`str(x)`、`x == "READ"`、`int(x) == 1` 都成立）；未命中返回整数 fallback，build 接受标签或整数，未知标签抛 `MappingError`。**⚠️ `Enum`/`FlagsEnum`/`Mapping`/`OneOf`/`NoneOf`/`NamedTuple` 的 inner 当前会丢失表达式程序**：`Enum(Bytes(n))` 会报误导性的“no expression program”；只能放常量 inner（如 `Int8ub`、`Bytes(2)`）。
+- `FlagsEnum` parse 返回全部 flag 键的 bool dict；build 接受全量/部分键 dict、int 或 `"A|B"` 字符串；未知标签抛 `MappingError`。`*merge` 当前只展开 dict，IntEnum 类不会得到 flags。
+- `Mapping` 支持任意映射对象，parse 保持对象同一性，反向 build 用映射表查找；未知对象 `MappingError`。`Enum`/`FlagsEnum`/`Mapping` 的 `field()` 通常是必填实参（除非另给 default；但 `Bytes(2)` 这类常量长度字段当前会默认 `None`，需要显式传值）。
 
 ## 9. 表达式进阶：跨字节位重组（IEC 104 序列号）
 
@@ -654,9 +654,9 @@ else:
     raise AssertionError("Validator 应拒绝 0")
 ```
 
-- 继承 `Adapter` 实现 `_decode(self, obj, context, path)` 与 `_encode(self, obj, context, path)`；输入/输出类型可任意。嵌入 Struct 时经 Python 回调执行，适合表达 VM 表达式不支持的逻辑。
+- 继承 `Adapter` 实现 `_decode(self, obj, context, path)` 与 `_encode(self, obj, context, path)`；输入/输出类型可任意。嵌入 Struct 时经 Python 回调执行，适合表达 VM 表达式不支持的逻辑。**嵌入字段与独立 `Adapter.parse/build` 是两套语义**：嵌入时 context 可能是 `None`/实例 `__dict__`/独立 dict，普通异常被包成 `GenericConstructError`（无 `__cause__`），只有精确 `ExplicitError`/`CancelParsing` 保控制流语义；子类、`KeyboardInterrupt`、`SystemExit` 会被包装/吞。不要把修改 context 当作影响表达式的后门；读 [known-issues.md](../../../docs/api/known-issues.md#context)。
 - `SymmetricAdapter` 只需实现 `_decode`，`_encode` 直接复用，适合恒等/对称变换（大小写、归一化等，需保证反向也成立）。
-- `Validator` 继承对称 Adapter，实现 `_validate(...)->bool`；False 时校验失败。在 Struct 中其内部 `ValidationError` 可能被包装成 `GenericConstructError`（都继承 `ConstructError`）；要纯字段表达式校验可用 `Check`。
+- `Validator` 继承对称 Adapter，实现 `_validate(...)->bool`；False 时 `_decode` 直接抛 `ValidationError`，但在 Struct 字段中该异常会被回调边界稳定地包装成 `GenericConstructError`（都继承 `ConstructError`）；要纯字段表达式校验可用 `Check`。
 - `Adapter.parse/build` 独立调用只支持 subcon 自身有 `.parse`/`.build` 的情况（如另一个 Adapter 或 Struct 类）；`Int8ub` 等原子描述符请像上面一样嵌入 Struct。
 
 ## 13. 字节变换与 Timestamp 说明

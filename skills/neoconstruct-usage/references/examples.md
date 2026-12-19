@@ -2,7 +2,7 @@
 
 > 回 [入口 SKILL](../SKILL.md) · 模式拆解在 [cookbook.md](cookbook.md) · 排错在 [pitfalls.md](pitfalls.md) / [debugging.md](debugging.md)
 
-这些是教学用的可运行协议样例，覆盖固定结构、BitStruct、条件分派、校验和、变长数组、嵌套和记录边界。它们不是完整协议栈：真实协议还要补 padding、全部类型、校验算法与异常处理。每个代码块独立运行，不依赖上一块的定义。
+这些是教学用的可运行协议样例，覆盖固定结构、BitStruct、条件分派、校验和、变长数组、嵌套和记录边界。它们不是完整协议栈：真实协议还要补 padding、全部类型、校验算法与异常处理。每个代码块独立运行，不依赖上一块的定义。**当前已确认的已知问题/限制（表达式透传、异常子类、Context 快照等）见 [docs/api/known-issues.md](../../../docs/api/known-issues.md)；示例不代表任意组合都受支持。**
 
 ## 1. 简单：三字节定长 Header
 

@@ -1,6 +1,35 @@
-# 已知限制
+# 已知限制与当前行为偏差
 
-- **跨层引用**：嵌套 `StructMixin` 子类的类体在 Python 类体作用域求值，无法引用外层字段名（报 `NameError`）。变通：把所需字段提升到同一层，或在外层用 `Computed(...)` 预计算，或 parse 后在 Python 层做属性运算。注意：`field(..., context=...)` 参数未实现，传入会在类定义时触发 `CompilationError`。
-- `Switch` / `If` / `IfThenElse` / `Computed` / `Bytes(len)` / `Array(count)` 等表达式消费者**可嵌套于包装器内**（`Prefixed` / `PrefixedArray` / `Bitwise` / `Hex` / `Select` 等），表达式引用同 Struct 前序字段；`Sequence` / `Union` / `FocusedSeq` 等容器内的消费者也可以引用外层字段。例外：`Union(parsefrom=...)` 的 `parsefrom` 仍只接受 `None` / 非负整数 / 字段名，不接受表达式。
-- `Select` 的 `default=Pass` 分支命中时提前返回 `None`（按设计如此，非缺陷）。
-- 值提供型构造器（`Const` / `Default` / `Rebuild` / `Computed` / `Padding`）作为 `field()`/`wfield()` 时自动获得隐式 `default=None` + `kw_only=True`（实例化不再强制实参；build 由节点层补值）。mypy/pyright strict 下与 `int` 注解会有告警，可显式传 `default=` 或注解写 `int | None`。
+本页汇总使用者当前必须知道的限制。带 **⚠️** 的条目是已确认的当前实现偏差/已知问题，**不是长期 API 承诺**；详细现象、证据、规避方式与尚未覆盖的测试见 [API 已知问题页](api/known-issues.md)。功能范围见[功能覆盖](features.md)，接口契约见 [API 参考](api/README.md)。
+
+## 作用域、表达式与字段值
+
+- **跨层引用**：嵌套 `StructMixin` 子类的类体在 Python 类体作用域求值，无法引用外层字段名（报 `NameError`）。变通：把所需字段提升到同一层，或在外层用 `Computed(...)` 预计算，或 parse 后在 Python 层做属性运算。`field(..., context=...)` 未实现，传入会在类定义时触发 `CompilationError`。
+- **表达式并非在任意包装器中透传**：`Prefixed`、`PrefixedArray`、`Bitwise`、`Hex`、`Sequence`、`Union` 分支、`FocusedSeq` 等常见包装器可以读取同层前序字段；但 **⚠️ `Enum` / `FlagsEnum` / `Mapping` / `OneOf` / `NoneOf` / `NamedTuple` 的 inner 当前会丢弃表达式程序**（`Enum(Bytes(n))` 等会被误报为没有表达式程序）。`Union(parsefrom=...)` 只接受 `None` / 非负整数 / 命名字符串，不接受表达式。
+- **同名表达式参数**：同一个字段树中多个同名但不同 ops 的参数会在类编译时报 `CompilationError`，例如 `Select(Bytes(a), Bytes(b))` 的两份 `length` 会冲突；单消费者（如 `Select(Bytes(a), Byte)`）可用。需要多个不同长度时拆成多个字段。
+- **⚠️ VM 深度**：表达式 VM 固定 32 槽且只在运行期检查；深嵌套表达式（如右结合 40 层）可编译成功，首次求值才报 `GenericConstructError`（`max_stack ... exceeds VM_STACK_SLOTS 32`），不是 `CompilationError`。
+- **⚠️ Context 是快照，不是可写字段视图**：Adapter 回调可能收到 `None`（无表达式 Struct）、parse 时实例的 `__dict__`、或 build 时独立 dict。回调里改 `context["x"]` 不会更新后续表达式读取的 owned 槽位（与 Python construct 不同），还可能让实例字段与实际按旧值消费的表达式相矛盾；`Select` 失败候选对 context 的修改不回滚；包装器子上下文里 `Probe(into=...)` / `Checksum(bytesfunc=...)` 按名看不到外层字段，而表达式槽位可以。详见 [known-issues.md](api/known-issues.md#context)。
+- **⚠️ `Bytes(2)` 的常量长度也走表达式程序**：这种字段是 keyword-only、默认 `None`（缺值到 build 才报 `FieldValueMissingError`），并使整个 Struct 走表达式/context 路径；不要把 `None` 当作“自动生成两个零字节”。`Const`/`Default`/`Rebuild`/`Computed`/`Padding` 等值提供字段的隐式初值也不统一为 `None`：常量折叠出值的字段可能直接带该常量，表达式值字段为 `None` 并在 build 求值，具体见 [struct.md](api/struct.md#value-resolution)。
+
+## 异常、控制流与调试
+
+- **控制流只认精确异常类**（⚠️）：只有精确的 `ExplicitError` 在 `Select`/`Peek` 透传、精确的 `CancelParsing` 让顶层 `parse` 返回 `None`。它们的用户子类会被当普通异常包装成 `GenericConstructError`，在 `Select` 中还会被吞；`KeyboardInterrupt`/`SystemExit` 在字段根也会被包装为 `GenericConstructError`，在 `Select`/`Peek` 候选内会被吞。普通异常转成 `GenericConstructError` 后 `__cause__`/`__context__` 为 `None`，原始信息只在消息文本里。
+- **`Select` / `Peek` / `GreedyRange` 的容错边界**：`Select`/`Peek` 会把除精确 `ExplicitError` 外的所有失败（含程序错误、普通 Python 异常、BaseException、`CancelParsing`）当候选失败吞掉；全部失败只有 `SelectError("no subconstruct matched")` 一类消息，**没有候选错误/原因链**。`Peek` 普通失败返回 `None`。`GreedyRange` 按容器语义吞掉子错误并回退终止。不要用它们传播程序错误或 Ctrl-C；需要诊断时先在候选外套检查或自行记录日志。
+- `Select`/`If`/`Switch` 选择到 `Pass`（`Switch(default=None)` 也等价 `Pass`）时返回 `None` 且不写/不消费字节；这不是某项失败。
+- `Probe` 向 stdout 输出是其文档化用途，不是未声明副作用；目前没有注入输出流的参数。
+- 异常 `message`/`path`/`str(e)` 是公开契约面；`args`/`repr` 可能因内核 fast path 与手工构造不同，不作为稳定契约。
+
+## 声明协议、静态大小与生命周期
+
+- **必须使用 `@dataclass`，但当前不会强制检查**（⚠️）：漏写时类仍可静默编译、`parse`/`build` 可用，但属性是 `dataclasses.Field`、没有生成的 `__init__`/`repr`/`eq`，`Cls(...)` 会 `TypeError`。始终写 `@dataclass`。
+- **`InitVar` / 带参 `__post_init__` 不支持**（⚠️）：parse 在字段填充后无参调用 `__post_init__()`；`InitVar` 或带额外参数的 `__post_init__` 到运行期才变成 `GenericConstructError`（包装 `TypeError`），类创建时没有提示。需要解析派生字段请用无参 `__post_init__` 或 `rfield(Computed(...))`。
+- **没有公共 `sizeof`**：`SizeofError` 是预留异常；内部 `sizeof` 实现不接收 GIL，嵌套 `StructMixin` 的静态大小求值恒失败，因而含嵌套用户结构时没有基于静态大小的构建预分配。这只影响内部预分配能力，不影响 parse/build 正确性；需要尺寸请按协议自行计算或记录 `Tell`。
+- **⚠️ 动态类不能保证被 GC 回收**：`CompiledSchema` 与用户类/嵌套结构/Adapter bound method 的强引用环未被 CPython GC 追踪；函数内临时定义、`AlignedStruct` 批量生成或反复创建的类会持续存活。长期进程/测试/按需生成 schema 时不要假设类可释放。
+- **前向引用 / 延迟编译没有生产触发路径**：公开类体语法不能引用尚未定义的类（会得到 `NameError`），`compile_schema` 正常路径不会产生 `UnresolvedReferenceError`；延迟桩只由 monkeypatch 测试覆盖。请先定义被引用的类，再用字段嵌套组合。
+
+## Adapter、宏与类型细节
+
+- **Adapter 独立调用与嵌入字段语义不同**：独立 `Adapter.parse/build` 只适用于自身带 `.parse/.build` 的 `subcon`（另一个 Adapter 或 Struct 类），会原样转发 `**kw`，普通 Python 异常直接传播；嵌入字段走 native 回调路径，context 有三种形态、普通异常被包装、Validator 失败也可能被包装。详表见 [known-issues.md](api/known-issues.md#interfaces)。目标设计中的 [DEC-12](architecture.md) 将独立描述符 `parse`/`build` 划出支持面，只保留 `StructMixin` 入口与嵌入式 Adapter 回调；当前双路径是过渡行为，不是长期承诺。
+- **`FlagsEnum(*merge)`** 当前只展开 `dict`；传入 `IntEnum` 类不会报错但不会得到 flags，请用 `**flags` 或 dict。
+- **⚠️ `EnumInteger` / `EnumIntegerString`** 在内部有两份不相同的类定义（均未导出）；不要导入内部类型或对它们做 `isinstance` 判断；按公开的字符串/整数比较行为使用。
+- **⚠️ `Timestamp(..., "msdos", "msdos")`** 的 parse 可用，但 build 当前报 `FieldValueMissingError`（如 `root.ts.year`）；该模式没有自动化测试。其他 `Timestamp` 限制与 `arrow` 可选依赖见 [macros.md](api/macros.md#timestamp)。

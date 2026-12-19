@@ -2,7 +2,7 @@
 
 > 回 [入口 SKILL](../SKILL.md) · 查签名去 [api-reference.md](api-reference.md) · 看完整模式去 [cookbook.md](cookbook.md) · 调试流程见 [debugging.md](debugging.md)
 
-下面按“症状/触发条件 → 原因 → 当前写法”整理。**首要原则：以当前仓库的代码、测试与 `docs/limitations.md` 为准；旧资料里的绝对化限制可能已被修复。**
+下面按“症状/触发条件 → 原因 → 当前写法”整理。**首要原则：以当前仓库的代码、测试与 [docs/limitations.md](../../../docs/limitations.md) 为准；`⚠️` 是当前已确认偏差（非承诺），详见 [docs/api/known-issues.md](../../../docs/api/known-issues.md)。**
 
 ## 1. 字段模式、自动值与 dataclass 比较
 
@@ -25,8 +25,8 @@ assert p.build() == b"\x05"        # Computed 不写字节
 
 ### 1.2 普通字段缺少实参/自动值
 
-- `field(Subcon)` 默认是实例必填；未给值时 dataclass 实例化可能直接 `TypeError`（在 build 值使用点也可能得到 `FieldValueMissingError`）。要可选，可显式 `field(Subcon, default=...)`（会自动变 `kw_only=True`）。
-- 按当前语义，`Const` / `Default` / `Rebuild` / `Computed` / `Padding` 放在 `field()`/`wfield()` 时可自动获得隐式 default（可省略实参，节点层补齐）；但**推荐**自动/控制字段用 `rfield()`，这样不会在构建对象上留下与 parse 结果不同的虚拟字段。
+- `field(Subcon)` 在没有表达式程序时通常是实例必填；未给值时 dataclass 实例化可能直接 `TypeError`。要可选，可显式 `field(Subcon, default=...)`（会自动变 `kw_only=True`）。**但 `field(Bytes(2))`/`field(Bytes(n))` 当前走表达式程序：kw_only、默认 `None`，实例化可省，缺值到 build 才报 `FieldValueMissingError`**，不会自动生成字节；`Bytes(2)` 还会让整个 Struct 走表达式 context 路径。
+- 值提供字段的隐式初值不是统一 `None`：`Const` 的不可变常量以及常量折叠的 `Default`/`Rebuild`/`Computed` 可能直接带默认值；表达式型 `Default`/`Rebuild`/`Computed`、`Padding`、`Peek`、`Tell` 等通常为 `None`。**推荐**自动/控制字段用 `rfield()`，这样不会在构建对象上留下与 parse 结果不同的虚拟字段。
 - `wfield()` 会消费字节但 parse 不保存属性；拿它做 padding/reserved 时，别期望 parse 后能读到值。
 
 ### 1.3 `Checksum`/`Peek` 的字段模式已不是旧限制
@@ -46,6 +46,21 @@ class Child(Base): ...
 ```
 
 字节排布是字段序列；继承已编译用户结构不可用。请**组合**：`child: Child = field(Child)`（先定义 Child）。只继承框架提供的 `StructMixin`/`BitStructMixin`。
+
+### 1.6 ⚠️ Context 是快照，且 Adapter 看到的形态不固定
+
+- `Adapter` 的 `context` 可能是 `None`（这个 Struct 没有表达式程序）、parse 时实例的 `__dict__` 本身，或 build 时的独立 dict；独立 `Adapter.parse/build` 时只是 `dict(kw)`。先判断 `context is None` 再用。
+- 在回调里写 `context["x"] = 99` **不会**更新表达式后续读取的 owned 槽位：之后 `Bytes(x)`、`Switch(x, ...)`、`Computed(x+1)` 仍按旧值求值；但 parse 中如果 context 是实例 `__dict__`，实例字段会变成 99，造成“实例说 99、字节按旧 x 消费”的自相矛盾。与 Python construct 的共享 context 行为不同。
+- `Select` 失败候选只回滚流，不回滚 context 修改；不要在候选回调里把一个可写 dict 当作事务状态提交。
+- 在 `Sequence` / `Union` / `FocusedSeq` 等子上下文里，表达式通过继承槽位可读外层前序字段；但 `Probe(into="外层字段")` 和 `Checksum(..., bytesfunc="外层字段")` 按名查当前 dict，会分别打印 missing / 报 `ChecksumError`。不要用“表达式能读”推断按名也能读。
+
+完整三种形态与探针结果见 [docs/api/known-issues.md](../../../docs/api/known-issues.md#context)。
+
+### 1.7 ⚠️ 漏写 `@dataclass` / `InitVar` 不会在编译期被拦住
+
+- 漏写 `@dataclass`：当前类仍可能静默编译，`parse`/`build` 可用，但没有生成的 `__init__`/`repr`/`eq`，`P(x=5)` 会 `TypeError`，字段属性是 `dataclasses.Field`。这不是支持模式，始终加 `@dataclass`。
+- `@dataclass` 里用 `InitVar` 或写带参 `__post_init__(self, arg)`：parse 直接填字段后**无参**调用 `__post_init__()`，运行期报 `GenericConstructError`（包装 `TypeError: missing ... positional argument`）；类创建时没有提示。请用无参 `__post_init__` 或 `rfield(Computed(...))`。
+- 没有公共 `sizeof`；含嵌套 `StructMixin` 时内部静态大小不可用（没有基于它的构建预分配），不影响 parse/build 正确性。详见 [known-issues.md](../../../docs/api/known-issues.md#vm-and-declarations)。
 
 ## 2. 表达式与作用域
 
@@ -75,7 +90,17 @@ class Child(Base): ...
 
 ### 2.4 嵌套包装器与 `Union` 的边界
 
-表达式消费者通常可以放在 `Prefixed`、`PrefixedArray`、`Bitwise`、`Hex`、`Select` 等内部，引用仍指向外层 Struct 前序字段。已知例外：`Union` 使用隔离 context，其内部表达式引用外层字段当前不可用；需要共享长度时把长度字段放在 Union 外层并调整结构，或改用能直接表达的结构。
+常规表达式消费者可以放在 `Prefixed`、`PrefixedArray`、`Bitwise`、`Hex`、`Sequence`、`Union` 分支、`FocusedSeq` 等内部，引用仍指向外层 Struct 前序字段；`Union` **分支内部**的 `Bytes(n)` 当前可以读外层字段（旧说法“Union 内隔离、不能用”已过时），不支持的只是 `Union(parsefrom=表达式)`。
+
+**⚠️ 当前例外/缺口**：
+
+- `Enum`、`FlagsEnum`、`Mapping`、`OneOf`、`NoneOf`、`NamedTuple` 编译 inner 时丢弃表达式程序；`Enum(Bytes(n))` 会报误导性的“Bytes field has non-constant length but no expression program was provided”。只有常量 inner（如 `Bytes(2)`）可用。见 [known-issues.md](../../../docs/api/known-issues.md#expr-forwarding)。
+- `Select` 能透传表达式，但同一字段树里两个同名不同 ops 的参数仍会冲突：`Select(Bytes(a), Bytes(b))` 报两个 `length`；`Select(Bytes(a), Byte)` 可用。这是通用的扁平参数限制。
+- 不要把“可以嵌套在包装器中”推广成任意深度/任意组合都可用；`Union(parsefrom=...)` 仍只收 `None`/非负 int/命名 str。
+
+### 2.5 ⚠️ 表达式 VM 的 32 槽上限只在运行期检查
+
+表达式 VM 固定 32 个槽位，但编译器不在类创建时拒绝超限程序。很深的右结合表达式（例如 40 层 `1 + (1 + (... + x))` 交给 `Bytes(...)`）会**类定义成功**，首次 parse 才报 `GenericConstructError`，消息含 `max_stack ... exceeds VM_STACK_SLOTS 32`。不要写不必要的深层嵌套；需要复杂计算时拆成多个 `Computed` 字段或先确认深度。见 [known-issues.md](../../../docs/api/known-issues.md#vm-and-declarations)。
 
 ## 3. 校验和、常量与默认值
 
@@ -180,10 +205,10 @@ crc: bytes = rfield(Checksum(Bytes(2), fn, start=body_start, end=body_end))
 
 ## 7. Enum / Mapping / Union / Select
 
-- **Enum**：未知整数 parse 返回整数 fallback（不报错），未知标签 build 抛 `MappingError`；**Mapping** 无 fallback，未知值/对象都抛 `MappingError`。
-- **FlagsEnum**：parse 返回全键 bool dict；build 支持部分键 dict、整数或 `"A|B"` 字符串；未知标签抛 `MappingError`。
-- **Union**：parse 从回退点（fallback）对每个视角都尝试解析并把**所有命名视角**写入 dict；`parsefrom=None` 时流停在回退点（后续字段会从同一点继续读），`parsefrom=int`（视角索引）或 `str`（视角名）时流前进到该视角消费后的位置；越界/未知视角会 `UnionError`。build 接收 dict，按 dict 中第一个命中的命名 subcon 写出；没有命中名 `UnionError`。为让 parse→build 可预测，使用**关键字命名视角**（如 `Union(None, raw=Bytes(4), num=Int32ub)`）；匿名位置视角不会自动成为可寻址的名字。含 `Union` 的 struct 中使用表达式时要留意其隔离 context。
-- **Select**：候选按顺序尝试，首个成功即返回；全部失败 `SelectError`。内部 `ExplicitError` 会直接向外传播，不会被当作普通失败吞掉。要避免短候选（如单字节 `Byte`）抢先匹配，把更具体/更长的候选放前面。
+- **Enum**：未知整数 parse 返回整数 fallback（不报错），未知标签 build 抛 `MappingError`；**Mapping** 无 fallback，未知值/对象都抛 `MappingError`。**⚠️ `Enum`/`Mapping`（以及 `FlagsEnum`/`OneOf`/`NoneOf`/`NamedTuple`）的 inner 当前不能携带表达式**：`Enum(Bytes(n))` 会报误导性的“no expression program”；只能放常量 inner。内部 `EnumInteger*` 有两份定义，未导出，不要依赖。
+- **FlagsEnum**：parse 返回全键 bool dict；build 支持部分键 dict、整数或 `"A\|B"` 字符串；未知标签抛 `MappingError`。`*merge` 只展开 dict，传 IntEnum 类不会得到 flags（当前限制）；inner 表达式会丢失。
+- **Union**：parse 从回退点（fallback）对每个视角都尝试解析并把**所有命名视角**写入 dict；`parsefrom=None` 时流停在回退点（后续字段会从同一点继续读），`parsefrom=int`（视角索引）或 `str`（视角名）时流前进到该视角消费后的位置；越界/未知视角会 `UnionError`。build 接收 dict，按 dict 中第一个命中的命名 subcon 写出；没有命中名 `UnionError`。为让 parse→build 可预测，使用**关键字命名视角**（如 `Union(None, raw=Bytes(4), num=Int32ub)`）；匿名位置视角不会自动成为可寻址的名字。`Union` **分支内部**的表达式可以读外层字段；只有 `parsefrom` 不接受表达式。
+- **Select**：候选按顺序尝试，首个成功即返回；全部失败 `SelectError`（**没有候选错误列表/原因链**）。只有**精确的** `ExplicitError` 才透传；它的用户子类、`CancelParsing`、普通异常、程序错误、`KeyboardInterrupt`/`SystemExit` 都会被当作候选失败吞掉。失败候选的 context 修改不回滚；多个不同同名表达式消费者（如 `Select(Bytes(a), Bytes(b))`）会编译失败。要避免短候选（如单字节 `Byte`）抢先匹配，把更具体/更长的候选放前面。见 [known-issues.md](../../../docs/api/known-issues.md#exceptions)。
 - **FocusedSeq**：parse 只返回焦点字段，build 只接收焦点值；非焦点字段没有值，常用 `Pass`；`parsebuildfrom` 是 str，不是 lambda。
 
 ## 8. 当前版本不要照搬的旧结论（速记）
@@ -192,8 +217,11 @@ crc: bytes = rfield(Checksum(Bytes(2), fn, start=body_start, end=body_end))
 |--------|----------|
 | `Checksum`、`Peek` 必须用 `field()`，不能用 `rfield()` | 两者当前都支持；`rfield` 常用于自动字段。 |
 | `Switch` 的 key 只能是简单字段/int，复杂 key 必须先 `Computed` | key 可直接写前序字段表达式；callable 仍被拒绝。 |
-| 表达式只能位于顶层；包装器内不生效 | `Prefixed`/`PrefixedArray`/`Bitwise`/`Hex`/`Select` 等内可生效；`Union` 内引用外层仍是例外。 |
+| 表达式只能位于顶层；包装器内不生效 | `Prefixed`/`PrefixedArray`/`Bitwise`/`Hex`/`Sequence`/`Union` 分支/`FocusedSeq`，以及单消费者 `Select` 可继承外层字段；⚠️ `Enum`/`FlagsEnum`/`Mapping`/`OneOf`/`NoneOf`/`NamedTuple` 的 inner 当前丢表达式；`Union(parsefrom=表达式)` 不支持。 |
 | `field(..., context=...)` 只是保留参数、会被忽略 | 当前编译期明确抛 `CompilationError`。 |
 | BitStruct 未对齐会抛 `BitFieldError` | 当前映射/抛出 `StreamError`（消息说明 bit stream not byte-aligned）。 |
 | 描述符对象可直接 `d.parse(...)`/`d.build(...)` | 多数不行；请放进 `StructMixin` 子类（`Adapter` 仅当其 subcon 支持时才可独立）。 |
+| `ExplicitError` / `CancelParsing` 的任意子类都保持控制流语义 | 仅精确类；子类、`KeyboardInterrupt`/`SystemExit` 会被包成 `GenericConstructError` 或被 Select/Peek 吞。 |
+| `Select` 会保留候选错误，至少能看到失败原因 | 不会；全部失败只有 `SelectError("no subconstruct matched")` 一类消息，无候选链；程序错误也会被吞。 |
+| `GenericConstructError` 的 `__cause__` 可拿原异常 | 当前 `__cause__`/`__context__` 都是 `None`，原异常只在消息文本。 |
 | 只能靠旧资料中的固定性能倍数/FFI 次数判断实现 | 以当前 [README](../../../README.md)、[docs/features.md](../../../docs/features.md)、[docs/limitations.md](../../../docs/limitations.md) 与基准说明为准，不在使用指南里作性能保证。 |

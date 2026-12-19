@@ -2,7 +2,7 @@
 
 [项目首页](../../README.md) · [功能](../features.md) · [已知限制](../limitations.md) · [性能](../performance.md) · [API 索引](README.md)
 
-本页覆盖不能简单归入普通构造器表的公开接口：`AlignedStruct`、`Timestamp`、`HashAlgo`，以及用户继承的 `Adapter` / `SymmetricAdapter` / `Validator` 和类型标识 `AdapterDescriptor`。对齐、位域和字符串构造器的基本语义见 [descriptors.md](descriptors.md)。
+本页覆盖不能简单归入普通构造器表的公开接口：`AlignedStruct`、`Timestamp`、`HashAlgo`，以及用户继承的 `Adapter` / `SymmetricAdapter` / `Validator` 和类型标识 `AdapterDescriptor`。对齐、位域和字符串构造器的基本语义见 [descriptors.md](descriptors.md)。**Adapter 当前的 Context、异常包装与独立调用边界见 [known-issues.md](known-issues.md#context)；它们不是统一稳定语义的承诺。**
 
 <a id="alignedstruct"></a>
 ## 1. `AlignedStruct`：按字段独立对齐的动态类宏
@@ -121,10 +121,11 @@ assert Packet(value="0x10").build() == b"\x10"
 | `SymmetricAdapter` | 只实现 `_decode` | `_encode` 直接调用同一个 `_decode`；仅适用于变换对正反向都成立的场景 |
 | `Validator` | 实现 `_validate(self, obj, context, path) -> bool` | 继承 `SymmetricAdapter`；`_decode` 调用 `_validate`，返回假时抛 `ValidationError`，返回 `obj`；build 也走同一个校验。未实现时 `NotImplementedError`。**嵌入 Struct 字段时**，回调边界会把 `ValidationError` 包装成 `GenericConstructError`（实测；消息内仍保留原始 ValidationError/原因）；直接调用 `_decode` 才直接得到 `ValidationError` |
 
-- `context` 是传给回调的字典；嵌入 Struct 时可用字段上下文，独立调用时只有 `dict(kw)`（无额外键）。`path` 是错误追踪路径字符串（独立 `Adapter.parse` 为 `"<root>"`）。
+- `context` 不是恒定的“字段字典”：当前嵌入 Struct 时可能是 **`None`**（无表达式程序）、parse 时是实例的 **`__dict__` 本身**、build 时是**独立 dict**；独立调用时是 `dict(kw)`。表达式读 owned 快照：在回调里改 `context["x"]` 不会更新后续表达式；`Select` 失败候选的修改不会回滚。详见 [known-issues.md](known-issues.md#context)。
+- `path` 是错误追踪路径字符串（独立 `Adapter.parse` 为 `"<root>"`）。
 - `Adapter.__init__` 只要求 `subcon` 非 `None`（否则 `TypeError`）；不保证它是合法描述符，实际错误会延迟到类编译或运行。
 - 普通 `Adapter` 子类可以直接作为 `field(MyAdapter(Int8ub))` 的 `subcon`；**无需**改 `__name__` 或强行继承 `AdapterDescriptor`（旧源码注释里“按 type name 识别”的说法不代表当前行为，测试中的自定义 Adapter 已验证可用）。
-- 在 Struct 内回调抛普通异常或签名错误 → `GenericConstructError`（带字段 `path` 和原始原因）；`ExplicitError` 透传；`CancelParsing` 在 parse 顶层变成 `None`。详细规则见 [errors.md](errors.md#wrapping)。
+- 在 Struct 内回调抛普通异常或签名错误 → `GenericConstructError`（带字段 `path`，原始异常仅在消息文本，`__cause__`/`__context__` 为 `None`）。**只有精确的 `ExplicitError` / `CancelParsing` 类**保留控制流语义：`ExplicitError` 在 Select/Peek 透传，`CancelParsing` 在 parse 顶层变成 `None`；它们的用户子类以及 `KeyboardInterrupt`/`SystemExit` 会被包装成 `GenericConstructError`（在 Select 候选中被吞）。见 [errors.md](errors.md#special-control-flow) 和 [known-issues.md](known-issues.md#exceptions)。
 
 ### 独立调用 `.parse()` / `.build()` 的限制
 
@@ -142,6 +143,8 @@ Wrapper(Int8ub).build(1)         # ConstructError：Int8ub 没有 .build
 - `subcon` 必须有 `.parse` / `.build`：可以是另一个 `Adapter` 实例，或 `StructMixin` 子类（类本身有类方法 `parse`，但它的 `build` 是实例方法，所以独立 `Adapter.build(obj)` 需要给 `subcon` 一个可 build 的实例；更推荐嵌入 Struct 字段）。原子 `Int8ub` / `Bytes(2)` 没有这些方法。
 - `Adapter.parse(data, **kw)` 会把 `**kw` 原样传给 `subcon.parse`，`Adapter.build(obj, **kw)` 会把 `**kw` 传给 `subcon.build`。`StructMixin.parse` 不接受任何关键字，因此 `Adapter(MyStruct).parse(data, x=1)` 会 `TypeError`；独立入口的 context 仅是 `dict(kw)`。
 - 独立调用时，`_decode` / `_encode` 的普通 Python 异常直接传播，不包装成 `GenericConstructError`；这条路径不像嵌入 Struct 那样经过顶层取消捕获。
+
+独立调用与嵌入字段是**两套不同语义**（context 形态、异常包装、取消/Validator 行为均不同），不要用同一组断言同时覆盖两条路径；见 [known-issues.md](known-issues.md#interfaces)。
 
 <a id="adapterdescriptor"></a>
 ## 5. `AdapterDescriptor`

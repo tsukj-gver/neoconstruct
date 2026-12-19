@@ -2,6 +2,8 @@
 
 已实现 **100 多个构造器**，覆盖：
 
+> 这是一份功能清单，不等于任意构造器组合都可嵌套。当前确认的已知缺陷和限制（六类包装器丢失 inner 表达式、`Select(Bytes(a), Bytes(b))` 同名参数冲突、异常子类/BaseException 边界、Context 快照、VM 32 槽只在运行期报错、漏 `@dataclass` 静默等）见[已知问题](api/known-issues.md)与[已知限制](limitations.md)。
+
 - **Primitives**：`Int8ub`~`Int64sl` / `Float16b`~`Float64l` / `Byte`/`Short`/`Int`/`Long` 别名 / `Bytes` / `GreedyBytes` / `BytesInteger` / `VarInt` / `ZigZag`
 - **Strings**：`CString` / `GreedyString` / `PaddedString` / `PascalString` / `NullTerminated` / `NullStripped`
 - **Bit / Bitfield**：`Bit` / `Nibble` / `Octet` / `BitsInteger` / `Bitwise` / `Bytewise` / `BitsSwapped` / `ByteSwapped`
@@ -14,6 +16,7 @@
 
 - **声明式 API**：`@dataclass class X(StructMixin)` + `field(subcon)`，编译在 `__init_subclass__` 自动触发
 - **字段名直接引用**：`Bytes(n)` 中 `n` 直接指向同 Struct 中已声明的字段；表达式编译为 Rust VM 指令，运行时在 Rust 内求值（字段值读取仍经 CPython C API）
+- **表达式支持并非处处透传**：常规包装器（如 `Prefixed`、`PrefixedArray`、`Bitwise`、`Hex`、`Sequence`、`Union` 分支、`FocusedSeq`）可继承外层表达式；`Enum` / `FlagsEnum` / `Mapping` / `OneOf` / `NoneOf` / `NamedTuple` 的 inner 当前会丢失表达式程序，`Union(parsefrom=...)` 也不接受表达式。
 
 ## 实现说明
 

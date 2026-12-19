@@ -4,7 +4,7 @@
 
 本目录是 neoconstruct 的**接口契约**：说明公开 API 怎样声明、能接收哪些参数形态、返回什么、在边界和误用时抛什么异常，以及哪些写法明确不支持。它不是教程，也不是功能宣传清单；功能范围看[功能](../features.md)，外部行为边界看[已知限制](../limitations.md)，基准数字看[性能](../performance.md)。
 
-本文以当前源码和测试实测行为为依据。`neoconstruct.__all__` 当前共 **194** 个公开名字；完整索引见 [reference.md](reference.md)，所有名字都在本目录中至少出现一次。
+本文以当前源码和测试实测行为为依据。`neoconstruct.__all__` 当前共 **194** 个公开名字；完整索引见 [reference.md](reference.md)，所有名字都在本目录中至少出现一次。**已确认的当前缺陷和遗漏限制单独集中在 [known-issues.md](known-issues.md)，阅读“支持”条目时请同时核对那里。**
 
 ## 页面地图
 
@@ -17,6 +17,7 @@
 | [errors.md](errors.md) | 异常层次、触发场景、`path` / `message` / `str()`，以及 `CancelParsing` / `ExplicitError` |
 | [macros.md](macros.md) | `AlignedStruct`、`Timestamp`、`HashAlgo` 与用户 Adapter 扩展点 |
 | [compatibility.md](compatibility.md) | 支持/不支持矩阵、对应错误、测试证据和验收基线 |
+| [known-issues.md](known-issues.md) | **⚠️ 已知问题（非承诺）**：当前确认的错误透传、异常/Context、VM/声明协议等行为偏差 |
 
 ### 阅读路径
 
@@ -82,6 +83,7 @@ assert parsed.start == 0
 | **高级/实验** | 公开导出，供类型标注、扩展、自建描述符或调试使用；不是首选调用路径，兼容性关注点比主 API 窄。 | `*Descriptor` 类型、`AdapterDescriptor`、`CompiledSchema`；没有单独的“纯实验”构造器 |
 | **预留** | 已导出并属于异常层次，但当前没有普通用户可依赖的正触发路径。 | `SizeofError`、`UnresolvedReferenceError`（以及仅作内部哨兵的 `StopFieldError`） |
 | **不支持** | 明确拒绝、忽略或不属于 API 的写法；不能通过“现在没报错”推断为契约。 | 单独描述符 `.parse()`、表达式 `/` 与 `**`、`Union(parsefrom=表达式)`、`Pointer(stream=非 None)`、位域 `Padding` 表达式长度、`StringEncoded` 等；完整清单见 [compatibility.md](compatibility.md) |
+| **⚠️ 已知问题（非承诺）** | 已确认的当前实现偏差或缺陷；修复前不要依赖它，也不表示目标设计。 | 表达式在六类包装器中丢失、精确异常类子类/BaseException 边界、Context 快照与失败不回滚、VM 32 槽只在运行期报错、漏 `@dataclass` 静默、动态类 GC 等；见 [known-issues.md](known-issues.md) |
 
 **未验证**：某些实现路径当前没有自动化断言（例如缺 `arrow` 依赖时的 `Timestamp` 分支）；随文单独标出，不按“支持”承诺。
 

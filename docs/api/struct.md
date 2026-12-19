@@ -2,7 +2,7 @@
 
 [项目首页](../../README.md) · [功能](../features.md) · [已知限制](../limitations.md) · [性能](../performance.md) · [API 索引](README.md)
 
-本页是 `StructMixin`、`BitStructMixin`、`field`、`rfield`、`wfield`、`Tell`、`Computed` 的契约，也是所有构造器的宿主规则：字段如何声明、`@dataclass` 生成什么签名、默认值如何推导、`parse()` / `build()` 在什么时候做什么，以及哪些定义会被编译期拒绝。
+本页是 `StructMixin`、`BitStructMixin`、`field`、`rfield`、`wfield`、`Tell`、`Computed` 的契约，也是所有构造器的宿主规则：字段如何声明、`@dataclass` 生成什么签名、默认值如何推导、`parse()` / `build()` 在什么时候做什么，以及哪些定义会被编译期拒绝。**当前已确认的偏差（漏 `@dataclass`、`InitVar`、`Bytes(2)` 等）见 [known-issues.md](known-issues.md#vm-and-declarations)。**
 
 <a id="entry-points"></a>
 ## 1. 调用入口：只有结构类和 Adapter
@@ -28,7 +28,7 @@ raw = pkt.build()               # 实例方法；返回 bytes
 
 解析成功不要求消费全部输入；多余字节会被忽略。要在结构末尾断言 EOF，使用 `rfield(Terminated)`。空结构可以 `parse` 任意 `bytes` 并忽略它们，`build()` 返回 `b""`。
 
-没有公共的 `sizeof`、`parse_stream`、`open` 或 `Container` API。`SizeofError` 等属于预留异常面，见 [errors.md](errors.md)。
+没有公共的 `sizeof`、`parse_stream`、`open` 或 `Container` API。`SizeofError` 等属于预留异常面，见 [errors.md](errors.md)。内部 `sizeof` 在含嵌套 `StructMixin` 时不能求静态大小（影响预分配，不影响 parse/build 正确性），见 [known-issues.md](known-issues.md#vm-and-declarations)。
 
 <a id="declaration"></a>
 ## 2. 声明与编译生命周期
@@ -47,7 +47,7 @@ class Msg(StructMixin):
 
 硬性规则：
 
-1. **必须使用 `@dataclass`**；字段必须是带类型注解的类体赋值，值为本库的 `field()` / `rfield()` / `wfield()` 返回值。仅写注解、只写赋值、或写普通类属性都不会成为二进制字段。
+1. **必须使用 `@dataclass`**；字段必须是带类型注解的类体赋值，值为本库的 `field()` / `rfield()` / `wfield()` 返回值。仅写注解、只写赋值、或写普通类属性都不会成为二进制字段。**当前实现不会强制检查 `@dataclass`**：漏写时 `parse`/`build` 可能仍可运行，但类属性是 `dataclasses.Field`、没有生成的 `__init__`/`repr`/`eq`，详见 [known-issues.md](known-issues.md#vm-and-declarations)。
 2. 字段顺序是 Python 类体注解的声明顺序；`StructMixin` 只收集**本类自身**类体中的声明，不收集基类字段（并且继承业务结构类会被拒绝，见下）。
 3. 字段类型注解只供 Python 类型检查/`dataclass` 使用，**不会**在运行时按注解做验证或转换。例如 `payload: bytes` 配 `Bytes(n)` 才决定字节格式。
 4. schema 在 `StructMixin.__init_subclass__` 中编译，发生在 `@dataclass` 装饰器执行之前；编译失败会让类定义本身失败（`CompilationError` 等）。
@@ -58,7 +58,7 @@ class Msg(StructMixin):
 可以把普通 `dataclasses.field(default=...)` 或带默认值的普通注解字段与二进制字段混用。普通字段**不写字节、不消费字节**，但：
 
 - `parse` 不是通过生成的 `__init__` 构造实例，而是创建实例并直接填充二进制字段；普通字段有默认值时可以从类属性读到默认值，**没有默认值的普通字段在解析结果上可能不存在**，访问即 `AttributeError`。
-- `__post_init__` 在解析填充完成后调用，可用于计算普通派生字段（见第 6 节）。
+- `__post_init__` 在解析填充完成后无参调用，可用于计算普通派生字段（见第 6 节）。**不支持 `InitVar` 或带额外参数的 `__post_init__`**：parse 不会通过 generated `__init__` 传值，运行期会得到 `GenericConstructError`；见 [known-issues.md](known-issues.md#vm-and-declarations)。
 - 如果整个类只使用 `dataclasses.field` 且没有任何本库字段，类创建会被误用防护拒绝；误把协议描述符放进 `dataclasses.field(default=...)` 也会被拒绝（`CompilationError`）。
 - 类不能手写 `__slots__` 或使用 `@dataclass(slots=True)`：当前实现需要实例的 `__dict__`，类创建时报 `CompilationError`。
 
@@ -144,7 +144,7 @@ class Msg(StructMixin):
 5. 返回本类实例。多余输入字节不报错；没有返回流对象。
 6. 解析失败或取消后不留下可观察的全局状态：随后对同类正确数据 `parse` 仍成功；输入 `bytes` 不变。测试见 [test_error_recovery_invariants.py](../../tests/errors/test_error_recovery_invariants.py)。
 
-解析用 `create_class` + 实例 `__dict__` 填充，不调用 `@dataclass` 生成的 `__init__`。因此不要把验证/归一化逻辑放在 `__init__` 中期待 `parse` 执行；请用 `__post_init__`。
+解析用 `create_class` + 实例 `__dict__` 填充，不调用 `@dataclass` 生成的 `__init__`。因此不要把验证/归一化逻辑放在 `__init__` 中期待 `parse` 执行；请用无参的 `__post_init__`。`InitVar` / 带参 `__post_init__` 当前不受支持。
 
 ### `build()`
 
@@ -158,10 +158,9 @@ class Msg(StructMixin):
 <a id="post-init"></a>
 ## 7. `__post_init__`
 
-- 当前只在 **parse** 后由内核调用；正常 `__init__` 也会按 dataclass 规则调用它。
+- 当前只在 **parse** 后由内核调用（**无参**）；正常 `__init__` 也会按 dataclass 规则调用它。带 `InitVar` 或额外参数的 `__post_init__` 会在 parse 时报 `GenericConstructError`（`TypeError` 被包装）；类创建时不会提前拒绝。当前没有 `InitVar` 传参的公开路径。
 - 此时字段已经全部写入实例，包括 WO 以外的 RW/RO 值。可读取它们计算普通派生字段。
-- `__post_init__` 抛 `CancelParsing`：顶层 `parse` 捕获并返回 `None`（不是实例）。
-- `__post_init__` 抛 `ExplicitError`：类型和消息保留，向上传播。
+- **只有精确的 `CancelParsing` / `ExplicitError` 类**遵循控制流语义：`CancelParsing` 在顶层 `parse` 返回 `None`（不是实例）；`ExplicitError` 类型和消息保留并向上传播。它们的用户子类，以及 `KeyboardInterrupt`/`SystemExit` 等 BaseException，会被当普通异常包成 `GenericConstructError`；见 [known-issues.md](known-issues.md#exceptions) 和 [errors.md](errors.md#special-control-flow)。
 - `__post_init__` 抛普通异常（如 `ValueError`）：包装成 `GenericConstructError`，消息包含 `__post_init__ raised: ...`，`path` 指向当前结构实例（根结构为 `root`）。
 - `build()` 不重新调用它；直接修改实例后再 `build` 不会自动重新校验派生字段。
 
@@ -173,7 +172,7 @@ class Msg(StructMixin):
 - `field(Inner)` 解析时递归构造 `Inner` 实例；`build` 读取实例的 `inner` 属性（或者是嵌套结构自身的 `build` 路径）。
 - 错误路径跨嵌套累积（`root.inner.b`）。
 - 每个 `StructMixin` 子类的表达式只看到**自己类体**中、位于消费者之前的字段。嵌套 `Inner` 不能直接读取 `Outer` 的字段名；`Outer` 也不能直接读取 `Inner` 的字段名。
-- 包装器/容器（`Sequence`、`Union`、`FocusedSeq`、`Prefixed` 等）内部出现的表达式消费者可以读取宿主结构的前序字段，这是同一字段子树内的表达式继承，不等于“跨嵌套结构引用”。`Union` 的 `parsefrom` 是例外，见 [expressions.md](expressions.md#limits)。
+- 大部分包装器/容器（如 `Sequence`、`Union` 分支、`FocusedSeq`、`Prefixed`）内部出现的表达式消费者可以读取宿主结构的前序字段，这是同一字段子树内的表达式继承，不等于“跨嵌套结构引用”。`Union` 的 `parsefrom` 是例外；另外 `Enum` / `FlagsEnum` / `Mapping` / `OneOf` / `NoneOf` / `NamedTuple` 的 inner 当前会丢失表达式程序，见 [expressions.md](expressions.md#limits) 与 [known-issues.md](known-issues.md#expr-forwarding)。
 - 若需要跨层派生值，先在当前层用 `Computed(...)` / 普通 Python 属性或 `__post_init__` 计算，再把结果作为独立字段传递；`context=` 注入未实现。
 
 <a id="compile-errors"></a>

@@ -4,14 +4,14 @@
 
 本页按类别列出 `neoconstruct.__all__` 的全部 **194** 个公开名字，给出调用形态、返回/取值和关键约束，并链接到深入说明。标签含义见 [README.md](README.md#stability)；未特别标注的构造器/字段 API 属于**公开**面，`*Descriptor` 类型属于**高级/实验**导出面，兼容别名和预留异常名在行内标明。
 
-示例和完整边界以各页为准；表中“描述符”均指传给字段声明函数的蓝图对象，**不能直接 `.parse()` / `.build()`**（用户面 `Adapter` 的受限独立入口除外）。
+示例和完整边界以各页为准；表中“描述符”均指传给字段声明函数的蓝图对象，**不能直接 `.parse()` / `.build()`**（用户面 `Adapter` 的受限独立入口除外）。**带 ⚠️ 的当前缺陷/限制先看 [known-issues.md](known-issues.md)，不要从行内“支持”推成任意组合承诺。**
 
 <a id="core"></a>
 ## 1. 声明、结构与运行时
 
 | 名称 | 签名 / 形态 | 返回 / 取值 | 关键约束 | 详述 |
 |---|---|---|---|---|
-| `StructMixin` | `class X(StructMixin)`；`X.parse(data)`、`instance.build()` | `parse` → 实例；`build` → `bytes` | 必须配 `@dataclass`；数据必须是 `bytes`；不支持继承业务结构类；多余输入被忽略 | [结构与字段](struct.md#entry-points) |
+| `StructMixin` | `class X(StructMixin)`；`X.parse(data)`、`instance.build()` | `parse` → 实例；`build` → `bytes` | 必须配 `@dataclass`（⚠️ 漏写当前不会强制拒绝、会静默可 parse/build）；数据必须是 `bytes`；不支持继承业务结构类；多余输入被忽略 | [结构与字段](struct.md#entry-points) |
 | `BitStructMixin` | 同上，根自动包入 bit 域 | 同上 | 字段是 bit 级；总消耗 bit 必须是 8 的倍数，否则 parse/build `StreamError` | [结构与字段](struct.md#entry-points) |
 | `field` | `field(subcon, *, default=<省略>, context=None)` | 字段描述符（RW） | 进入 `__init__`；显式 `default` → keyword-only；`context` 非 `None` → 编译期 `CompilationError` | [模式](struct.md#modes) |
 | `rfield` | `rfield(subcon, *, context=None)` | 字段描述符（RO） | `init=False`；parse 写入；build 不总是自动算——普通值字段仍需已解析值 | [模式](struct.md#modes) |
@@ -91,7 +91,7 @@
 | 名称 | 签名 / 形态 | 返回 / 取值 | 关键约束 | 详述 |
 |---|---|---|---|---|
 | `Subconstruct` / `SubconstructDescriptor` | `Subconstruct(subcon)` / `SubconstructDescriptor(subcon)` | 描述符；parse → 内部结果 | 纯透传包装；无转换 | [包装器](descriptors.md#value-control) |
-| `Peek` / `PeekDescriptor` | `Peek(subcon)` / `PeekDescriptor(subcon)` | 描述符；parse → 子结果或 `None` | 恢复流位置；普通失败吞掉；`ExplicitError` 透传；build 无字节 | [包装器](descriptors.md#value-control) |
+| `Peek` / `PeekDescriptor` | `Peek(subcon)` / `PeekDescriptor(subcon)` | 描述符；parse → 子结果或 `None` | 恢复流位置；普通失败吞掉；仅精确 `ExplicitError` 透传（⚠️ 子类/BaseException 也被吞）；build 无字节 | [包装器](descriptors.md#value-control) |
 | `RawCopy` / `RawCopyDescriptor` | `RawCopy(subcon)` / `RawCopyDescriptor(subcon)` | 描述符；parse → `{"data","value","offset1","offset2","length"}` | build 接受含 `data`（优先）或 `value` 的 dict；都没有 → `GenericConstructError`；不回填 dict | [包装器](descriptors.md#value-control) |
 | `Rebuild` / `RebuildDescriptor` | `Rebuild(subcon, func)` / `RebuildDescriptor(subcon, func)` | 描述符；parse → 内部结果 | build 忽略实例值并重算 `func`；只接受整数表达式/常量，不接受 callable | [包装器](descriptors.md#value-control) |
 | `Pass` / `PassDescriptor` | 单例 `Pass`；可构造类 `PassDescriptor()` | 描述符；parse → `None` | **不要调用单例**；build 不写字节 | [包装器](descriptors.md#value-control) |
@@ -117,11 +117,11 @@
 
 | 名称 | 签名 / 形态 | 返回 / 取值 | 关键约束 | 详述 |
 |---|---|---|---|---|
-| `Enum` / `EnumDescriptor` | `Enum(subcon, *merge, **mapping)` / `EnumDescriptor(...)` | 描述符；parse → label(str 子类) 或未知 int 子类 | merge 支持 IntEnum 类/dict；命中 label 有 `.intvalue`/`int()`；未知 parse 不报错；未知 build label → `MappingError` | [映射](descriptors.md#mapping) |
-| `FlagsEnum` / `FlagsEnumDescriptor` | `FlagsEnum(subcon, *merge, **flags)` / `FlagsEnumDescriptor(...)` | 描述符；parse → 全键 bool dict | **IntEnum merge 不展开（当前限制）**；build 接受部分 dict、int、`"A\|B"`；未知 label → `MappingError` | [映射](descriptors.md#mapping) |
-| `Mapping` / `MappingDescriptor` | `Mapping(subcon, mapping)` / `MappingDescriptor(subcon, mapping)` | 描述符；parse → 映射对象 | raw→object 双向；无映射 → `MappingError`（不是 Enum fallback）；同一性保持 | [映射](descriptors.md#mapping) |
-| `OneOf` / `OneOfDescriptor` | `OneOf(subcon, valids)` / `OneOfDescriptor(subcon, valids)` | 描述符；parse/build 校验 | 值须在 `frozenset(valids)` 中；否则 `ValidationError`；Python 相等语义 | [映射](descriptors.md#mapping) |
-| `NoneOf` / `NoneOfDescriptor` | `NoneOf(subcon, invalids)` / `NoneOfDescriptor(subcon, invalids)` | 描述符；parse/build 校验 | 值不得在 `frozenset(invalids)` 中；否则 `ValidationError` | [映射](descriptors.md#mapping) |
+| `Enum` / `EnumDescriptor` | `Enum(subcon, *merge, **mapping)` / `EnumDescriptor(...)` | 描述符；parse → label(str 子类) 或未知 int 子类 | merge 支持 IntEnum 类/dict；命中 label 有 `.intvalue`/`int()`；未知 parse 不报错；未知 build label → `MappingError`；⚠️ inner 表达式程序会丢失（仅常量 inner 可用） | [映射](descriptors.md#mapping) |
+| `FlagsEnum` / `FlagsEnumDescriptor` | `FlagsEnum(subcon, *merge, **flags)` / `FlagsEnumDescriptor(...)` | 描述符；parse → 全键 bool dict | **IntEnum merge 不展开（当前限制）**；build 接受部分 dict、int、`"A\|B"`；未知 label → `MappingError`；⚠️ inner 表达式程序会丢失 | [映射](descriptors.md#mapping) |
+| `Mapping` / `MappingDescriptor` | `Mapping(subcon, mapping)` / `MappingDescriptor(subcon, mapping)` | 描述符；parse → 映射对象 | raw→object 双向；无映射 → `MappingError`（不是 Enum fallback）；同一性保持；⚠️ inner 表达式程序会丢失 | [映射](descriptors.md#mapping) |
+| `OneOf` / `OneOfDescriptor` | `OneOf(subcon, valids)` / `OneOfDescriptor(subcon, valids)` | 描述符；parse/build 校验 | 值须在 `frozenset(valids)` 中；否则 `ValidationError`；Python 相等语义；⚠️ inner 表达式程序会丢失 | [映射](descriptors.md#mapping) |
+| `NoneOf` / `NoneOfDescriptor` | `NoneOf(subcon, invalids)` / `NoneOfDescriptor(subcon, invalids)` | 描述符；parse/build 校验 | 值不得在 `frozenset(invalids)` 中；否则 `ValidationError`；⚠️ inner 表达式程序会丢失 | [映射](descriptors.md#mapping) |
 
 <a id="containers"></a>
 ## 10. 容器、变换与命名元组
@@ -132,7 +132,7 @@
 | `Sequence` / `SequenceDescriptor` | `Sequence(*subcons, **subconskw)` / `SequenceDescriptor(*subcons, **subconskw)` | 描述符；parse → 按位置 list | 关键字命名不改变列表形状；build 按位置；可补内层默认值 | [容器](descriptors.md#containers) |
 | `ProcessXor` / `ProcessXorDescriptor` | `ProcessXor(padfunc, subcon)` / `ProcessXorDescriptor(padfunc, subcon)` | 描述符；parse → 内部结果 | 读当前流全部；pad int/bytes/表达式；不接受 callable；放进有边界的子流 | [容器](descriptors.md#containers) |
 | `ProcessRotateLeft` / `ProcessRotateLeftDescriptor` | `ProcessRotateLeft(amount, group, subcon)` / `ProcessRotateLeftDescriptor(...)` | 描述符；parse → 内部结果 | 读当前流全部；group>=1 且数据长度为 group 倍数，否则 `RotationError`；amount/group 可用表达式 | [容器](descriptors.md#containers) |
-| `NamedTuple` / `NamedTupleDescriptor` | `NamedTuple(tuplename, tuplefields, subcon)` / `NamedTupleDescriptor(...)` | 描述符；parse → `collections.namedtuple` 实例 | `tuplefields` 为空格分隔 str 或 list；inner 只允许 Struct/Sequence/Array/GreedyRange，否则编译期 `CompilationError`；运行期提取失败 → `NamedTupleError` | [容器](descriptors.md#containers) |
+| `NamedTuple` / `NamedTupleDescriptor` | `NamedTuple(tuplename, tuplefields, subcon)` / `NamedTupleDescriptor(...)` | 描述符；parse → `collections.namedtuple` 实例 | `tuplefields` 为空格分隔 str 或 list；inner 只允许 Struct/Sequence/Array/GreedyRange，否则编译期 `CompilationError`；运行期提取失败 → `NamedTupleError`；⚠️ inner 表达式程序会丢失 | [容器](descriptors.md#containers) |
 
 <a id="conditional"></a>
 ## 11. 条件分支与焦点序列
@@ -142,7 +142,7 @@
 | `If` | `If(condfunc, subcon)` | 返回 `IfThenElseDescriptor(cond, subcon, Pass)` | 宏；cond 为 bool 常量或整数表达式；不接受 callable；无 `IfDescriptor` 类型 | [条件](descriptors.md#conditional) |
 | `IfThenElse` / `IfThenElseDescriptor` | `IfThenElse(condfunc, thensubcon, elsesubcon)`；类型同名构造 | 描述符；parse → 所选分支结果 | 条件只接受 bool 常量/整数表达式；另一分支不消费 | [条件](descriptors.md#conditional) |
 | `Switch` / `SwitchDescriptor` | `Switch(keyfunc, cases, default=None)` / `SwitchDescriptor(keyfunc, cases, default=None)` | 描述符；parse → 所选分支结果 | key 为 int/bool 常量或整数表达式；callable 在类型构造时 `CompilationError`；`cases` 为 dict；`default=None` 变 `Pass` | [条件](descriptors.md#conditional) |
-| `Select` / `SelectDescriptor` | `Select(*subcons)`；类型版 `SelectDescriptor(subcons)`（列表参数） | 描述符；parse → 首个成功候选结果 | 失败回退；全部失败 → `SelectError`；`ExplicitError` 透传；`CancelParsing` 当失败继续 | [条件](descriptors.md#conditional) |
+| `Select` / `SelectDescriptor` | `Select(*subcons)`；类型版 `SelectDescriptor(subcons)`（列表参数） | 描述符；parse → 首个成功候选结果 | 失败回退；全部失败 → `SelectError`（⚠️ 无候选错误链）；仅精确 `ExplicitError` 透传；其余（含子类/BaseException/普通异常）当失败吞掉；失败候选不回滚 context | [条件](descriptors.md#conditional) |
 | `FocusedSeq` / `FocusedSeqDescriptor` | `FocusedSeq(parsebuildfrom, *subcons)`；类型版 `FocusedSeqDescriptor(parsebuildfrom, subcons)` | 描述符；parse → 焦点字段单值 | `parsebuildfrom` 必须是匹配的 `Renamed` 名字（str）；build 只取焦点值，其余字段收到 `None` 后按自身语义处理 | [条件](descriptors.md#conditional) |
 | `Renamed` | `Renamed(name, subcon)` | 命名包装器 | 供 Union/Sequence/FocusedSeq 标记命名；不是通用 Adapter | [条件](descriptors.md#conditional) |
 
@@ -171,8 +171,8 @@
 | `FieldLengthError` | 同上 | `Bytes` 长度不符/负长度；`PaddedString` 负长度 | 非 bytes-like 可能是 `GenericConstructError` | [异常表](errors.md#hierarchy) |
 | `SizeofError` | 同上 | **预留**；无公开 sizeof API | 当前无普通用户正触发路径 | [异常表](errors.md#hierarchy) |
 | `CompilationError` | 同上 | 编译期 schema/描述符/表达式拒绝 | 可无 path 或带字段 path | [异常表](errors.md#hierarchy) |
-| `UnresolvedReferenceError` | 同上 | **预留**：未解析类型引用/延迟桩分支 | 当前公开写法没有互递归结构验收 | [异常表](errors.md#hierarchy) |
-| `GenericConstructError` | 同上 | 回调普通异常/签名错、RawCopy 缺键、部分消费者包装 | 不等于“仅回调” | [异常表](errors.md#hierarchy) |
+| `UnresolvedReferenceError` | 同上 | **预留**：未解析类型引用/延迟桩分支 | ⚠️ 当前没有生产触发路径；公开语法不能声明前向引用 | [异常表](errors.md#hierarchy) |
+| `GenericConstructError` | 同上 | 回调普通异常/签名错（含无法识别的子类和 BaseException）、RawCopy 缺键、部分消费者包装 | 不等于“仅回调”；⚠️ 原始异常只在消息文本，`__cause__`/`__context__` 为 `None` | [异常表](errors.md#hierarchy) |
 | `FieldValueMissingError` | 同上 | build 时实例字段缺值/为 `None` | 错误时机=build 值使用点 | [异常表](errors.md#hierarchy) |
 | `IntegerError` | 同上 | BitsInteger/BytesInteger/VarInt/ZigZag 类型/范围/溢出错误 | 固定位宽整数不用它 | [异常表](errors.md#hierarchy) |
 | `PaddingError` | 同上 | bit 域非法 Padding pattern、PaddedString 过长、Aligned 运行期 modulus | `Aligned` 常量 <2 是 `CompilationError` | [异常表](errors.md#hierarchy) |
@@ -181,14 +181,14 @@
 | `StopFieldError` | 同上 | StopIf 的内部早停哨兵 | 正常被 Struct/GreedyRange 捕获；不要用作普通控制 | [异常表](errors.md#hierarchy) |
 | `IndexFieldError` | 同上 | Index 在迭代上下文之外 | 当前实现显式报错，不返回 None | [异常表](errors.md#hierarchy) |
 | `StringError` | 同上 | 字符串编解码失败；`StringEncoded` 总是抛它 | 不支持编码名 → `CompilationError` | [异常表](errors.md#hierarchy) |
-| `ExplicitError` | 同上 | 用户回调显式抛出 | Select/Peek 透传；GreedyRange 会吞 | [控制流](errors.md#special-control-flow) |
-| `SelectError` | 同上 | Select 全部候选失败/空 Select | `CancelParsing` 算候选失败 | [异常表](errors.md#hierarchy) |
+| `ExplicitError` | 同上 | 用户回调显式抛出（仅精确类） | 仅精确类被 Select/Peek 透传；GreedyRange 会吞；⚠️ 用户子类按普通异常处理 | [控制流](errors.md#special-control-flow) |
+| `SelectError` | 同上 | Select 全部候选失败/空 Select | ⚠️ 消息/对象不含候选错误列表；`CancelParsing`、子类和 BaseException 都可能算候选失败 | [异常表](errors.md#hierarchy) |
 | `StringEncoded` | `StringEncoded(subcon=None, encoding=None)`（函数，非异常类） | **总是** raise `StringError` | **兼容/已弃用**；改用具体字符串构造器或 Adapter | [StringEncoded](errors.md#stringencoded) |
 | `ConstError` | 异常类 | Const parse 不等；build 非 None 且不等 | `None` 构建由节点补常量 | [异常表](errors.md#hierarchy) |
 | `CheckError` | 同上 | Check 表达式为 0（parse/build） | 非零通过；无字节 | [异常表](errors.md#hierarchy) |
 | `ChecksumError` | 同上 | Checksum 不匹配、区间越界、源非 bytes 等 | build 重算并忽略实例校验值 | [异常表](errors.md#hierarchy) |
 | `TerminatedError` | 同上 | Terminated parse 有剩余字节 | EOF 正好通过 | [异常表](errors.md#hierarchy) |
-| `CancelParsing` | 同上 | 用户代码主动取消解析 | parse 顶层返回 `None`；build 顶层传播；Select/Peek 吞而继续/返回 None | [控制流](errors.md#special-control-flow) |
+| `CancelParsing` | 同上 | 用户代码主动取消解析（仅精确类） | 仅精确类在 parse 顶层返回 `None`；build 顶层传播；Select/Peek 吞而继续/返回 None；⚠️ 子类/BaseException 无此语义 | [控制流](errors.md#special-control-flow) |
 | `MappingError` | 同上 | Enum/FlagsEnum 未知 label、Mapping 无映射 | Enum parse 未知 int 不抛 | [异常表](errors.md#hierarchy) |
 | `ValidationError` | 同上 | OneOf/NoneOf 失败；Validator 的 `_decode` 直接调用返回假 | 嵌入 Struct 的 Validator 错会被包成 `GenericConstructError`；CheckError 是另一条断言路径 | [异常表](errors.md#hierarchy) |
 | `UnionError` | 同上 | Union build 无匹配/非 dict；parsefrom 下标越界 | parsefrom 表达式是 `CompilationError` | [异常表](errors.md#hierarchy) |
