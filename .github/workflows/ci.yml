@@ -1,0 +1,131 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-checks:
+    name: Rust checks (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: neoconstruct
+
+      - name: rustfmt
+        run: cargo fmt --all -- --check
+        working-directory: neoconstruct
+
+      - name: clippy
+        run: cargo clippy --release -- -D warnings
+        working-directory: neoconstruct
+
+      - name: cargo test
+        run: cargo test
+        working-directory: neoconstruct
+        env:
+          PYO3_PYTHON: ${{ matrix.os == 'windows-latest' && 'python' || '/usr/bin/python3' }}
+
+  python-tests:
+    name: Python tests (${{ matrix.python-version }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.10", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: neoconstruct
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      # CRS venv：安装 neoconstruct 扩展（maturin develop）
+      - name: Set up CRS venv (Windows)
+        if: matrix.os == 'windows-latest'
+        run: |
+          python -m venv .venv
+          .venv/Scripts/python -m pip install maturin pytest
+        working-directory: neoconstruct
+        shell: pwsh
+
+      - name: Set up CRS venv (POSIX)
+        if: matrix.os != 'windows-latest'
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install maturin pytest
+        working-directory: neoconstruct
+        shell: pwsh
+
+      - name: Build and install neoconstruct
+        run: |
+          .venv/Scripts/python -m maturin develop --release
+        if: matrix.os == 'windows-latest'
+        working-directory: neoconstruct
+        shell: pwsh
+
+      - name: Build and install neoconstruct (POSIX)
+        run: |
+          .venv/bin/python -m maturin develop --release
+        if: matrix.os != 'windows-latest'
+        working-directory: neoconstruct
+        shell: pwsh
+
+      # PC venv：安装原版 construct 2.10.70（parity 基线）
+      - name: Set up PC venv (parity reference)
+        run: |
+          python -m venv .venv-pc
+          .venv-pc/Scripts/python -m pip install "construct==2.10.70"
+        if: matrix.os == 'windows-latest'
+        working-directory: neoconstruct
+        shell: pwsh
+
+      - name: Set up PC venv (POSIX)
+        run: |
+          python -m venv .venv-pc
+          .venv-pc/bin/python -m pip install "construct==2.10.70"
+        if: matrix.os != 'windows-latest'
+        working-directory: neoconstruct
+        shell: pwsh
+
+      - name: Run tests (Windows)
+        if: matrix.os == 'windows-latest'
+        working-directory: neoconstruct
+        env:
+          CRS_PYTHON: ${{ github.workspace }}\neoconstruct\.venv\Scripts\python.exe
+          PC_PYTHON: ${{ github.workspace }}\neoconstruct\.venv-pc\Scripts\python.exe
+        run: .venv/Scripts/python -m pytest tests/ -q
+
+      - name: Run tests (POSIX)
+        if: matrix.os != 'windows-latest'
+        working-directory: neoconstruct
+        env:
+          CRS_PYTHON: ${{ github.workspace }}/neoconstruct/.venv/bin/python
+          PC_PYTHON: ${{ github.workspace }}/neoconstruct/.venv-pc/bin/python
+        run: .venv/bin/python -m pytest tests/ -q

@@ -1,0 +1,41 @@
+# Rust
+neoconstruct/target/
+neoconstruct/Cargo.lock
+
+# DSH 本地 agent 配置
+.dsh/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyd
+*.egg-info/
+.venv/
+.venv-pc/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Build artifacts
+neoconstruct/dist/
+*.whl
+*.so
+*.dylib
+*.pdb
+
+# Benchmark local outputs
+neoconstruct/bench/results/
