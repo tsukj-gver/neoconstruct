@@ -4,9 +4,10 @@
 
 ## 开发环境
 
-- Python 3.10+（CI 覆盖 3.10 / 3.12 / 3.13）
+- Python 3.10–3.13（CI 覆盖 3.10 / 3.11 / 3.12 / 3.13）
 - Rust stable 工具链
 - [maturin](https://github.com/PyO3/maturin)
+- Node.js 22.12+（用于 commitlint / npm ci）
 
 ## 本地构建与测试
 

@@ -40,7 +40,7 @@ assert Header.parse(b"\xCA\xFE\x01ABCD") == h
 pip install neoconstruct
 ```
 
-从源码构建需要 Rust 工具链（stable）与 [maturin](https://github.com/PyO3/maturin)，环境要求 CPython 3.10+（无 abi3，每个 Python 版本独立 wheel）：
+从源码构建需要 Rust 工具链（stable）与 [maturin](https://github.com/PyO3/maturin)，环境要求 CPython 3.10–3.13（无 abi3，每个 Python 版本独立 wheel）：
 
 ```bash
 maturin build --release
@@ -48,6 +48,12 @@ pip install dist/*.whl
 ```
 
 编译产物安装为 `neoconstruct._neoconstruct_core`，用户统一 `import neoconstruct`。
+
+`Timestamp` 宏需要可选依赖 [arrow](https://arrow.readthedocs.io/)，核心功能不依赖它。需要使用时安装：
+
+```bash
+pip install 'neoconstruct[timestamp]'
+```
 
 ## 性能
 

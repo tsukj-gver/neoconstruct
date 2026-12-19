@@ -1,13 +1,14 @@
 [build-system]
-requires = ["maturin>=1.0,<2.0"]
+requires = ["maturin>=1.9.4,<2.0"]
 build-backend = "maturin"
 
 [project]
 name = "neoconstruct"
 description = "High-performance binary parsing/building for Python, powered by Rust"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.10,<3.14"
 license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "neoconstruct contributors" }]
 maintainers = [{ name = "neoconstruct contributors" }]
 # 版本号从 Cargo.toml 的 [package] version 读取（maturin 默认行为）。
@@ -16,7 +17,6 @@ keywords = ["binary", "parsing", "construct", "rust", "protocol", "dataclass"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
@@ -28,6 +28,9 @@ classifiers = [
     "Programming Language :: Rust",
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
+
+[project.optional-dependencies]
+timestamp = ["arrow"]
 
 [project.urls]
 Homepage = "https://github.com/tsukj-gver/neoconstruct"
