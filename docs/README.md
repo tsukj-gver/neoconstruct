@@ -1,6 +1,6 @@
 # neoconstruct 文档地图
 
-本页只做**导航与分工**，不复述内容。目标：每类读者能按路径找到唯一的权威说明；同一事实只在一处维护，其他文档链接过去而不是再抄一份。
+本页只做**导航与分工**，不复述内容。目标：每类读者按路径找到唯一的权威说明；同一事实只在一处维护，其他文档链接过去而不是再抄一份。
 
 ## 按读者
 
@@ -14,21 +14,21 @@
 ### 贡献者（改代码 / 加构造器 / 修 bug）
 
 1. [CONTRIBUTING](../CONTRIBUTING.md)：环境、构建、提交规范与 PR 流程。
-2. [架构总览](architecture.md)：目标分层、责任边界、不变量与迁移优先级。
-3. [表达式设计](design/expressions.md)、[所有权、GC 与 FFI 边界](design/ownership-and-ffi.md)、[描述符与可扩展性设计](design/descriptors-and-extensibility.md)：按改动领域选读。
+2. [架构说明书](architecture.md)：目标、约束、利益相关者与视点、分层/运行时/部署视图、架构决策（DEC）与质量场景。**第 1–12 章是规范正文**；附录 A（A.4 测量、A.5 独立审视确认项、A.6 as-built 依赖/违规边/失败证据）是现状与迁移（非规范）。
+3. [表达式设计](design/expressions.md)、[所有权、GC 与 FFI 边界设计](design/ownership-and-ffi.md)、[描述符与可扩展性设计](design/descriptors-and-extensibility.md)：特性设计说明书，含 FR/NFR/AC、IEEE 1016 设计视点、数据结构/接口/错误与追溯。先读正文；附录 A 是现状与迁移（非规范）。
 4. [测试策略](testing.md)：测试分层、本地运行与 CI 门槛；发布/合入的完成条件见[验收标准](acceptance-criteria.md)。
-5. 修改行为前对照 [API 参考](api/README.md) 与[功能覆盖](features.md)；修改用户可见能力时同步对应文档与[技能](../skills/README.md)。
+5. 修改行为前对照 [API 参考](api/README.md) 与[功能覆盖](features.md)；修改用户可见能力时同步对应文档与[技能](../skills/README.md)。新增或重写架构/特性设计文档时，从 `docs/templates/` 下[架构说明书模板](templates/architecture-description.md)或[特性设计说明书模板](templates/feature-design-spec.md)开始。
 
 ### 维护者 / 架构评审
 
-- 先读[架构总览](architecture.md)的目标、关键不变量和「当前实现与目标的差距」，再读三篇设计文档的“迁移步骤/当前差距”。这些页面记录**为什么这样设计、准备怎样演进**。
-- [测试策略](testing.md) + [验收标准](acceptance-criteria.md) + [API 参考](api/README.md) 是“当前承诺/可执行验收”的事实源；[性能](performance.md) 与[基准套件](../bench/README.md) 是性能口径。
-- 功能清单与限制分别只在[功能覆盖](features.md)、[已知限制](limitations.md) 维护；发现过时内容时改对应事实源并更新链接，而非在别处再写一份。
+- 先读[架构说明书](architecture.md)的**规范正文**：利益相关者/关注点、视点/视图索引与对应关系、分层架构视图、运行时/部署视图、横切概念、DEC、质量场景。附录 A 记录当前实现差距、迁移、测量、独立审视确认项与 as-built 证据（非规范）；开放决策（如 DEC-11 类型前向引用）在 A.5 跟踪，不得当作已承诺能力。
+- 三篇特性设计说明书按“依据/参考标准 → 需求 → 验收 → 总体设计 → 详细设计（含设计视点映射）→ 错误/性能/安全 → 测试追溯 → 风险 → 附录 A”组织；正文规范、附录非规范。
+- [测试策略](testing.md) + [验收标准](acceptance-criteria.md) + [API 参考](api/README.md) 是“当前承诺/可执行验收”的事实源；[性能](performance.md) 与[基准套件](../bench/README.md) 是性能口径。功能清单与限制分别只在[功能覆盖](features.md)、[已知限制](limitations.md) 维护。
 
 ### AI / agent
 
 1. 使用 neoconstruct 时加载[neoconstruct-usage 技能](../skills/neoconstruct-usage/SKILL.md)（入口含任务路由；详细参考在其 `references/`）。
-2. 修改仓库或做设计评审时，读[架构总览](architecture.md)与对应设计文档；把「当前实现与目标的差距」和测试/验收文档当作改变行为的约束。
+2. 修改仓库或做设计评审时，读[架构说明书](architecture.md)与对应特性设计说明书的规范正文；附录 A（尤其是 A.5 审视确认/A.6 as-built 证据）只作现状/迁移线索，不得当成规范要求。修改文档时使用 `docs/templates/` 的对应模板并保留标准/裁剪说明、证据与验收口径。
 3. 从[技能总览](../skills/README.md)了解仓库内技能的维护边界；本文件是文档路由入口。
 
 ## 文档索引与唯一事实源
@@ -40,23 +40,26 @@
 | [功能覆盖](features.md) | 支持能力的清单与实现说明 | 功能范围；不重复 API 签名或基准数字 |
 | [已知限制](limitations.md) | 明确不支持的边界 | 当前限制；与 API 页冲突时以代码/测试的实测为准并修正文档 |
 | [性能](performance.md) | 基准快照与测量口径 | 性能数字；复现见[基准套件](../bench/README.md) |
-| [架构总览](architecture.md) | 目标架构、责任边界、不变量、迁移路线、gap | **目标架构**与设计理由；现状差距集中记录在此 |
-| [表达式设计](design/expressions.md) | 表达式 AST → 程序、作用域、槽位与值视图、校验 | 表达式子系统的目标设计与迁移状态 |
-| [所有权、GC 与 FFI 边界](design/ownership-and-ffi.md) | Python 对象所有权、引用计数、GC、类生命周期、用户回调错误分类 | 所有权/GC/FFI 安全不变量的设计事实源 |
-| [描述符与可扩展性设计](design/descriptors-and-extensibility.md) | 描述符协议、注册表、编译器拆分、新增项清单 | 构造器/op/节点/错误的扩展协议与漂移防护 |
-| [测试策略](testing.md) | 测试分层、运行方法、CI 门槛、测试缺口 | 测试与验证方法的唯一说明 |
-| [验收标准](acceptance-criteria.md) | 发布/合并前必须满足的条件 | “什么算完成”的验收事实源 |
+| [架构说明书](architecture.md) | 系统架构描述（arc42 骨架；42010 视点/视图；C4 风格分层视图；SEI 视图族；ADR 式 DEC）；规范正文 1–12 章，附录 A 非规范 | 分层/职责边界、视点/视图索引与对应关系、运行时/部署、横切概念、DEC、QA/AC、风险与术语；现状差距/迁移在 A.2/A.3，测量在 A.4，独立审视确认项在 A.5，as-built 依赖/违规边/失败证据在 A.6 |
+| [表达式设计](design/expressions.md) | 特性设计说明书：表达式 AST → 站点程序 → VM；作用域、owned 槽位/`EvalView`、错误与验证 | FR/NFR/AC、IEEE 1016 视点、详细设计、测试追溯；附录 A 非规范 |
+| [所有权、GC 与 FFI 边界设计](design/ownership-and-ffi.md) | 特性设计说明书：Python 对象所有权、引用计数、GC、类/计划生命周期、FFI 入口、`call_user` 与错误分类 | 所有权/GC/FFI 安全不变量与接口；附录 A 非规范 |
+| [描述符与可扩展性设计](design/descriptors-and-extensibility.md) | 特性设计说明书：`ConstructorSpec` 协议/注册表、单一元数据源、编译器/描述符模块拆分、扩展检查清单 | FR/NFR/AC、漂移防护、IEEE 1016 视点；附录 A 非规范 |
+| [架构说明书模板](templates/architecture-description.md) | 新增/重写架构文档的结构模板 | arc42 + 42010 视点/视图 + C4/SEI 提示；含标准、利益相关者、视图对应、DEC（含待决策）、QA 门禁、附录 A（含 A.5 审视确认/A.6 as-built 证据）占位 |
+| [特性设计说明书模板](templates/feature-design-spec.md) | 新增/重写特性设计文档的结构模板 | 文档控制、背景/目标、FR/NFR/AC、总体/详细设计、IEEE 1016 视点、追溯/可执行验证、风险、附录 A（含 A.5 证据/开放决策）占位 |
+| [测试策略](testing.md) | 测试分层、运行方法、CI 门槛、测试缺口 | 测试与验证方法的唯一说明（ISO/IEC/IEEE 29119-3 文档集入口） |
+| [验收标准](acceptance-criteria.md) | 发布/合并前必须满足的条件 | “什么算完成”的验收事实源；与需求 ID 对应 |
 | [CONTRIBUTING](../CONTRIBUTING.md) | 开发环境、命令、提交规范、PR 规则 | 协作流程与提交约定 |
 | [技能总览](../skills/README.md) | 仓库内公共技能的目录约定与维护规则 | 技能目录的说明；具体技能见 [neoconstruct-usage](../skills/neoconstruct-usage/SKILL.md) |
 | [基准套件](../bench/README.md) | 性能基准如何组织与运行 | 性能复现方法；结果文件不入库 |
 
-说明：`docs/api/` 下按主题拆分的 API 页面由该目录的索引统一组织；本页只链接其入口，不复制具体签名。设计文档中的接口/伪代码是**目标形状**，不是稳定 ABI；公开行为以 API 参考与测试/验收文档为准。
+说明：`docs/api/` 下按主题拆分的 API 页面由该目录的索引统一组织；本页只链接其入口，不复制具体签名。架构/特性设计正文中的接口/伪代码是**目标设计形状**，不是稳定 ABI；公开行为以 API 参考与测试/验收文档为准。架构说明书文首给出参考标准/模型链接与裁剪说明（ISO/IEC/IEEE 42010、arc42、C4、SEI Views and Beyond、IEEE 1016、ISO/IEC/IEEE 29148、ISO/IEC/IEEE 29119-3），三篇特性设计说明书各自列出适用标准/裁剪与视点映射。
 
 ## 维护约定（避免文档重复与漂移）
 
-- **先改事实源，再改链接**：功能范围改[功能覆盖](features.md)，限制改[已知限制](limitations.md)，API 契约改[API 参考](api/README.md)，测试方法/门槛改[测试策略](testing.md)/[验收标准](acceptance-criteria.md)，性能数字改[性能](performance.md)，架构决定改本目录下的架构/设计文档。其他页面只保留定位与链接。
-- **目标与现状分开写**：架构/设计文档以“目标 + 为什么 + 如何演进”为主；现状差距放在各自的「当前实现与目标的差距」/「迁移状态」小节，不把临时实现细节写成设计原则。不要写内部任务号、过程日志或临时路径。
+- **先改事实源，再改链接**：功能范围改[功能覆盖](features.md)，限制改[已知限制](limitations.md)，API 契约改[API 参考](api/README.md)，测试方法/门槛改[测试策略](testing.md)/[验收标准](acceptance-criteria.md)，性能数字改[性能](performance.md)，架构决定/视图改本目录下的架构/特性设计文档。其他页面只保留定位与链接。
+- **规范正文与现状附录分开写**：架构/特性设计文档的正文是“目标 + 规范要求 + 设计理由”，用“系统必须/应当”的可验证陈述与编号；当前实现差距、迁移步骤、实测与历史只放**附录 A（非规范）**，并明确标注。独立审视确认项（ID/证据/严重度/归属/开放决策）、失败证据与 as-built 依赖也放附录 A（架构 A.5/A.6；特性 A.5），不得写进正文规范。不要写内部任务号、过程日志或临时路径；开放产品决策标“待决策”，不得写成已承诺能力/目标义务。
+- **按模板与标准写**：新增/重写架构文档用[架构说明书模板](templates/architecture-description.md)，特性设计用[特性设计说明书模板](templates/feature-design-spec.md)；文首列出依据/参考标准与裁剪说明、视点/视图或设计视点映射；不要为凑章节重复架构手册或测试用例。
 - **代码引用要可核对**：用仓库相对路径（如 `src/...`、`python/...`）和符号名；行号可选且应随代码更新。未验证的事情标注“未验证/待定”，不伪装成事实。
-- **链接检查**：只用仓库内相对链接；移动/重命名时同步更新入口与回链。合并前确认本地 Markdown 链接目标存在（包括本页和架构/设计文档中的链接）。
+- **链接检查**：只用仓库内相对链接；外部标准/模型链接给出官方页面或书目链接。移动/重命名时同步更新入口与回链；合并前确认本地 Markdown 链接目标存在（包括本页和架构/设计文档中的链接）。
 - **AI 技能**：面向任务的用法与陷阱放 `skills/neoconstruct-usage/`；它是使用知识，不是架构规范。API 或行为变更后同步[技能](../skills/README.md)与相关参考，避免同一事实在技能和 API 页出现矛盾。
 - **不要在这里加内容页**：本文件只做地图；需要新文档时在对应目录建页，并在上表登记其角色与事实源范围。
