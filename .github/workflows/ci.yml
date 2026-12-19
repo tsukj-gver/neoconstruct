@@ -35,6 +35,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -55,7 +59,7 @@ jobs:
         run: cargo test
         working-directory: neoconstruct
         env:
-          PYO3_PYTHON: ${{ matrix.os == 'windows-latest' && 'python' || '/usr/bin/python3' }}
+          PYO3_PYTHON: python
 
   python-tests:
     name: Python tests (${{ matrix.python-version }}, ${{ matrix.os }})
