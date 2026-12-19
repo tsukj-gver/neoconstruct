@@ -4,35 +4,38 @@
 |----|------|
 | 文档编号 | FEAT-DESC-001 |
 | 特性名称 | 描述符协议、单一元数据源与扩展性 |
-| 文档状态 | 设计基线（规范性正文；实现状态见附录 A） |
-| 版本 | 2.1 |
+| 文档状态 | 设计基线（规范性正文；实现状态见[实现证据](../architecture-evidence.md)） |
+| 版本 | 2.3 |
 | 负责人 | 架构维护者（协作规则见[贡献指南](../../CONTRIBUTING.md)） |
 | 读者 | 实现者、维护者、测试者、评审者、AI 编码代理 |
 | 关联架构 | [架构说明书](../architecture.md)（分层 L2/L3/L4/L5b/L6；DEC-03、DEC-07、DEC-08） |
+| 架构视图对应 | 本文件是架构说明书 **V-08 代码/详细设计视图**的共享 view component；遵循 **VP-08**，使用 **MK-08、MK-09**。本文 §7.0 设计视点映射、§7.1–§7.7 详细设计与 §12 追溯是 V-08 的组件。 |
 | 关联文档 | [表达式设计](expressions.md)、[所有权设计](ownership-and-ffi.md)、[API 参考](../api/README.md)、[测试策略](../testing.md)、[验收标准](../acceptance-criteria.md) |
-| 规范用语 | 必须 / 必须不 / 应当 / 不应当 / 可以；附录 A 非规范 |
+| 规范用语 | 必须 / 必须不 / 应当 / 不应当 / 可以；附录 A 仅为迁移指针、非规范 |
 
 ### 修订记录
 
 | 版本 | 说明 |
 |------|------|
-| 2.0 | 按特性设计说明书模板重写；增加需求/验收/视点/追溯；规范正文与附录 A 分离 |
+| 2.3 | 将原附录 A 的现状/证据/测量迁至 architecture-evidence.md；正文引用改链，保留目标设计与 V-08 映射 |
+| 2.2 | 补充架构视图对应：本文件是架构说明书 V-08 代码/详细设计视图的共享组件（遵循 VP-08；使用 MK-08、MK-09） |
+| 2.0 | 按特性设计说明书模板重写；增加需求/验收/视点/追溯；规范正文与原附录 A（已迁出）分离 |
 | 1.0 | 初版（描述符模型与可扩展性设计、当前差距与迁移） |
 
 ## 依据、参考标准与裁剪说明
 
-**本文是什么**：本文是描述符协议与扩展机制的**特性设计说明书**（规范性设计描述）。第 1–14 章定义需求、设计、接口、错误、验证与决策；当前实现、差距、迁移与测量只在**附录 A（非规范）**。架构层级见[架构说明书](../architecture.md)。
+**本文是什么**：本文是描述符协议与扩展机制的**特性设计说明书**（规范性设计描述）。第 1–14 章定义需求、设计、接口、错误、验证与决策；当前实现、差距、迁移与测量只在**[实现证据](../architecture-evidence.md)（非规范）**。架构层级见[架构说明书](../architecture.md)。
 
 | 依据 | 类型 | 本特性的采纳与裁剪 |
 |------|------|----------------------|
 | [ISO/IEC/IEEE 42010:2022](https://www.iso.org/standard/74393.html) | 正式国际标准 | 采用架构说明书的利益相关者/关注点、视点/视图与 DEC 结构；本文定位在 L2/L3/L4/L5b/L6 的扩展边界。 |
-| [IEEE 1016-2009](https://standards.ieee.org/ieee/1016/4502/) | 正式标准 | 采用设计视点组织详细设计；7.0 给出视点落点与不适用项（state dynamics 不适用于本特性）。 |
+| [IEEE 1016-2009](https://standards.ieee.org/ieee/1016/4502/) | 历史参考标准（inactive/reserved） | 仅参考其设计视点组织详细设计；7.0 给出视点落点与不适用项（state dynamics 不适用于本特性）。不将它作为当前合规依据或 42010 合规声明。 |
 | [ISO/IEC/IEEE 29148:2018](https://www.iso.org/standard/72089.html) | 正式标准 | FR/NFR 唯一编号、可验证陈述、理由/来源、验证方式；AC 与 §12 建立需求→设计→验证追溯。 |
 | [ISO/IEC/IEEE 29119-3:2021](https://standards.ieee.org/ieee/29119-3/7499/) | 正式标准 | 测试策略/计划/设计/用例/结果以[测试策略](../testing.md)与[验收标准](../acceptance-criteria.md)为唯一事实源；本文只定义验证类别与追溯。 |
 | [arc42](https://arc42.org/) / [C4 model](https://c4model.com/) / [SEI Views and Beyond](https://insights.sei.cmu.edu/documents/2546/2018_010_001_513864.pdf) | 广泛采用的实践模型 | 组件/分层/上下文视图由架构说明书承载；本文引用其 L 层与视点，不重画系统上下文/部署图；取舍见 §6.2、§13。 |
 | ADR（Architecture Decision Record）实践 | 广泛采用的实践方法 | 本特性的取舍在 §6.2；架构级决策见架构说明书 DEC-03/07/08。 |
 
-**裁剪说明**：本特性是构造器/描述符的编译期组织，不定义运行时状态机（该视点不适用，生命周期归[所有权设计](ownership-and-ffi.md)与[表达式设计](expressions.md)）；没有独立服务/持久化/部署拓扑（由架构第 7 章覆盖）。构造器目录的具体数量、当前类名分派与迁移记录属于实现现状，放附录 A。
+**裁剪说明**：本特性是构造器/描述符的编译期组织，不定义运行时状态机（该视点不适用，生命周期归[所有权设计](ownership-and-ffi.md)与[表达式设计](expressions.md)）；没有独立服务/持久化/部署拓扑（由架构第 7 章覆盖）。构造器目录的具体数量、当前类名分派与迁移记录属于实现现状，放[实现证据](../architecture-evidence.md)。
 
 ## 1. 背景与问题
 
@@ -278,37 +281,9 @@ fn compile_schema(schema: SchemaInput) -> Result<ExecutionPlan, CompileError>;
 6. 声明协议校验（DEC-14）：在类定义/首次使用前校验 `@dataclass`、`InitVar`、带参 `__post_init__`、不支持的 `slots=True` 等；违反协议必须给出带原因的编译错误，不得发布半成品计划，也不得让无正常 `__init__` 的类静默可用。
 7. 类型前向引用按 DEC-11 处理：在决策前不得把 lazy/延迟编译当作规范义务；若支持，须先定义用户可表达的惰性语法、编译/解析规则与单管线 AC。无论决策如何，计划失败不得发布半成品。
 
-**Python 侧模块与依赖时序（目标布局）**
+**Python 侧模块（目标，概念）**：按“字段/类声明、表达式 AST、按族构造器、叶子协议（`ConstructorSpec`/参数/站点/子槽位/值策略）、兼容重导出层”分工。叶子协议不导入任何构造器；各族只依赖叶子协议；类/表达式模块不导入具体构造器；公开导出由注册表/清单驱动，旧 import 路径由重导出层保留；不得出现描述符模块与条件重导出模块之间的模块循环。
 
-```text
-python/neoconstruct/
-  _mixin.py               StructMixin/BitStructMixin、field/rfield/wfield、表达式 AST（不含具体构造器）
-  constructors/
-    __init__.py           由注册表/清单驱动的公开重导出（含兼容别名）
-    _spec.py              ConstructorSpec/ParamSpec/ExprSiteSpec/ChildSlotSpec/ValuePolicy（叶子协议）
-    primitives.py strings.py arrays.py streams.py conditional.py adapters.py ...
-  _adapters.py            用户 Adapter 运行时与 AdapterDescriptor 兼容导出
-  _conditional.py         兼容重导出层（迁移期）
-  _descriptors.py         兼容重导出层（保留旧 import 路径）
-```
-
-- `_spec.py` 等叶子协议不导入任何构造器；各族模块只依赖叶子协议；`StructMixin`/表达式模块不 import 具体构造器；`__init__.py` 汇总导出；旧路径由重导出层保留。这样避免 `_descriptors`↔`_conditional` 式的模块环。
-
-**Rust 侧编译器目标布局**
-
-```text
-src/compile/
-  mod.rs             入口：SchemaInput 校验、字段循环、PlanSummary、错误上下文
-  primitive.rs       FormatField / Bytes / GreedyBytes / BytesInteger / VarInt / ZigZag …
-  string.rs          CString / PaddedString / PascalString / NullTerminated / NullStripped …
-  array.rs           Array / GreedyRange / PrefixedArray / RepeatUntil / Index / Element …
-  stream.rs          Seek / Pointer / Prefixed / RawCopy / Aligned …
-  conditional.rs     IfThenElse / Switch / Select / FocusedSeq / StopIf …
-  adapter.rs         Const / Default / Rebuild / Computed / Check / Enum / FlagsEnum / Mapping /
-                     OneOf / NoneOf / Union / Sequence / Checksum / NamedTuple / Process* / Hex* …
-```
-
-族名/分组可按内聚性调整；入口不含全构造器类名/ID 单一大分派；每个族通过注册表 builder 被调用；builder 只读自己 spec 参数/子槽位。
+**Rust 侧编译器（目标，概念）**：入口只做校验、字段循环、`PlanSummary` 与错误上下文；族 builder 按基本值、字符串、数组、流、条件与适配器等内聚性拆分；入口不含全构造器类名/ID 大分派；每个族通过注册表 builder 调用，只读自身 spec 参数/子槽位；Node 类型/元数据来自统一模型。具体文件/模块布局与当前映射在实现证据中记录，不在本文冻结。
 
 ### 7.4 值策略与默认值（算法视点）
 
@@ -386,7 +361,7 @@ src/compile/
 
 **新增错误类别**
 
-- `ConstructError` 加变体 → 在 `_errors.py` 定义公开 Python 异常类 → 在唯一错误映射补类 → 用户回调边界按语义使用（不要直接 `map_err` 成 Generic）→ 测试异常类/path/cause 保留 → 更新 API 参考。
+- `ConstructError` 加变体 → 在公共异常契约中定义公开 Python 异常类 → 在唯一错误映射补类 → 用户回调边界按语义使用（不要直接 `map_err` 成 Generic）→ 测试异常类/path/cause 保留 → 更新 API 参考。
 
 ## 8. 错误处理与诊断
 
@@ -409,7 +384,7 @@ src/compile/
 
 ## 9. 兼容性、迁移与配置
 - **兼容性**：公开 Python API、构造器名字/别名、`__all__`、旧模块导入路径（如 `_descriptors`、`_conditional` 对外可见的名字）与错误类别必须保持；`ConstructorSpec`/伪代码不是稳定第三方 ABI。保留旧路径为兼容重导出层，用户无需修改 import。DEC-13 的常量参数语义、DEC-14 的声明校验、DEC-12 的独立调用不支持属于有意变更，必须在 API/限制文档与唯一 parity 分歧登记中说明并评审；不得静默改变。
-- **迁移/弃用**：先盘点并建立防漂移覆盖测试（不改行为），再并行引入 `ConstructorSpec`/注册表，按族迁移；每族迁完删除对应旧分支，禁止长期双源。表达式元数据接入与元数据派生按[表达式设计](expressions.md)协同。迁移的当前状态/步骤见附录 A。
+- **迁移/弃用**：先盘点并建立防漂移覆盖测试（不改行为），再并行引入 `ConstructorSpec`/注册表，按族迁移；每族迁完删除对应旧分支，禁止长期双源。表达式元数据接入与元数据派生按[表达式设计](expressions.md)协同。迁移的当前状态/步骤见[实现证据](../architecture-evidence.md)。
 - **配置**：描述符/编译器没有用户可配置开关；构造器可用性或行为由代码/API 版本决定。开发期迁移开关如存在，应在发布前移除，不得长期作为运行时配置。
 
 ## 10. 性能与资源
@@ -429,7 +404,7 @@ src/compile/
 
 ## 12. 测试与验收
 
-测试策略/计划/设计/用例/结果见[测试策略](../testing.md)与[验收标准](../acceptance-criteria.md)（ISO/IEC/IEEE 29119-3 文档集的唯一事实源）；本节定义验证类别与追溯。以下验证类别必须进入 CI 或固定 nightly 自动门禁（DEC-17）；没有门禁的验证不算已满足（当前缺口见附录 A）。
+测试策略/计划/设计/用例/结果见[测试策略](../testing.md)与[验收标准](../acceptance-criteria.md)（ISO/IEC/IEEE 29119-3 文档集的唯一事实源）；本节定义验证类别与追溯。以下验证类别必须进入 CI 或固定 nightly 自动门禁（DEC-17）；没有门禁的验证不算已满足（当前缺口见[实现证据](../architecture-evidence.md)）。
 
 | 测试类别 | 覆盖内容 | 对应 AC |
 |----------|----------|---------|
@@ -493,51 +468,11 @@ src/compile/
 
 | 版本 | 变更说明 | 作者/评审 |
 |------|----------|-----------|
+| 2.3 | 原附录 A 的现状/证据迁出至 architecture-evidence.md；保留目标设计与风险 | 架构维护者 |
 | 2.1 | 回灌独立审视：类型前向引用开放条款、常量参数边界、声明协议校验、内部类型 identity、独立调用语义、CI 覆盖/证据 | 架构维护者 |
-| 2.0 | 按特性设计说明书模板重写；FR/NFR/AC、IEEE 1016 视点映射、标准与追溯、规范正文/附录 A 分离 | 架构维护者 |
+| 2.0 | 按特性设计说明书模板重写；FR/NFR/AC、IEEE 1016 视点映射、标准与追溯、规范正文/原附录 A（已迁出）分离 | 架构维护者 |
 | 1.0 | 初版（描述符模型与可扩展性设计、当前差距与迁移） | 架构维护者 |
 
-## 附录 A（非规范）：现状差距与迁移
+## 附录 A（非规范）：实现证据（已迁出）
 
-> 本附录不属于规范性要求；记录当前实现、差距、迁移步骤与验证/测量。实现变化时同步本附录。
-
-### A.1 已落地基线
-- `Node::has_expressions` 已去掉通配并覆盖 `Bytes(Expr)`/`Computed` 等变体（仍为手写汇总）；`Sequence`/`Union`/`FocusedSeq` 已能读取外层字段。
-- `_descriptors` ↔ `_conditional` 的循环导入已通过移动 `Renamed` 解除；`__post_init__`/Adapter 的错误分类已有参考实现；owned 表达式槽位已落地（详见[所有权设计](ownership-and-ffi.md)附录 A）。
-- 目前没有 `ConstructorSpec`/`ConstructorId` 注册表、`ExprSite` 显式站点、按族拆分后的 `compile/` 与 Python `constructors/` 模块；没有常量参数/声明协议/内部类型单一 identity 的校正，也没有描述符独立调用语义的清理。
-
-### A.2 与规范正文的差距
-
-| 差距 | 当前实现（已核实） | 目标 |
-|------|--------------------|------|
-| 无单一注册表 | 描述符按 Python 简单类名字符串分派（4 个 Rust pyclass 走 `extract`，其余走类名）；`hasattr("_construct_compiled")`/`_decode/_encode` 做 duck typing；无关同名类可被劫持，描述符子类反被拒；`_descriptors`/`_conditional`/`_mixin` 分散定义（`src/compile.rs`、`src/nodes/struct_node.rs`、`_mixin.py` 等） | `ConstructorId`/`ConstructorSpec` 注册表 + 族 builder；类名仅作元数据；描述符按族拆分、旧路径重导出 |
-| 编译分派集中且庞大 | `src/compile.rs` 是大型单文件，入口与全部族 builder 混居；`build_node_from_descriptor` 含全部族分支（结构测量见 A.4） | 按族拆分，入口只做校验/调度/汇总 |
-| 表达式收集靠协议猜测 | `_expr_params` 属性 + `_EXPR_SLOT_NAMES` 递归 `getattr`；扁平 `{param: ops}` 合并、同名冲突报错；Rust 侧 `Enum/FlagsEnum/Mapping/OneOf/NoneOf/NamedTuple` 的 inner 编译传 `&[]`，Python 已收集的表达式被丢弃并误报“未提供表达式程序”；Python/Rust 各一份 opcode 名称表（`_mixin.py`、`src/compile.rs` 的 `parse_expr_ops_from_py`） | `ExprSiteSpec`/`ChildSlotSpec` 显式声明；站点唯一；包装器按 spec 透传；单一 op 表/生成校验 |
-| 节点元数据镜像 | `Node::has_expressions` 为手写全变体 `match` + 节点级方法；`ValueKind::classify` 用 `_ =>` 兜底；`compile_schema` 按 `expr_programs` 与树扫描合成 `has_expressions`；`try_eval_simple_cmp` 复制 VM 语义；`InitDefault` 0/1/2 魔数（`src/nodes/mod.rs`、`src/nodes/struct_node.rs`、`src/compile.rs`；结构测量见 A.4） | builder 产出 `NodeMeta`；`PlanSummary`/`ValuePolicy` 从 spec 派生；语义性 `_` 分支/镜像消失 |
-| 新构造器成本高 | 从现有构造器反推，新增带表达式构造器需跨多个文件、多处同步点（Python 描述符/导出、表达式收集、编译分派与程序读取、节点与 `has_expressions`、可能的 `ValueKind` 分支、测试/文档；测量见 A.4） | 按 7.7 清单只改“声明 + 族 builder + 节点 + 门面 + 测试”；不改全局镜像 |
-| 覆盖测试缺失 | 现有测试主要是行为/parity；没有“描述符 ↔ 注册表 ↔ 节点 ↔ op”双向覆盖测试，也没有按公开构造器枚举的冒烟测试 | 先建立这些覆盖；新增项漏登记即失败 |
-| 模块导入的隐性依赖 | `_descriptors` ↔ `_conditional` 循环已解；但描述符类仍分散在多个模块，加载顺序与 `__all__` 需要人工保持同步 | 注册/导出从清单派生或校验；模块只做门面分组，不再决定协议 |
-| 类型前向引用/lazy | `compile_schema` 生产路径不产生 `UnresolvedReference`；公开语法无前向引用入口；lazy 桩/`_retry_compile` 只用 `_cached_descriptors` 重跑且测试靠 monkeypatch；`__init__.py` 多处 `try/except ImportError` 不构成真实降级，扩展缺失在深栈以 `ConstructError` 失败 | DEC-11 先决策；不支持则删机制/测试并修文档，支持则先定义语法与单管线 AC；扩展按 DEC-08 fail-fast |
-| 常量参数副作用 | `Bytes(2)` 等整型常量被编为 `Const` 程序：字段被 `expr_derived` 视为表达式派生，`dataclasses.fields` 显示 `kw_only=True, default=None`，`P(n=1).build()` 报缺值，整 Struct 走表达式路径（A.5 AR-16；A.4 测量） | FR-DESC-13/DEC-13：常量参数为静态路径，不是 `ExprSite`，不改变默认值/表达式路径 |
-| 声明协议缺口 | 缺 `@dataclass` 仍可静默编译/parse/build；`InitVar` + 带参 `__post_init__` 只在 parse 时 TypeError；无编译期校验 | FR-DESC-14/DEC-14：编译或首次使用前校验并明确拒绝；parse 只调用无参 `__post_init__` |
-| 内部类型重复 | `EnumInteger`/`EnumIntegerString` 在 `_internals.py` 与 `_descriptors.py` 各定义/使用一套，类对象 identity 不一致；文档/映射可能漂移 | FR-DESC-15：单一类型定义/identity；映射与文档一致 |
-| 独立执行语义 | 描述符/Adapter 无完整独立 `parse`/`build` 上下文；历史 docstring/示例给出不存在的 `d.parse()`；API 文档限制独立调用；嵌入 Struct 才可用 | FR-DESC-16/DEC-12：本基线明确不支持独立调用，清理 docstring/示例/错误信息，统一到 StructMixin + 嵌入 Adapter |
-
-### A.3 迁移步骤与出口标准
-
-1. **盘点与防漂移先行（不改行为）**：把当前隐式的描述符 → builder → Node 关系整理成机读清单（可先放测试辅助）；建立注册表双向覆盖测试、`__all__` 覆盖测试、op 名称一致性测试。此时旧分派仍是执行路径；清单只让“新增/漏接”可测。
-2. **并行引入 ConstructorId/ConstructorSpec**：新增协议字段与注册表；`compile_schema` 先尝试按 spec/ID 找新 builder，未迁移族回落旧类名 `match`；每族只迁一次，迁移后用等价性测试确认，再删除该族旧分支。禁止长期双源。
-3. **表达式元数据接入**：把 `_expr_params`/`_EXPR_SLOT_NAMES` 的收集改用 spec 的 `ExprSite`/`ChildSlot`；测试全绿后删除旧的递归猜测代码；与[表达式设计](expressions.md)的 `ExprEnv` 迁移协同（站点优先、作用域其次）。
-4. **派生元数据取代镜像**：builder 产出/登记 `NodeMeta`；`PlanSummary` 取代 `has_expressions` 汇总与 `compile_schema` 双路合成；`ValuePolicy` 取代 `ValueKind::classify` 通配；删除旧查询前先加覆盖测试。
-5. **拆分 `compile.rs` 与 Python 描述符模块**：先搬族（纯移动 + 重导出），再引入注册表 builder 引用；把 `_descriptors.py` 定义按族搬到 `constructors/`，旧路径保留兼容重导出；保持公共 API 与编译错误字段/站点信息不变。
-6. **单一 op 表/可选 codegen**：在表达式 op 扩充前完成，否则每加一个 op 都会新增两套手抄表。
-7. **类型前向引用、单管线与 fail-fast 导入**：按 DEC-11 先决策（不支持则删除 lazy 桩/测试并修文档，支持则先定义语法与单管线 AC）；扩展/异常类初始化失败在导入时明确报错（与[所有权设计](ownership-and-ffi.md)协同）。
-8. **常量参数、声明协议、内部类型与独立调用**：按 DEC-13 将常量整型参数改为静态路径（不建站点、不改默认值）；按 DEC-14 加 `@dataclass`/`InitVar`/`__post_init__`/slots 校验；按 FR-DESC-15 单源化 `EnumInteger*` 等内部类型；按 DEC-12 明确不支持独立调用并清理 docstring/示例。
-9. **门禁与覆盖**：DEC-17 的注册表/站点/声明/默认值/独立调用覆盖测试与错误映射测试必须在 CI 执行；未建立门禁不算验证（见[验收标准](../acceptance-criteria.md)）。
-
-**顺序与依赖**：第 1 步可立即做；第 2–4 步依赖[所有权设计](ownership-and-ffi.md)的阶段 A（错误边界与槽位所有权稳定）；第 5 步是纯结构重构，可与前几步并行但不要跨越未迁移族；第 6–9 步分别服务表达式、导入契约、声明/常量与治理。DEC-11/12/13/14 的决策/变更须先评审再实现；每阶段出口是覆盖测试 + 现有 parity/system 测试 + 基准无回退；测试导航见[测试策略](../testing.md)与[验收标准](../acceptance-criteria.md)。
-
-### A.4 验证与测量记录
-- 结构/行为测量（独立审视快照，不作规范常量）：描述符类 59 个（55 个 Python 类 + 4 个 Rust pyclass）；`_descriptors.py` 内 48 个 `*Descriptor` 类；`compile.rs` 约 7,896 行；`Node` 61 个变体；`Node::has_expressions` 为 61 臂全变体 match + 24 个节点级方法（加汇总共 25 个实现）；`ConstructError` 34 个变体；新增带表达式构造器的经验改动面约 7–9 个文件/十余处同步点；`src/compile.rs` 4 个 `extract` 分支 + 55 个类名字符串分支。
-- 独立审视探针（失败基线）：`Bytes(2)` 字段为 `kw_only=True, default=None`；缺 `@dataclass` 仍可编译/parse/build；`InitVar` + 带参 `__post_init__` 在 parse 抛 TypeError；`_internals.EnumIntegerString` 与 `_descriptors` 使用类型 `is` 为假；`Select/Enum/FocusedSeq/Hex(...).parse` 无独立执行；类型前向引用只有在手工篡改类属性/monkeypatch 时才出现 `UnresolvedReference`；错误分类/GC/Context 证据见[架构说明书](../architecture.md) A.5/A.6。
-- 当前测试/验收状态见[测试策略](../testing.md)与[验收标准](../acceptance-criteria.md)；owned 槽位微基准 `set_field_at` 约 8.5ns → 20.5ns 的记录见[所有权设计](ownership-and-ffi.md)附录 A。性能数据见[性能](../performance.md)与[基准套件](../../bench/README.md)。相关覆盖/声明/常量/门禁测试目前未建立，属差距与路线。
+本特性原来的现状差距、迁移步骤与测量证据已整体迁至[架构与设计实现证据](../architecture-evidence.md#descriptors-evidence)（非规范）。本设计的规范正文（第 1–14 章）与第 13 章的设计级风险/开放问题仍在本文；实现现状、失败证据与测量只在 evidence。实现与测试遵循目标设计；**不得从证据反推设计**。

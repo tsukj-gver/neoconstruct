@@ -4,29 +4,32 @@
 |----|------|
 | 文档编号 | FEAT-EXPR-001 |
 | 特性名称 | 表达式子系统 |
-| 文档状态 | 设计基线（规范性正文；实现状态见附录 A） |
-| 版本 | 2.1 |
+| 文档状态 | 设计基线（规范性正文；实现状态见[实现证据](../architecture-evidence.md)） |
+| 版本 | 2.3 |
 | 负责人 | 架构维护者（协作规则见[贡献指南](../../CONTRIBUTING.md)） |
 | 读者 | 实现者、维护者、测试者、评审者、AI 编码代理 |
 | 关联架构 | [架构说明书](../architecture.md)（分层 L3/L4/L5b/L6c/L6d；DEC-04、DEC-07） |
+| 架构视图对应 | 本文件是架构说明书 **V-08 代码/详细设计视图**的共享 view component；遵循 **VP-08**，使用 **MK-08、MK-09**。本文 §7.0 设计视点映射、§7.1–§7.6 详细设计与 §12 追溯是 V-08 的组件。 |
 | 关联文档 | [所有权、GC 与 FFI 边界设计](ownership-and-ffi.md)、[描述符与可扩展性设计](descriptors-and-extensibility.md)、[API 参考](../api/README.md)、[测试策略](../testing.md)、[验收标准](../acceptance-criteria.md)、[已知限制](../limitations.md) |
-| 规范用语 | 必须 / 必须不 / 应当 / 不应当 / 可以；附录 A 非规范 |
+| 规范用语 | 必须 / 必须不 / 应当 / 不应当 / 可以；附录 A 仅为迁移指针、非规范 |
 
 ### 修订记录
 
 | 版本 | 说明 |
 |------|------|
-| 2.0 | 按特性设计说明书模板重写；增加需求/验收/视点/追溯；规范正文与附录 A 分离 |
+| 2.3 | 将原附录 A 的现状/证据/测量迁至 architecture-evidence.md；正文引用改链，保留目标设计与 V-08 映射 |
+| 2.2 | 补充架构视图对应：本文件是架构说明书 V-08 代码/详细设计视图的共享组件（遵循 VP-08；使用 MK-08、MK-09） |
+| 2.0 | 按特性设计说明书模板重写；增加需求/验收/视点/追溯；规范正文与原附录 A（已迁出）分离 |
 | 1.0 | 初版（目标表达式设计、当前差距与迁移） |
 
 ## 依据、参考标准与裁剪说明
 
-**本文是什么**：本文是表达式子系统的**特性设计说明书**（规范性设计描述）。第 1–14 章定义需求、设计、接口、错误、验证与决策；当前实现、差距、迁移与测量只在**附录 A（非规范）**。架构层级与视点定义见[架构说明书](../architecture.md)。
+**本文是什么**：本文是表达式子系统的**特性设计说明书**（规范性设计描述）。第 1–14 章定义需求、设计、接口、错误、验证与决策；当前实现、差距、迁移与测量只在**[实现证据](../architecture-evidence.md)（非规范）**。架构层级与视点定义见[架构说明书](../architecture.md)。
 
 | 依据 | 类型 | 本特性的采纳与裁剪 |
 |------|------|----------------------|
 | [ISO/IEC/IEEE 42010:2022](https://www.iso.org/standard/74393.html) | 正式国际标准 | 采用架构说明书的利益相关者/关注点、视点/视图与 DEC 结构；本文以其 L1–L7 分层和视点索引定位表达式（L4/L5b/L6c/L6d），不重复上下文/部署视图。 |
-| [IEEE 1016-2009](https://standards.ieee.org/ieee/1016/4502/) | 正式标准 | 采用设计视点组织详细设计；7.0 给出 context/composition/logical/dependency/information/interface/structure/interaction/state dynamics/algorithm/resource 的映射与不适用说明。 |
+| [IEEE 1016-2009](https://standards.ieee.org/ieee/1016/4502/) | 历史参考标准（inactive/reserved） | 仅参考其设计视点组织详细设计；7.0 给出 context/composition/logical/dependency/information/interface/structure/interaction/state dynamics/algorithm/resource 的映射与不适用说明。不将它作为当前合规依据或 42010 合规声明。 |
 | [ISO/IEC/IEEE 29148:2018](https://www.iso.org/standard/72089.html) | 正式标准 | FR/NFR 唯一编号，使用“系统必须/应当…”陈述并给出理由/来源、优先级与验证方式；AC 可验证，§12 给出需求→设计→验证追溯。 |
 | [ISO/IEC/IEEE 29119-3:2021](https://standards.ieee.org/ieee/29119-3/7499/) | 正式标准 | 测试策略/计划/设计/用例/结果以[测试策略](../testing.md)与[验收标准](../acceptance-criteria.md)为唯一事实源；本文仅定义需求、验收条件与验证类别，不复制测试用例/结果。 |
 | [arc42](https://arc42.org/) / [C4 model](https://c4model.com/) / [SEI Views and Beyond](https://insights.sei.cmu.edu/documents/2546/2018_010_001_513864.pdf) | 广泛采用的实践模型 | 结构/上下文/部署/动态视图由架构说明书承载；本文引用其分层与视点，不重画系统上下文或部署图。视图理由与取舍见 §6.2、§13 与架构 DEC。 |
@@ -334,7 +337,7 @@ enum EvalContext<'a> {
 
 ## 9. 兼容性、迁移与配置
 - **兼容性**：公开表达式语法（字段引用、受支持运算符、已有 `Bytes(count)`/`IfThenElse`/`Switch`/`RepeatUntil` 等用法）与语义必须保持；`bool`/float/不支持的运算符保持被拒绝。现有行为以[API 参考](../api/README.md)与[验收标准](../acceptance-criteria.md)为准。内部从字段索引/隐式继承迁移到 `ExprEnv`/`ExprSite` 不得改变用户可见结果。任何有意改变旧行为/上游 `construct` 语义的决定（如 context 只读快照、`Select`/`Peek` 只重试 DataMismatch、常量参数不再成为站点）必须进入 parity/兼容性分歧登记与 API 变更评审，并同步 API/限制文档；未登记差异不得作为兼容承诺。
-- **迁移/弃用**：旧表达式能力向显式站点/作用域迁移分阶段进行；旧路径仅作为过渡（见附录 A），每族迁完即删除。迁移期间新能力必须同时在旧/新路径有等价测试；禁止长期双源。
+- **迁移/弃用**：旧表达式能力向显式站点/作用域迁移分阶段进行；旧路径仅作为过渡（见[实现证据](../architecture-evidence.md)），每族迁完即删除。迁移期间新能力必须同时在旧/新路径有等价测试；禁止长期双源。
 - **配置**：表达式子系统没有用户可配置开关；不支持在运行时切换作用域/求值模式。任何兼容开关只能作为开发期临时构建选项并在发布前移除。
 
 ## 10. 性能与资源
@@ -342,7 +345,7 @@ enum EvalContext<'a> {
 - 热路径禁止：Python `eval`、字段名字符串查找、Python dict 当权威值存储、每次求值一次 Python 堆分配。
 - 引用计数成本：owned 槽位每次写入/替换需 clone/drop（见所有权设计）；这是正确性的代价，接受为基线。`EvalView` 仅在基准证明必要时作为可选优化，不得使正确性依赖它。
 - 常量参数：`Bytes(2)` 等常量构造器参数不得生成 `ExprProgram`/占位站点或触发表达式路径；`uses_expr` 只反映真正的字段引用/表达式站点，从而不把常量字段默认值降为 Optional，也不为整个 Struct 初始化表达式环境。
-- 批量/循环：循环绑定使用 RAII 且避免不必要的整份环境复制；对大型循环的表达式求值应可通过基准测量。性能门槛/测量口径见[性能](../performance.md)与[基准套件](../../bench/README.md)；实测数据不进规范正文（见附录 A）。
+- 批量/循环：循环绑定使用 RAII 且避免不必要的整份环境复制；对大型循环的表达式求值应可通过基准测量。性能门槛/测量口径见[性能](../performance.md)与[基准套件](../../bench/README.md)；实测数据不进规范正文（见[实现证据](../architecture-evidence.md)）。
 
 ## 11. 安全与可靠性
 - **内存所有权**：槽位只保存 owned 引用或受借用检查约束的 overlay；生命周期与 `pyo3::Python`/GIL 绑定；不得保存跨调用的 `Bound` 或裸指针。
@@ -352,7 +355,7 @@ enum EvalContext<'a> {
 
 ## 12. 测试与验收
 
-测试策略、测试计划、测试设计与结果文档以[测试策略](../testing.md)与[验收标准](../acceptance-criteria.md)为唯一事实源（ISO/IEC/IEEE 29119-3 文档集）；本节定义验证类别与追溯，不复制测试用例/结果。列出的验证类别必须进入自动 CI 门禁或固定 nightly job（DEC-17）；没有门禁的条目不算已满足（当前缺口见附录 A）。
+测试策略、测试计划、测试设计与结果文档以[测试策略](../testing.md)与[验收标准](../acceptance-criteria.md)为唯一事实源（ISO/IEC/IEEE 29119-3 文档集）；本节定义验证类别与追溯，不复制测试用例/结果。列出的验证类别必须进入自动 CI 门禁或固定 nightly job（DEC-17）；没有门禁的条目不算已满足（当前缺口见[实现证据](../architecture-evidence.md)）。
 
 | 测试类别 | 覆盖内容 | 对应 AC |
 |----------|----------|---------|
@@ -409,47 +412,11 @@ enum EvalContext<'a> {
 
 | 版本 | 变更说明 | 作者/评审 |
 |------|----------|-----------|
+| 2.3 | 原附录 A 的现状/证据迁出至 architecture-evidence.md；保留目标设计与风险 | 架构维护者 |
 | 2.1 | 回灌独立审视：常量参数边界、包装器透传、VM 资源上限、按名可见性、Context 语义与 FR/AC 追溯；附录 A 证据 | 架构维护者 |
-| 2.0 | 按特性设计说明书模板重写；FR/NFR/AC、IEEE 1016 视点映射、标准与追踪、规范正文/附录 A 分离 | 架构维护者 |
+| 2.0 | 按特性设计说明书模板重写；FR/NFR/AC、IEEE 1016 视点映射、标准与追踪、规范正文/原附录 A（已迁出）分离 | 架构维护者 |
 | 1.0 | 初版（目标表达式设计、现状差距与迁移） | 架构维护者 |
 
-## 附录 A（非规范）：现状差距与迁移
+## 附录 A（非规范）：实现证据（已迁出）
 
-> 本附录不属于规范性要求；记录当前实现、差距、迁移步骤与验证/测量。实现变化时同步本附录。
-
-### A.1 已落地基线
-- owned 槽位与内联/溢出存储（前 16 内联、超出 overflow；字段数不截断）；`GetInt` 从 owned 槽位取值；`set_expr_value_raw`/`expr_value_ptr` 等裸指针 setter 已删除。
-- `RepeatUntil` 的 Index/Element 已使用 owned 槽位保活；>256 下标、`discard=True`、Adapter 改写 dict 后读槽位快照等场景已有回归测试。
-- `Node::has_expressions` 已去掉通配并覆盖 `Bytes(Expr)`/`Computed` 等；`Sequence`/`Union`/`FocusedSeq` 已能读取外层字段。
-- 显式 `ExprEnv`/`ExprSite`/站点 ID、包装器透传策略、`GetField`、循环虚拟槽位、`EvalView`、VM 资源上限的编译期校验、常量参数为静态路径、按名读取与表达式同可见性、Context 只读投影/回滚 **尚未落地**，仍属目标设计。
-
-### A.2 与规范正文的差距
-
-| 差距 | 当前实现（已核实） | 规范落点/目标 |
-|------|--------------------|----------------|
-| AST 来源 | `_ExprMixin`/`_FieldDescriptor`/`_ExprRef` 运算符重载产生 Python 树；`_compile_expr_tree`/`_emit_expr_ops` 后序遍历成 tuple 列表（`_mixin.py`） | FR-EXPR-01/05；保留 AST 层，但站点由 L3 metadata 声明，不再递归猜属性 |
-| 程序与站点 | 程序是纯 `ExprOp` 列表；`expr_programs` 为扁平 `{field_index: {param_name: [ops]}}`；同名参数冲突靠 `_merge_expr_param` 报错（`_mixin.py`）。Rust 侧 `Enum/FlagsEnum/Mapping/OneOf/NoneOf/NamedTuple` 的 inner 编译传 `&[]`，Python 已收集的表达式被丢弃且报“no expression program”；`Select(Bytes(a), Bytes(b))` 因同名 `length` 编译失败 | FR-EXPR-03/14；每站点一份程序，带 env/site；包装器按 spec 透传，不丢表达式/不误归因 |
-| 作用域与 Context | Struct 槽位为字段索引；`Sequence`/`Union`/`FocusedSeq` 通过 `new_child_inherit_expr` 复制父槽位并置 `inherit_expr`；`RepeatUntil` 把 Index/Element 写进字段槽位（`src/context.rs`、`src/nodes/repeat_until.rs`、`sequence.rs`、`union.rs`、`focused_seq.rs`）。Context 的 dict 与槽位是双事实源，Adapter context 有三种形态（见[所有权设计](ownership-and-ffi.md) A.5 AR-08/09）；包装器子 Context 的 `Probe.into`/`Checksum` 按名读取看不到外层字段（AR-10） | FR-EXPR-04/09/07/08；显式 `ExprEnv` 父链（只读）+ 循环虚拟槽位；槽位权威/只读投影/回滚；按名与表达式同可见性 |
-| 操作集与资源 | `ExprOp` 为 i64 栈 + `GetInt(usize)`；字符串 key 走 `SwitchKey::FieldRef(FieldName)`、`Probe.into` 走字段名，无 `GetField`；VM 栈槽上限只在运行期检查（40 层嵌套可编译、parse 才失败；31 层正常）；常量整数参数被编为 `Const` 程序（见 A.4 测量） | FR-EXPR-06/07/13/15；`GetField` 对象站点；VM 上限编译期拒绝；常量不是 `ExprSite` |
-| 槽位所有权 | **已落地**：`Context` 槽位为 owned `Option<Py<PyAny>>`，内联 16 + overflow；`GetInt` 从 owned 槽位取对象；裸指针 setter 已删除 | FR-EXPR-08 的槽位部分已满足；不要退回 borrowed 槽位；投影/回滚仍是目标 |
-| 元数据 | `Node::has_expressions` 是手写全变体 `match` + 节点级方法；`ValueKind::classify` 用 `_ =>` 兜底；`compile_schema` 按 `expr_programs` 与树扫描两路合成 `has_expressions`（结构测量见 A.4；`src/nodes/mod.rs`、`src/nodes/struct_node.rs`、`src/compile.rs`） | FR-EXPR-11；构造期元数据/`PlanSummary`；`has_expressions` 派生；移除 `ValueKind` 通配与两路合成 |
-| 校验 | 同层前向/WO 引用/运算符支持检查在 Python（`_check_forward_reference`、`_check_wo_reference`、`_emit_expr_ops`）；程序解析与运行期槽位检查在 Rust | FR-EXPR-02/04/12；源码级校验归 L4，IR/栈/类型校验归 L5b；类型前向引用按 DEC-11 开放，不属于表达式同层引用 |
-| 原生对象路径 | `Switch` 与 `Probe` 的对象读取各有一套按名路径（`src/nodes/switch.rs`、`probe.rs`）；`Probe.into`/`Checksum` 按名读取不沿父环境 | FR-EXPR-07/14；统一为对象站点（`GetField`/等价声明式访问）；按名可见性统一 |
-| 常量参数 | `Bytes(2)` 等常量整数参数会生成 `Const` 程序，字段变为 `kw_only/default=None`（表达式派生），整 Struct 走表达式路径；`Bytes(count)` 与 `Bytes(2)` 未区分（A.4 测量） | FR-EXPR-13；常量参数为静态路径、不产生站点、不改变默认值/表达式路径 |
-
-### A.3 迁移步骤与出口标准
-
-| 阶段 | 内容 | 出口标准 |
-|------|------|----------|
-| 1（已落地，保持） | owned 槽位/内联溢出/裸指针 setter 删除；RepeatUntil owned；清槽；Sequence/Union/FocusedSeq 的 clone_ref 继承；has_expressions 穷尽 | 现有生命周期/快照/循环测试通过 |
-| 2（元数据与站点） | 描述符 spec 引入 `ExprSite`/`ExprEnv`；L4 改为读 spec 并产出带 env/site 的程序；移除递归猜属性/扁平参数合并；包装器按 spec/站点透传（六类 `&[]` 修复）；常量参数转为静态路径（DEC-13） | 站点测试、双 Switch、六类包装器内嵌表达式、常量/字段引用默认值矩阵、编译期拒绝测试；旧收集代码删除 |
-| 3（对象站点、循环槽位与可见性） | 引入受约束 `GetField`；RepeatUntil 声明 Element/Index 虚拟槽位并改为循环帧绑定；Switch/Probe/Checksum 对象与按名消费者迁移；作用域父链替代快照；按名读取与表达式同可见性（DEC-10）；VM 栈槽上限编译期校验 | 对象站点测试、循环 >256/非缓存对象测试、按名外层字段测试、深层表达式编译期拒绝测试；作用域测试 |
-| 4（元数据派生与错误） | `has_expressions` 改为构造时元数据/`PlanSummary`；移除 `ValueKind` 通配与双路合成；L4/L5b 校验/错误带站点；覆盖测试保证每个 Node/站点登记 | 新节点/构造器漏登记即失败；错误 path/site 测试 |
-| 5（性能可选） | 仅当基准显示 owned 写入成本是瓶颈时实现 `EvalView`；op 表如继续由 Python 侧生成则单表/生成校验 | 有/无 overlay 均满足安全/兼容测试；性能门槛 |
-
-**迁移测试最低集合**：编译期拒绝同层后序/WO/不可见字段/错误站点；同名字段站点与六类包装器内嵌表达式；嵌套包装器与外层字段；`Probe.into`/`Checksum` 按名与表达式同可见性；RepeatUntil 的 Index/Element 在 >256 与非缓存对象下 parse/build；常量 `Bytes(2)` 的默认值/路径与 `Bytes(count)` 的差异；VM 栈槽上限编译期拒绝；Adapter 只读 context 不改变槽位、`Select` 候选回滚由所有权设计覆盖；GC/丢弃后无悬空；现有 parity/system 用例不回归，已知分歧登记。详细测试分层见[测试策略](../testing.md)与[验收标准](../acceptance-criteria.md)。
-
-### A.4 验证与测量记录
-- 结构/行为测量（独立审视快照，不作规范常量）：表达式 VM 运行期栈槽上限为 32；40 层嵌套表达式可编译并在 parse 抛 Generic（`max_stack 41 exceeds VM_STACK_SLOTS 32`），31 层正常；`has_expressions` 为手写全变体 `match` + 节点级方法（具体计数见[架构说明书](../architecture.md) A.4）；Python/Rust 两份 opcode 名称表；存在包装器 `&[]` 丢表达式、常量 `Bytes(2)` 变为 `kw_only/default=None` 的探针。
-- owned 槽位的 `set_field_at` 微基准约为 **8.5ns → 20.5ns**（引用计数成本，详见[所有权设计](ownership-and-ffi.md)附录 A）；作为正确性代价接受。
-- 当前测试/验收状态见[测试策略](../testing.md)与[验收标准](../acceptance-criteria.md)；性能数据见[性能](../performance.md)。表达式相关的新门禁（VM 编译期上限、包装器透传、常量路径、按名可见性、Context 只读/回滚）当前均未建立，属差距与路线。
+本特性原来的现状差距、迁移步骤与测量证据已整体迁至[架构与设计实现证据](../architecture-evidence.md#expr-evidence)（非规范）。本设计的规范正文（第 1–14 章）与第 13 章的设计级风险/开放问题仍在本文；实现现状、失败证据与测量只在 evidence。实现与测试遵循目标设计；**不得从证据反推设计**。

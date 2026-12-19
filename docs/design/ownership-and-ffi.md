@@ -4,29 +4,32 @@
 |----|------|
 | 文档编号 | FEAT-OWN-001 |
 | 特性名称 | 所有权、GC 与 FFI 边界 |
-| 文档状态 | 设计基线（规范性正文；实现状态见附录 A） |
-| 版本 | 2.1 |
+| 文档状态 | 设计基线（规范性正文；实现状态见[实现证据](../architecture-evidence.md)） |
+| 版本 | 2.3 |
 | 负责人 | 架构维护者（协作规则见[贡献指南](../../CONTRIBUTING.md)） |
 | 读者 | 实现者、维护者、测试者、评审者、AI 编码代理 |
 | 关联架构 | [架构说明书](../architecture.md)（L5a/L6d/L7、L2c 回调端口；DEC-05、DEC-06、DEC-08） |
+| 架构视图对应 | 本文件是架构说明书 **V-08 代码/详细设计视图**的共享 view component；遵循 **VP-08**，使用 **MK-08、MK-09**。本文 §7.1（数据结构/所有权规则/GC 强边）、§7.5（不变量）与 §8（错误分类/回调）也被架构 **V-05** 列为共享组件。 |
 | 关联文档 | [表达式设计](expressions.md)、[描述符设计](descriptors-and-extensibility.md)、[API 参考](../api/README.md)、[测试策略](../testing.md)、[验收标准](../acceptance-criteria.md) |
-| 规范用语 | 必须 / 必须不 / 应当 / 不应当 / 可以；附录 A 非规范 |
+| 规范用语 | 必须 / 必须不 / 应当 / 不应当 / 可以；附录 A 仅为迁移指针、非规范 |
 
 ### 修订记录
 
 | 版本 | 说明 |
 |------|------|
-| 2.0 | 按特性设计说明书模板重写；增加需求/验收/视点/追溯；规范正文与附录 A 分离 |
+| 2.3 | 将原附录 A 的现状/证据/测量迁至 architecture-evidence.md；正文引用改链，保留目标设计与 V-08 映射 |
+| 2.2 | 补充架构视图对应：本文件是架构说明书 V-08 代码/详细设计视图的共享组件（遵循 VP-08；使用 MK-08、MK-09） |
+| 2.0 | 按特性设计说明书模板重写；增加需求/验收/视点/追溯；规范正文与原附录 A（已迁出）分离 |
 | 1.0 | 初版（所有权、GC 与 FFI 目标设计、当前差距与迁移） |
 
 ## 依据、参考标准与裁剪说明
 
-**本文是什么**：本文是“所有权、GC 与 FFI 边界”的**特性设计说明书**（规范性设计描述）。第 1–14 章定义需求、设计、接口、错误、验证与决策；当前实现、差距、迁移与测量只在**附录 A（非规范）**。架构层级见[架构说明书](../architecture.md)。
+**本文是什么**：本文是“所有权、GC 与 FFI 边界”的**特性设计说明书**（规范性设计描述）。第 1–14 章定义需求、设计、接口、错误、验证与决策；当前实现、差距、迁移与测量只在**[实现证据](../architecture-evidence.md)（非规范）**。架构层级见[架构说明书](../architecture.md)。
 
 | 依据 | 类型 | 本特性的采纳与裁剪 |
 |------|------|----------------------|
 | [ISO/IEC/IEEE 42010:2022](https://www.iso.org/standard/74393.html) | 正式国际标准 | 采用架构说明书的利益相关者/关注点、视点/视图与 DEC 结构；本文以其 L5a/L6d/L7 分层和视点索引定位所有权、GC、FFI 与回调边界。 |
-| [IEEE 1016-2009](https://standards.ieee.org/ieee/1016/4502/) | 正式标准 | 采用设计视点组织详细设计；7.0 给出 11 个设计视点的落点/不适用说明。 |
+| [IEEE 1016-2009](https://standards.ieee.org/ieee/1016/4502/) | 历史参考标准（inactive/reserved） | 仅参考其设计视点组织详细设计；7.0 给出 11 个设计视点的落点/不适用说明。不将它作为当前合规依据或 42010 合规声明。 |
 | [ISO/IEC/IEEE 29148:2018](https://www.iso.org/standard/72089.html) | 正式标准 | FR/NFR 唯一编号、可验证陈述、理由/来源、验证方式；AC 与 §12 建立需求→设计→验证追溯。 |
 | [ISO/IEC/IEEE 29119-3:2021](https://standards.ieee.org/ieee/29119-3/7499/) | 正式标准 | 测试策略/计划/设计/用例/结果以[测试策略](../testing.md)与[验收标准](../acceptance-criteria.md)为唯一事实源；本文只定义验证类别与追溯，不复制用例/结果。 |
 | [arc42](https://arc42.org/) / [C4 model](https://c4model.com/) / [SEI Views and Beyond](https://insights.sei.cmu.edu/documents/2546/2018_010_001_513864.pdf) | 广泛采用的实践模型 | 系统上下文、容器/分层视图由架构说明书承载；本文引用 L 层与视点，不重画上下文/部署图。视图理由与取舍见 §6.2、§13 与架构 DEC。 |
@@ -127,7 +130,7 @@ neoconstruct 的 Rust 内核在每次 `parse`/`build` 中创建、读写和丢�
 | AC-OWN-06 | Given parse 顶层或 build 顶层遇到 `CancelParsing`（含子类），When 返回/抛出到用户代码，Then parse 返回 `None`、build 传播异常；`Select`/`Peek` 不吞 `ExplicitError`/`CancelParsing` 与 Program/Host/User 类错误，只对 DataMismatch 返回空/重试。 | FR-OWN-09、FR-OWN-13 |
 | AC-OWN-07 | Given 用户对象在两次查找间改变 `__hash__`/`__eq__`、返回异常或触发重入，When 执行 parse/build，Then 不 panic、不出现二次查找 `expect` 崩溃；重入使用独立 Context。 | FR-OWN-10、FR-OWN-12 |
 | AC-OWN-08 | Given 无扩展、ABI 不匹配或异常类初始化失败的安装环境，When `import neoconstruct`，Then 导入立即失败并给出可操作提示；成功后所有公共入口可用。 | FR-OWN-11 |
-| AC-OWN-09 | Given 计划被多个调用共享，When 在 GIL 约束下并发/重入调用 parse/build（当前测试缺口见附录 A），Then 每次调用状态隔离、计划不被修改、结果正确；失败不影响其他调用的状态；该场景纳入自动门禁。 | FR-OWN-06、FR-OWN-12 |
+| AC-OWN-09 | Given 计划被多个调用共享，When 在 GIL 约束下并发/重入调用 parse/build（当前测试缺口见[实现证据](../architecture-evidence.md)），Then 每次调用状态隔离、计划不被修改、结果正确；失败不影响其他调用的状态；该场景纳入自动门禁。 | FR-OWN-06、FR-OWN-12 |
 | AC-OWN-10 | Given 实现 `EvalView` 的版本，When 把 overlay 带出求值作用域，Then 编译期/借用检查阻止逃逸；关闭 overlay 的 owned 路径仍满足 AC-OWN-02/AC-OWN-03。 | FR-OWN-04 |
 | AC-OWN-11 | Given `Select`/`Peek` 的候选在失败前已改写可见映射/槽位并制造堆 churn，When 候选失败并回退到下一候选或最终返回 `SelectError`，Then Stream 与 Context 的所有该候选副作用被回滚，后续候选/后续字段看到候选前状态；不得出现实例 `x=99` 而表达式槽位仍为 7 的“parse 成功”；测试纳入 CI 门禁。 | FR-OWN-14、FR-OWN-03 |
 | AC-OWN-12 | Given 同一 Struct 分别只有原子字段/含表达式字段，并在 parse 与 build 中调用 Adapter，When 回调读取 `context`，Then 四种路径的 context 都是同一种已定义的映射形态（非 `None`、非按路径不同的实例 dict/独立 dict），可见字段一致且为只读快照/投影；直接写入不改变权威值。 | FR-OWN-03、FR-OWN-08 |
@@ -406,13 +409,13 @@ fn user_pyerr_to_user_error(e: PyErr, py: Python<'_>, site: CallSite, path: &Pat
 | **Host** | `KeyboardInterrupt`、`SystemExit` 等非 `Exception` 的 `BaseException` | 不重试、不包装、不吞，原样传播 | 原 Python 异常/traceback |
 | **User** | 回调中抛出的普通 `Exception`（如 `ValueError`） | 包装后不参与候选重试，传播 | 带 `CallSite`/path 的构造错误，`__cause__` 为原异常 |
 
-- `ConstructError` 到 Python 异常类的映射只有一张表（`error.rs` 与 `_errors.py` 的公共类契约）；新增错误类别必须补分类表/映射/测试。`Expr*` 等具体映射以[API 参考](../api/README.md)为准。
+- `ConstructError` 到 Python 异常类的映射只有一张表（L7 错误层与公共异常类契约）；新增错误类别必须补分类表/映射/测试。`Expr*` 等具体映射以[API 参考](../api/README.md)为准。
 - 错误文案用于定位，不是逐字契约；调用方应按错误类别、path、`CallSite`、原因链断言。
 - 错误路径不得 panic；若检测到内部不变量破坏，应返回结构化错误/记录测试失败，不在用户路径以未定义行为继续。`BaseException` 不属于 `ConstructError` 分类结果，不得改写成构造错误后丢失 traceback。
 
 ## 9. 兼容性、迁移与配置
 - **兼容性**：公开异常类别、`CancelParsing` 在 parse/build 的差异、`ExplicitError` 在 Select/Peek 的透传、`Adapter`/`__post_init__` 的 Python 调用语义必须保持（除本设计明确决定的变化外）。以下有意变更必须走 API/验收评审并登记到唯一 parity 分歧表：`ExplicitError`/`CancelParsing` 改为 `isinstance`（含子类）、`BaseException` 直通、`Select`/`Peek` 只重试 DataMismatch、Adapter context 改为统一只读快照/投影、失败候选回滚 Context。未登记差异不得发布为兼容行为；导入 fail-fast 亦属有意契约变化，须在 API/安装提示中说明。
-- **迁移/弃用**：任何所有权/错误边界迁移必须分阶段、保持旧/新路径行为等价；先处理安全与错误边界，再处理 GC/类生命周期；迁移顺序与出口见附录 A。迁完一族删除旧路径，不得长期保留双编译实现。
+- **迁移/弃用**：任何所有权/错误边界迁移必须分阶段、保持旧/新路径行为等价；先处理安全与错误边界，再处理 GC/类生命周期；迁移顺序与出口见[实现证据](../architecture-evidence.md)。迁完一族删除旧路径，不得长期保留双编译实现。
 - **配置**：运行时无行为配置开关；测试环境变量（`PC_PYTHON`、`CRS_PYTHON`、`PYO3_PYTHON`）只用于开发/测试，不进入运行时语义（见[测试策略](../testing.md)）。没有运行时开关可关闭 `call_user` 或 GC/所有权保护。
 
 ## 10. 性能与资源
@@ -422,7 +425,7 @@ fn user_pyerr_to_user_error(e: PyErr, py: Python<'_>, site: CallSite, path: &Pat
 - GC 缓存：`SchemaResolver`/句柄缓存需弱/可清理，避免强根和泄漏；测试覆盖动态类回收与嵌套引用。
 - `Select`/`Peek` 回滚与 Adapter context 快照/投影会增加复制或撤销记录成本；实现必须避免在无候选失败的热路径上无条件复制整份 Context，其成本以基准衡量并记录。`sizeof`/静态大小在计划级/带 `py` 的接口中计算，只有可解析时才预分配；不得用虚假大小隐藏成本（DEC-15）。
 - 质量属性只有进入自动门禁才算验证（DEC-17）：GC weakref、错误穿透参数化测试、性能预算必须由 CI/nightly 门禁执行；没有门禁的“通过”不算验证。
-- 性能口径与门槛见[性能](../performance.md)、[基准套件](../../bench/README.md)；测量数据在附录 A，不进入规范正文。
+- 性能口径与门槛见[性能](../performance.md)、[基准套件](../../bench/README.md)；测量数据在[实现证据](../architecture-evidence.md)，不进入规范正文。
 
 ## 11. 安全与可靠性
 - **FFI 安全**：跨边界的输入/输出所有权明确；不保存跨调用借用；不手写未审查的 CPython 计数/内存操作；unsafe 处必须有 SAFETY 说明、限定已验证的 PyO3/CPython 布局并配测试。
@@ -435,7 +438,7 @@ fn user_pyerr_to_user_error(e: PyErr, py: Python<'_>, site: CallSite, path: &Pat
 
 ## 12. 测试与验收
 
-测试策略/计划/设计/用例/结果见[测试策略](../testing.md)与[验收标准](../acceptance-criteria.md)（ISO/IEC/IEEE 29119-3 文档集的唯一事实源）；本节定义验证类别与追溯。以下验证类别必须进入 CI 或固定 nightly 自动门禁（DEC-17）；没有门禁的条目不算已满足，缺口见附录 A。
+测试策略/计划/设计/用例/结果见[测试策略](../testing.md)与[验收标准](../acceptance-criteria.md)（ISO/IEC/IEEE 29119-3 文档集的唯一事实源）；本节定义验证类别与追溯。以下验证类别必须进入 CI 或固定 nightly 自动门禁（DEC-17）；没有门禁的条目不算已满足，缺口见[实现证据](../architecture-evidence.md)。
 
 | 测试类别 | 覆盖内容 | 对应 AC |
 |----------|----------|---------|
@@ -485,8 +488,8 @@ fn user_pyerr_to_user_error(e: PyErr, py: Python<'_>, site: CallSite, path: &Pat
 | R-OWN-08 | 错误边界改为 isinstance 子类/BaseException 直通/cause/Select 分类后会改变旧行为，可能漏测或与上游分歧 | 控制流被降级或兼容性回归 | DEC-06/09；参数化异常穿透测试进门禁；API/限制文档同步与 parity 分歧登记 | 迁移/发布 |
 | R-OWN-09 | Context 只读投影 + 候选回滚改变回调契约并增加复制/回滚成本 | 兼容性/性能/内存 | DEC-10；只读 context 形态/回滚/实例-槽位一致性测试；按性能预算评估回滚实现 | Context/Select 实现 |
 | R-OWN-10 | `sizeof` 缺少 Python 令牌、嵌套恒 Err、无公共 API；预分配覆盖与性能说明可能不准确 | 性能/能力 | DEC-15；带 `py`/plan 级大小计算；基准验证预分配收益 | 大小/性能相关变更 |
-| R-OWN-11 | 质量门禁未建立：无 GC weakref/异常穿透/bench CI；并发/重入未验证 | 回退/控制流/并发缺陷无法阻断 | DEC-17；CI/nightly 门禁与失败基线；当前缺口见附录 A | 每个发布周期 |
-| R-OWN-12 | CPython 互操作边界（R6）仍只是部分隔离：unsafe/私有 ABI/运行期 import/回调散落在节点 | 审计点分散/分类遗漏 | 按架构 A.6.4 清单集中到 L7；SAFETY/allowlist；测试覆盖；不得以“use pyo3 计数”代替清单 | 新节点/依赖升级 |
+| R-OWN-11 | 质量门禁未建立：无 GC weakref/异常穿透/bench CI；并发/重入未验证 | 回退/控制流/并发缺陷无法阻断 | DEC-17；CI/nightly 门禁与失败基线；当前缺口见[实现证据](../architecture-evidence.md) | 每个发布周期 |
+| R-OWN-12 | CPython 互操作边界（L7）仍只是部分隔离：unsafe/私有 ABI/运行期 import/回调散落在节点 | 审计点分散/分类遗漏 | 按[实现证据](../architecture-evidence.md)的 L7 互操作清单集中到 L7；SAFETY/allowlist；测试覆盖；不得以“use pyo3 计数”代替清单 | 新节点/依赖升级 |
 
 ## 14. 参考与修订记录
 
@@ -499,43 +502,11 @@ fn user_pyerr_to_user_error(e: PyErr, py: Python<'_>, site: CallSite, path: &Pat
 
 | 版本 | 变更说明 | 作者/评审 |
 |------|----------|-----------|
+| 2.3 | 原附录 A 的现状/证据迁出至 architecture-evidence.md；保留目标设计与风险 | 架构维护者 |
 | 2.1 | 回灌独立审视：isinstance/BaseException/cause、错误分类学、Select 回滚、Context 权威、sizeof、测试门禁与 FR/AC 追溯；附录 A 证据 | 架构维护者 |
-| 2.0 | 按特性设计说明书模板重写；FR/NFR/AC、IEEE 1016 视点映射、标准与追溯、规范正文/附录 A 分离 | 架构维护者 |
+| 2.0 | 按特性设计说明书模板重写；FR/NFR/AC、IEEE 1016 视点映射、标准与追溯、规范正文/原附录 A（已迁出）分离 | 架构维护者 |
 | 1.0 | 初版（所有权、GC 与 FFI 目标设计、差距与迁移） | 架构维护者 |
 
-## 附录 A（非规范）：现状差距与迁移
+## 附录 A（非规范）：实现证据（已迁出）
 
-> 本附录不属于规范性要求；记录当前实现、差距、迁移步骤与验证/测量。实现变化时同步本附录。
-
-### A.1 已落地基线
-- owned 表达式槽位（`Option<Py<PyAny>>`，内联 16 + overflow，不截断）；`set_expr_value_raw`/`expr_value_ptr` 等裸指针 setter 已删除；`RepeatUntil` 的 Index/Element 使用 owned 写入；`inject_fields`/`take_fields`/`init_expr_values` 清空旧槽；`Sequence`/`Union`/`FocusedSeq` 通过 `new_child_inherit_expr` 的 `clone_ref` 继承外层环境。
-- `__post_init__`/Adapter 回调已有“精确异常类”的初步分类（不覆盖用户子类/`BaseException`/原因链，见 A.2、架构 A.5 AR-05）；`Union::build` 已移除重复查找的 `expect`。
-- 详细测试基线见[测试策略](../testing.md)与[验收标准](../acceptance-criteria.md)。
-
-### A.2 与规范正文的差距
-
-| 差距 | 当前证据 | 目标 |
-|------|----------|------|
-| GC 不可见强环 | `CompiledSchema { root, cls: Py<PyType>, … }`；`StructNode` 另持 `cls`；`StructRefNode { cls, schema_cache: OnceLock<Py<CompiledSchema>> }`；用户类 `_construct_compiled` 强引用句柄；Adapter 节点持 bound method；无 `__traverse__`/`__clear__` 接入。独立审视：`gc.is_tracked(schema)==False`，动态类 weakref 经多次 `gc.collect()` 仍存活，`AlignedStruct`/含 Adapter 的类同样泄漏（架构 A.5 AR-01、A.6.5） | FR-OWN-05/06：计划不持类、句柄弱引用/入口类令牌、`SchemaResolver` 弱缓存；必要时 GC 协议；CI weakref 门禁（DEC-17） |
-| Context 双权威/实例耦合 | Context 的 `fields: Option<Bound<'py, PyDict>>`；StructNode parse 用 `inject_fields` 借用实例 dict；表达式 owned 槽位与 dict 可合法分叉；Adapter context 在无表达式/parse/build 三路径分别是 `None`、实例 `__dict__`、独立 dict；后序回调写 `a=99` 时实例为 99 而 `Bytes(a)` 仍读旧槽位；`Select` 失败候选不回滚 Context、实例与表达式值可不一致；包装器子 Context 的按名读取看不到外层字段（`src/context.rs`、`src/nodes/struct_node.rs`、`select.rs` 等；A.5 AR-08/09/10、A.6.5） | FR-OWN-02/03/14：owned 槽位权威、只读投影、Adapter context 单形态、候选回滚（槽位+流+投影）、按名与表达式同可见性（DEC-10） |
-| 错误分类只在部分回调点/按精确类 | 仅 `adapter_callback.rs` 与 `struct_node.rs` 的 `__post_init__` 调用 `classify_user_pyerr`，且按精确类对象指针比较；`checksum.rs`、`named_tuple.rs`、`enum_node.rs`、`hex.rs` 等直接 `map_err`；`From<PyErr>` 把非精确控制流异常降为 Generic。独立探针：`ExplicitError` 子类在 Select 被吞/在 `__post_init__` 被包；`KeyboardInterrupt` 被吞/包；普通异常 `__cause__ is None`；hashfunc 抛 `CancelParsing` 变成 `ChecksumError`；`Select`/`Peek` 把除精确 Explicit 外的所有错误（含 Program/Control/Host）当候选失败并丢候选链（A.5 AR-05/06） | FR-OWN-08/09/13：所有回调经 `call_user`；`isinstance` 子类、BaseException 直通、cause、错误分类学、只重试 DataMismatch、SelectError 候选链（DEC-06/09） |
-| `Select` 回滚/Context 形态 | 候选失败只恢复流位置、不回滚本候选写入的 dict/槽位；探针出现实例 `x=99` 而槽位/尾部长度仍为 7 的成功对象；Adapter context 三形态与只读/写穿契约不一致 | FR-OWN-03/14：Context 单权威/投影、单向上下文回滚（DEC-10）；AC-OWN-11/12 |
-| EvalView 尚未实现 | owned 槽位已落地且安全；无 overlay 类型；`Sequence`/`Union`/`FocusedSeq` 仍整份复制父槽位（`new_child_inherit_expr`/`inherit_expr`） | FR-OWN-04：显式父环境 + 循环虚拟槽位；可选 overlay |
-| 类型前向引用/lazy 与导入 | `compile_schema` 生产路径不产生 `UnresolvedReference`，公开语法没有前向引用入口；lazy 桩/`_retry_compile` 只用 `_cached_descriptors` 重跑并被 monkeypatch 测试；扩展缺失时在深栈以 `ConstructError` 失败（不是可操作 `ImportError`），`__init__.py`/`_mixin.py` 多处 `try/except ImportError` 实际未提供降级路径，`__all__` 未校验（A.5 AR-04/AR-11、A.6.5） | FR-OWN-11 扩展硬依赖/fail-fast；类型前向引用按 DEC-11 待决策（不把 lazy 当目标；不支持则删机制并修文档） |
-| 模块与缓存边 | `schema.rs` 暴露 `root()` 给 `struct_ref.rs`（模块环）；`StructRefNode` 运行期读 `cls._construct_compiled` 并强缓存 | FR-OWN-05/06：计划/解析器/运行时分层；解析通过 `SchemaResolver`，不通过用户类属性 |
-| `sizeof`/质量门禁 | `Construct::sizeof` 无 Python 令牌，StructRef 恒 Err、无公共 API；CI 无性能/GC/异常穿透门禁；无 weakref/子类/KBI 用例；线程/重入未验证；parity 无分歧登记（A.5 AR-14/AR-18） | FR-OWN-15（DEC-15）；DEC-17 自动门禁与 QA/AC；当前缺口见架构 A.4/A.5 |
-
-### A.3 迁移步骤与出口标准
-
-| 阶段 | 内容 | 出口标准 |
-|------|------|----------|
-| A 安全与语义（进行中；owned 槽已落地） | owned 槽位保持；统一 `call_user` 并建立错误分类学（isinstance 子类、BaseException 直通、cause、Select/Peek 只重试 DataMismatch、SelectError 候选链）；打破 GC 环并补弱引用门禁；Context 单权威/只读投影/候选回滚；迁移所有回调点；消除用户数据触发的 `expect`/panic；按 DEC-17 建门禁 | GC weakref、参数化异常穿透、Context 回滚/一致性门禁通过并进入 CI；不变量测试通过；无性能明显回退；A.5/A.6 失败基线转绿 |
-| B 计划/类生命周期与接口 | `CompiledSchema`/`StructNode` 类所有权解耦（入口类令牌/弱引用）；Context 不再长期借用实例 dict；`SchemaResolver` 规划；`sizeof` 带 GIL 或 plan 级大小（DEC-15）；扩展导入 fail-fast；类型前向引用按 DEC-11 决策（不支持则删 lazy 机制，支持则先定义语法与单管线 AC） | 动态类弱引用可回收；嵌套解析正确；类型前向引用行为符合决策；`sizeof`/导入 AC 通过；热路径无类属性查询；旧路径删除 |
-| C 资源与性能深化 | 可选 `EvalView`（若基准支持）；`Arc<ExecutionPlan>` 共享；移除遗留 `OnceLock<Py<CompiledSchema>>` 型强缓存；按 DEC-17 建立稳定性能/GC 门禁 | 性能门槛通过；无 GC 泄漏；门禁阻断回归；不引入新的借用逃逸路径 |
-
-**主要风险**：owned 槽位/回滚的引用计数或复制成本（以正确性优先，仅当基准支持时做 `EvalView`，overlay 不得逃逸；候选回滚按失败路径成本设计）；`__clear__` 与共享计划的清理语义（优先拆环/弱引用；必须 GC 时明确边界并测试多持有者）；错误语义按 DEC-06/09 收敛会改变既有行为/上游差异，必须 API 评审与 parity 登记；类型前向引用在 DEC-11 决策前不得当承诺；fail-fast 导入是契约变化，需要 API/安装文档说明（见[验收标准](../acceptance-criteria.md)）。
-
-### A.4 验证与测量记录
-- owned 槽位落地后 `set_field_at` 微基准约为 **8.5ns → 20.5ns**（引用计数成本）；该成本作为正确性代价接受，`EvalView` 不在该轮范围，后续按基准再评估。
-- 独立审视失败基线（非规范，详见架构 A.6.5）：动态类 weakref 经多次 `gc.collect()` 仍存活，`AlignedStruct` 200/200、含 Adapter 50/50 泄漏；`ExplicitError` 子类/`KeyboardInterrupt` 在 Select 被吞；`KeyboardInterrupt` 在字段根/`__post_init__` 被包成 Generic；普通异常包装后 `__cause__ is None`；hashfunc 的 `CancelParsing` 变为 `ChecksumError`；Adapter context 三形态；Select 失败候选导致 `x=99` 而槽位/尾部长度仍为 7；`sizeof`/StructRef 恒 Err。
-- 当前测试/验收状态见[测试策略](../testing.md)与[验收标准](../acceptance-criteria.md)；性能数据/复现见[性能](../performance.md)与[基准套件](../../bench/README.md)。上述失败基线尚无对应自动门禁/用例，是 DEC-17 的差距项。
+本特性原来的现状差距、迁移步骤与测量证据已整体迁至[架构与设计实现证据](../architecture-evidence.md#ownership-evidence)（非规范）。本设计的规范正文（第 1–14 章）与第 13 章的设计级风险/开放问题仍在本文；实现现状、失败证据与测量只在 evidence。实现与测试遵循目标设计；**不得从证据反推设计**。
