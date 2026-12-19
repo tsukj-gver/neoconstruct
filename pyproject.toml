@@ -36,6 +36,7 @@ timestamp = ["arrow"]
 Homepage = "https://github.com/tsukj-gver/neoconstruct"
 Repository = "https://github.com/tsukj-gver/neoconstruct"
 Issues = "https://github.com/tsukj-gver/neoconstruct/issues"
+Documentation = "https://github.com/tsukj-gver/neoconstruct/blob/main/docs/README.md"
 
 [tool.maturin]
 # Rust 扩展模块编译到 neoconstruct 包内（用户 import neoconstruct 而非直接加载扩展）。

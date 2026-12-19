@@ -1,6 +1,6 @@
 # Contributing to neoconstruct
 
-先阅读 [README.md](README.md) 了解项目定位与 API。
+先阅读 [README.md](README.md) 了解项目定位与快速开始。文档地图见 [docs/README.md](docs/README.md)；接口契约见 [docs/api/README.md](docs/api/README.md)；架构与设计见 [docs/architecture.md](docs/architecture.md)。
 
 ## 开发环境
 
@@ -19,11 +19,15 @@ src/              # Rust 业务代码（nodes / descriptors / ...）
 python/           # Python 用户面包（import neoconstruct 入口）
 tests/            # Python 单元 / 集成 / parity / 系统测试 + Rust 测试
 bench/            # 性能基准套件（结果本地生成）
+docs/             # 文档地图：API 参考、架构/设计、测试/验收、性能/限制
+skills/           # 随仓库提交的用户/AI 技能（neoconstruct-usage）
 ```
 
 > parity 测试对比的参考实现是 `PC_PYTHON` 指向的 venv 中 pip 安装的 `construct==2.10.70`。
 
 ## 本地构建与测试
+
+测试分层、运行方式与 CI 门槛见 [docs/testing.md](docs/testing.md)；什么算完成、变更检查清单见 [docs/acceptance-criteria.md](docs/acceptance-criteria.md)。
 
 Windows（PowerShell）：
 

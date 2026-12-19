@@ -57,9 +57,12 @@ assert Header.parse(b"\xCA\xFE\x01ABCD") == h
 
 ## 文档
 
-- 性能（基准数据与说明）：[docs/performance.md](docs/performance.md)
-- 功能覆盖清单与实现说明：[docs/features.md](docs/features.md)
-- 已知限制：[docs/limitations.md](docs/limitations.md)
+- 文档地图：[docs/README.md](docs/README.md)
+- API 参考：[docs/api/README.md](docs/api/README.md)（接口、支持/不支持、错误行为）
+- 架构与设计：[docs/architecture.md](docs/architecture.md)、[docs/design/](docs/design/)
+- 测试与验收：[docs/testing.md](docs/testing.md)、[docs/acceptance-criteria.md](docs/acceptance-criteria.md)
+- 使用技能：[`skills/neoconstruct-usage/SKILL.md`](skills/neoconstruct-usage/SKILL.md)（Cookbook、示例与易错点）
+- 性能：[docs/performance.md](docs/performance.md) · 功能覆盖：[docs/features.md](docs/features.md) · 已知限制：[docs/limitations.md](docs/limitations.md)
 - 基准套件：[`bench/`](bench/README.md)
 - 贡献指南：[`CONTRIBUTING.md`](CONTRIBUTING.md)（含开发流程与 Conventional Commits 提交规范）
 - 测试：[`tests/`](tests/)
