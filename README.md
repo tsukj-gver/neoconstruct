@@ -4,7 +4,7 @@
 >
 > 性能目标：**≥4x vs Python [construct](https://github.com/construct/construct) 2.10.70**（10x 为理想）。实测 555 个测量点平均 **11.98x**（parse 10.16x / build 13.99x），96.6% 达到 ≥4x 目标。
 
-neoconstruct 用 Rust 重写了 Python `construct` 库的内核：通过 [pyo3](https://pyo3.rs) 直接操作 CPython C API，parse/build 各只有**一次 FFI 边界穿越**，不在 Rust 侧引入中间表示层。用户面是声明式的 `@dataclass` 语法（mashumaro 风格），适合表达二进制协议、文件格式、网络报文。
+neoconstruct 用 Rust 重写了 Python `construct` 库的内核：通过 [pyo3](https://pyo3.rs) 直接操作 CPython C API。每次公共 `parse`/`build` 只进入 Rust 扩展一次；纯内置数据类型路径在 Rust 内直接完成，不把 dict/AST 作为跨层结果返回。用户回调（Adapter、`__post_init__`、Timestamp 等）与部分表达式求值仍会调用 Python/CPython API。用户面是声明式的 `@dataclass` 语法（mashumaro 风格），适合表达二进制协议、文件格式、网络报文。
 
 ```python
 from dataclasses import dataclass
@@ -28,7 +28,7 @@ assert Header.parse(b"\xCA\xFE\x01ABCD") == h
 
 - **声明式 API**：`@dataclass class X(StructMixin)` + `field(subcon)`，编译在 `__init_subclass__` 自动触发
 - **parse/build 对称**：parse 把字节变对象，build 把对象变字节
-- **字段名直接引用**：`Bytes(n)` 中 `n` 直接指向同 Struct 中已声明的字段；表达式编译为 Rust VM 指令，运行时零 FFI
+- **字段名直接引用**：`Bytes(n)` 中 `n` 直接指向同 Struct 中已声明的字段；表达式编译为 Rust VM 指令，运行时在 Rust 内求值（字段值读取仍经 CPython C API）
 - **三种字段模式**：`field`（读写）/ `rfield`（只读，自动算）/ `wfield`（只写，padding/reserved）
 - **全场景高性能**：从 3 字段小 Struct 到 10000 元素 Array，均显著快于纯 Python 实现
 
@@ -40,7 +40,7 @@ assert Header.parse(b"\xCA\xFE\x01ABCD") == h
 pip install neoconstruct
 ```
 
-从源码构建需要 Rust 工具链（stable）与 [maturin](https://github.com/PyO3/maturin)，环境要求 CPython 3.10–3.13（无 abi3，每个 Python 版本独立 wheel）：
+从源码构建需要 Rust 工具链（stable）与 [maturin](https://github.com/PyO3/maturin)（≥1.9.4），环境要求 CPython 3.10–3.13（无 abi3，每个 Python 版本独立 wheel）：
 
 ```bash
 maturin build --release
@@ -160,5 +160,5 @@ parity / system 测试需要两个 Python 解释器，通过环境变量指定�
 ## 致谢
 
 - [construct](https://github.com/construct/construct)（Python 原版，参考实现与性能基线）
-- [pydantic-core](https://github.com/pydantic/pydantic-core)（pyo3 + 零中间表示层架构参考）
+- [pydantic-core](https://github.com/pydantic/pydantic-core)（pyo3 直接操作 Python 对象的架构参考）
 - [mashumaro](https://github.com/Fatal1ty/mashumaro)（`@dataclass` 声明式 API 参考）
