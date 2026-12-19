@@ -33,20 +33,20 @@ for _key in list(sys.modules):
 
 # ===== 路径常量（供 fixture 与 helper 复用） =====
 _TESTS_DIR = Path(__file__).resolve().parent
-_PROJECT_ROOT = _TESTS_DIR.parent                  # neoconstruct/
-_CRS_PYTHON_DIR = _PROJECT_ROOT / "python"         # neoconstruct/python/
+_PROJECT_ROOT = _TESTS_DIR.parent                  # 项目根
+_CRS_PYTHON_DIR = _PROJECT_ROOT / "python"         # python/
 
 # 子进程隔离用的 venv 解析（现行约定，详见仓库 README「测试环境变量」小节）：
 #   1. 环境变量 CRS_PYTHON / PC_PYTHON（CI 与换机覆盖用）
-#   2. 项目内 venv：neoconstruct/.venv（neoconstruct 扩展）与
-#      neoconstruct/.venv-pc（原版参考 construct==2.10.70）
+#   2. 项目根 venv：.venv（neoconstruct 扩展）与
+#      .venv-pc（原版参考 construct==2.10.70）
 #   3. sys.executable（最后手段，仅当该解释器已装对应包时可用）
 
 
 def _venv_python(venv_name: str) -> Path | None:
     """返回项目内 venv 的 python 可执行文件路径（兼容 Windows / POSIX 布局）。
 
-    venv_name 为 neoconstruct/ 下的 venv 目录名（如 ``.venv``）；目录不存在
+    venv_name 为项目根下的 venv 目录名（如 ``.venv``）；目录不存在
     或未找到 python 可执行文件时返回 None（由调用方走后续 fallback）。
     """
     venv_dir = _PROJECT_ROOT / venv_name
@@ -61,7 +61,7 @@ def _venv_python(venv_name: str) -> Path | None:
 
 @pytest.fixture(scope="session")
 def crs_python_dir() -> str:
-    """neoconstruct/python/ 目录绝对路径（子进程 sys.path 注入用）。"""
+    """python/ 目录绝对路径（子进程 sys.path 注入用）。"""
     return str(_CRS_PYTHON_DIR)
 
 
@@ -71,7 +71,7 @@ def rs_python() -> str:
 
     解析顺序：
       1. 环境变量 CRS_PYTHON（CI 覆盖用）
-      2. 项目内 venv neoconstruct/.venv
+      2. 项目根 venv .venv
       3. fallback sys.executable（最后手段，可能两个 construct 冲突）
     """
     env = os.environ.get("CRS_PYTHON")

@@ -28,7 +28,7 @@ from neoconstruct import (
     field,
 )
 
-# 子进程脚本模板：注入 neoconstruct python 目录到 sys.path 最前部，
+# 子进程脚本模板：注入项目根 python/ 目录到 sys.path 最前部，
 # 执行敌意用例体；可 catch 的 ConstructError → 输出 CATCHABLE 正常退出。
 _CHILD_TEMPLATE = """\
 import sys

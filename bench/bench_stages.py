@@ -26,7 +26,7 @@ O(N²) 瓶颈消除后，Rust 内核每字段 ~234ns 仍远高于理论估算
 隔离策略
 --------
 两个 ``construct`` 同名包无法在同一进程共存：
-- 子进程 A：sys.path 注入 neoconstruct/python，跑测量点 1（Rust parse）
+- 子进程 A：sys.path 注入 python/，跑测量点 1（Rust parse）
   + 测量点 2-5（纯 Python 操作，不依赖 construct）
 - 子进程 B：默认 sys.path（site-packages 优先），跑测量点 6（Python construct）
 

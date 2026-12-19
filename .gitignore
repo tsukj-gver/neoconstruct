@@ -1,5 +1,5 @@
 # Rust
-neoconstruct/target/
+target/
 neoconstruct/Cargo.lock
 
 # DSH 本地 agent 配置
@@ -34,11 +34,11 @@ __pycache__/
 htmlcov/
 
 # Build artifacts
-neoconstruct/dist/
+dist/
 *.whl
 *.so
 *.dylib
 *.pdb
 
 # Benchmark local outputs
-neoconstruct/bench/results/
+bench/results/

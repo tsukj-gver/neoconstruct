@@ -37,7 +37,7 @@ Issues = "https://github.com/tsukj-gver/neoconstruct/issues"
 [tool.maturin]
 # Rust 扩展模块编译到 neoconstruct 包内（用户 import neoconstruct 而非直接加载扩展）。
 module-name = "neoconstruct._neoconstruct_core"
-# Python 包源码目录：neoconstruct/python/neoconstruct/。
+# Python 包源码目录：python/neoconstruct/。
 python-source = "python"
 # 显式启用 extension-module feature，避免在 cargo build/test 时
 # 因链接 Python 解释器导致测试编译失败。

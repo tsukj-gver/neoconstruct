@@ -38,7 +38,7 @@ NUMBER = 100_000
 # 重复测量次数（取中位数）
 REPEAT = 5
 
-# neoconstruct python/ 目录（用于 sys.path 操纵，让 neoconstruct 覆盖 site-packages）
+# 项目根 python/ 目录（用于 sys.path 操纵，让 neoconstruct 覆盖 site-packages）
 _CRS_PYTHON_DIR = str(
     Path(__file__).resolve().parent.parent / "python"
 )

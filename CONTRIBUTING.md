@@ -13,7 +13,6 @@
 Windows（PowerShell）：
 
 ```powershell
-cd neoconstruct
 python -m venv .venv
 .venv\Scripts\python -m pip install maturin pytest
 .venv\Scripts\python -m maturin develop --release
@@ -23,7 +22,6 @@ python -m venv .venv
 Linux / macOS：
 
 ```bash
-cd neoconstruct
 python -m venv .venv
 .venv/bin/python -m pip install maturin pytest
 .venv/bin/python -m maturin develop --release
@@ -33,7 +31,6 @@ python -m venv .venv
 Rust 检查：
 
 ```bash
-cd neoconstruct
 cargo fmt --all -- --check
 cargo clippy --release -- -D warnings
 cargo test
@@ -114,7 +111,7 @@ CI 中的 `Commit messages` job 会用 commitlint 校验 push 与 pull request �
 
 - 改动尽量聚焦，附上必要的测试与文档
 - 提交前运行相关测试与格式化/静态检查
-- 不要提交构建产物或本地生成物（见 `.gitignore`；benchmark 结果写入 `neoconstruct/bench/results/`，不纳入版本库）
+- 不要提交构建产物或本地生成物（见 `.gitignore`；benchmark 结果写入 `bench/results/`，不纳入版本库）
 - 除非明确说明，贡献代码按 MIT License 授权
 
 ## Commit 示例补充

@@ -131,7 +131,7 @@ def run_parity_case(
             必须定义 _make_case_rs / _make_case_py 两个函数（见模块 docstring 约定）
         rs_python: CRS venv python.exe（impl="rs" 时使用）
         py_python: PC venv python.exe（impl="py" 时使用）
-        crs_python_dir: neoconstruct/python/ 目录（sys.path 注入用）
+        crs_python_dir: python/ 目录（sys.path 注入用）
         extra_imports: 可选，注入到 case_definitions 之前的额外 import 语句
 
     返回：

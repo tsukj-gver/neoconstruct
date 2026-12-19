@@ -34,10 +34,15 @@ assert Header.parse(b"\xCA\xFE\x01ABCD") == h
 
 ## 安装
 
-需要 Rust 工具链（stable）与 Python ≥ 3.10。
+从 PyPI 安装：
 
 ```bash
-cd neoconstruct
+pip install neoconstruct
+```
+
+从源码构建需要 Rust 工具链（stable）与 [maturin](https://github.com/PyO3/maturin)，环境要求 CPython 3.10+（无 abi3，每个 Python 版本独立 wheel）：
+
+```bash
 maturin build --release
 pip install dist/*.whl
 ```
@@ -46,7 +51,7 @@ pip install dist/*.whl
 
 ## 性能
 
-基准套件位于 [`neoconstruct/bench/`](neoconstruct/bench/README.md)。运行结果写入 `neoconstruct/bench/results/`（本地生成，不纳入版本库）。
+基准套件位于 [`bench/`](bench/README.md)。运行结果写入 `bench/results/`（本地生成，不纳入版本库）。
 
 以下是此前一轮基准快照的统计（555 个测量点，逐点原始数据不随仓库分发；每点为相对基线 `construct==2.10.70` 的受控 A/B 实测）：
 
@@ -93,20 +98,20 @@ pip install dist/*.whl
 
 ## 文档
 
-- 包说明：[`neoconstruct/README.md`](neoconstruct/README.md)
-- 基准套件：[`neoconstruct/bench/README.md`](neoconstruct/bench/README.md)
-- 测试：[`neoconstruct/tests/`](neoconstruct/tests/)（含 4 个真实协议实现：Modbus RTU / CAN / IEC104 / IPv4，位于 [`neoconstruct/tests/system/`](neoconstruct/tests/system/)）
+- 基准套件：[`bench/README.md`](bench/README.md)
+- 测试：[`tests/`](tests/)（含 4 个真实协议实现：Modbus RTU / CAN / IEC104 / IPv4，位于 [`tests/system/`](tests/system/)）
 - 贡献指南：[`CONTRIBUTING.md`](CONTRIBUTING.md)（含开发流程与 Conventional Commits 提交规范）
 
 ## 目录结构
 
 ```
 .github/          # GitHub Actions：CI 与发布
-neoconstruct/     # Rust 内核 + Python 包源码（交付物）
-  ├── src/        # Rust 业务代码（nodes / descriptors / ...）
-  ├── python/     # Python 用户面包（import neoconstruct 入口）
-  ├── tests/      # Python 单元 / 集成 / parity / 系统测试 + Rust 测试
-  └── bench/      # 性能基准套件（结果本地生成）
+Cargo.toml        # Rust crate 清单（仓库根即项目根）
+pyproject.toml    # maturin / Python 包元数据
+src/              # Rust 业务代码（nodes / descriptors / ...）
+python/           # Python 用户面包（import neoconstruct 入口）
+tests/            # Python 单元 / 集成 / parity / 系统测试 + Rust 测试
+bench/            # 性能基准套件（结果本地生成）
 ```
 
 > parity 测试对比的参考实现是 `PC_PYTHON` 指向的 venv 中 pip 安装的 `construct==2.10.70`。
@@ -116,7 +121,6 @@ neoconstruct/     # Rust 内核 + Python 包源码（交付物）
 Rust 侧：
 
 ```bash
-cd neoconstruct
 cargo fmt --all -- --check
 cargo clippy --release -- -D warnings
 cargo test
@@ -125,7 +129,6 @@ cargo test
 Python 侧：
 
 ```bash
-cd neoconstruct
 python -m pytest tests/ -q
 ```
 
@@ -137,8 +140,8 @@ parity / system 测试需要两个 Python 解释器，通过环境变量指定�
 
 | 变量 | 指向 | 用途 |
 |------|------|------|
-| `PC_PYTHON` | 安装了 `construct==2.10.70` 的 venv 的 python.exe | parity 测试的参考实现（推荐 `neoconstruct/.venv-pc`） |
-| `CRS_PYTHON` | 安装了 neoconstruct 扩展的 venv 的 python.exe | system 测试的 neoconstruct 实现（推荐 `neoconstruct/.venv`） |
+| `PC_PYTHON` | 安装了 `construct==2.10.70` 的 venv 的 python.exe | parity 测试的参考实现（推荐 `.venv-pc`） |
+| `CRS_PYTHON` | 安装了 neoconstruct 扩展的 venv 的 python.exe | system 测试的 neoconstruct 实现（推荐 `.venv`） |
 
 未设置时回退 `sys.executable`（仅当该解释器已装对应包时可用）。换机运行测试前必须设置，否则 system parity 会因找不到参考实现而失败。`CRS_PYTHON` 为历史沿用名，指向 neoconstruct 测试环境；`PC_PYTHON` 指向参考实现 construct 环境。
 
@@ -146,7 +149,7 @@ parity / system 测试需要两个 Python 解释器，通过环境变量指定�
 
 - 已实现 100 多个构造器，4 个真实协议系统测试通过
 - 基线版本：Python `construct==2.10.70`
-- 许可：MIT
+- 许可：MIT（见 [LICENSE](LICENSE)）
 
 ## 致谢
 

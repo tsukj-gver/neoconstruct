@@ -18,15 +18,15 @@ from pathlib import Path
 # 路径常量（与 tests/conftest.py 保持一致）
 # ---------------------------------------------------------------------------
 
-_TEST_DIR = Path(__file__).resolve().parent          # neoconstruct/tests/system
-_PROJECT_ROOT = _TEST_DIR.parent.parent              # neoconstruct/
-_CRS_PYTHON_DIR = _PROJECT_ROOT / "python"           # neoconstruct/python/
+_TEST_DIR = Path(__file__).resolve().parent          # tests/system
+_PROJECT_ROOT = _TEST_DIR.parent.parent              # 项目根
+_CRS_PYTHON_DIR = _PROJECT_ROOT / "python"           # python/
 
 
 def _venv_python(venv_name: str) -> Path | None:
     """返回项目内 venv 的 python 可执行文件路径（兼容 Windows / POSIX 布局）。
 
-    venv_name 为 neoconstruct/ 下的 venv 目录名；未找到时返回 None
+    venv_name 为项目根下的 venv 目录名；未找到时返回 None
     （由调用方走后续 fallback）。
     """
     venv_dir = _PROJECT_ROOT / venv_name
@@ -47,7 +47,7 @@ def get_rs_python() -> str:
 
     解析顺序（与 tests/conftest.py 的 ``rs_python`` fixture 一致）：
       1. 环境变量 CRS_PYTHON（路径存在时优先）
-      2. 项目内 venv neoconstruct/.venv
+      2. 项目根 venv .venv
       3. sys.executable（最后手段，可能两个 construct 冲突）
     """
     env = os.environ.get("CRS_PYTHON")
@@ -72,7 +72,7 @@ def get_py_python() -> str:
 
 
 def get_crs_python_dir() -> str:
-    """neoconstruct/python/ 目录。"""
+    """python/ 目录。"""
     return str(_CRS_PYTHON_DIR)
 
 

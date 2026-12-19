@@ -53,7 +53,7 @@ from _helpers.stats import speedup_ratio
 # ---------------------------------------------------------------------------
 # venv 解析（与 bench_struct.py 一致：环境变量 > 项目内 .venv/.venv-pc > sys.executable）
 # ---------------------------------------------------------------------------
-_PROJECT_ROOT = _BENCH_DIR.parent  # neoconstruct/
+_PROJECT_ROOT = _BENCH_DIR.parent  # 项目根
 _DEFAULT_RS_PYTHON = _PROJECT_ROOT / ".venv"     # neoconstruct 扩展 venv
 _DEFAULT_PY_PYTHON = _PROJECT_ROOT / ".venv-pc"  # 原版参考 venv（construct==2.10.70）
 _CRS_PYTHON_DIR = str(_BENCH_DIR.parent / "python")

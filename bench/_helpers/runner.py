@@ -102,7 +102,7 @@ class BenchRunner:
         参数：
             rs_python: CRS venv python.exe（impl="rs" 时使用）
             py_python: PC venv python.exe（impl="py" 时使用）
-            crs_python_dir: neoconstruct/python/ 目录（sys.path 注入用）
+            crs_python_dir: python/ 目录（sys.path 注入用）
             config: BenchConfig 实例，None 用默认值
         """
         self.rs_python = rs_python

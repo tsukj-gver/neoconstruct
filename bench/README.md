@@ -25,7 +25,7 @@ bench/
 ## 运行方式
 
 所有 bench 脚本需在能访问两个实现（neoconstruct 与原版 construct）的环境运行：
-- **neoconstruct**：通过 `neoconstruct/python/` 目录（sys.path 注入）
+- **neoconstruct**：通过 `python/` 目录（sys.path 注入）
 - **Python construct 2.10.70**：通过 site-packages（pip install construct==2.10.70）
 
 推荐用专门 venv（多数脚本已内置三级 venv 解析，见下节）：
@@ -58,7 +58,7 @@ bench 脚本默认把 JSON / Markdown / txt 报告写入 `bench/results/`。
 
 `bench_struct.py` / 集成基准脚本 / 复测脚本的 venv 解析顺序：
 1. 环境变量 `CRS_PYTHON` / `PC_PYTHON`（CI 覆盖用）
-2. 项目内 venv：`neoconstruct/.venv`（扩展）/ `neoconstruct/.venv-pc`（原版参考）
+2. 项目根 venv：`.venv`（扩展）/ `.venv-pc`（原版参考）
 3. fallback `sys.executable`（最后手段）
 
 bench_expr / bench_bitstream / bench_stages / bench_breakdown 4 个脚本保留

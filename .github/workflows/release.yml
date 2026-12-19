@@ -20,12 +20,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: neoconstruct
+          workspaces: .
 
       - name: Build sdist
         uses: PyO3/maturin-action@v1
         with:
-          working-directory: neoconstruct
           command: build
           args: --release --sdist --out dist
 
@@ -33,7 +32,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: sdist
-          path: neoconstruct/dist/*.tar.gz
+          path: dist/*.tar.gz
 
   # 多平台 wheel 矩阵（非 abi3：每个 Python 版本独立 wheel）
   wheels:
@@ -129,7 +128,6 @@ jobs:
       - name: Build wheel
         uses: PyO3/maturin-action@v1
         with:
-          working-directory: neoconstruct
           target: ${{ matrix.target }}
           args: --release --out dist --interpreter python${{ matrix.python-version }}
           sccache: true
@@ -139,7 +137,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: wheel-${{ matrix.platform }}-py${{ matrix.python-version }}
-          path: neoconstruct/dist/*.whl
+          path: dist/*.whl
 
   publish:
     name: Publish to PyPI

@@ -45,7 +45,7 @@ from _helpers.parity import (
 # ---------------------------------------------------------------------------
 # 解析顺序与 conftest.py 一致（详见 README「测试环境变量」）：
 #   环境变量 CRS_PYTHON / PC_PYTHON > 项目内 .venv / .venv-pc > sys.executable
-_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent  # neoconstruct/
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent  # 项目根
 
 
 def _resolve_venv_python(env_var: str, venv_name: str) -> str:

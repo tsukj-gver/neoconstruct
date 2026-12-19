@@ -52,7 +52,7 @@ NUMBER = 100_000
 # 重复测量次数（取中位数）
 REPEAT = 5
 
-# neoconstruct python/ 目录（用于 sys.path 操纵，让 neoconstruct 覆盖 site-packages）
+# 项目根 python/ 目录（用于 sys.path 操纵，让 neoconstruct 覆盖 site-packages）
 _CRS_PYTHON_DIR = str(
     Path(__file__).resolve().parent.parent / "python"
 )
@@ -70,8 +70,8 @@ _PYTHON_EXE = sys.executable
 # 输出一行 JSON 到 stdout。
 #
 # 两个 impl 的差异：
-# - 'rs'：sys.path 操纵让 neoconstruct/python 优先；用户面 API 是 @dataclass 类
-# - 'py'：sys.path 操纵移除 neoconstruct/python，使用 site-packages 的 Python 原版；
+# - 'rs'：sys.path 操纵让 python/ 优先；用户面 API 是 @dataclass 类
+# - 'py'：sys.path 操纵移除 python/，使用 site-packages 的 Python 原版；
 #         用户面 API 是 Bitwise/BitStruct/Struct 等构造器
 #
 # 各场景的用例定义（parse_data 和 build_input）在两个 impl 中保持语义等价。
@@ -93,13 +93,13 @@ _MEASURE_SCRIPT = textwrap.dedent(
     # ---- sys.path 操纵 ----
     # 关键：两个 impl 必须导入不同的 construct 包，sys.path 必须严格隔离。
     # 默认 sys.path 中 site-packages 在前（含 Python 原版 construct），
-    # neoconstruct/python 在后（通过 .pth 添加），需要显式重排。
+    # python/ 在后（通过 .pth 添加），需要显式重排。
     if IMPL == 'rs':
         # neoconstruct：强制移到 sys.path 最前（即使已存在也要重排）
         sys.path[:] = [p for p in sys.path if p != CRS_PYTHON_DIR]
         sys.path.insert(0, CRS_PYTHON_DIR)
     else:
-        # Python construct：确保 neoconstruct/python 不在 sys.path 中
+        # Python construct：确保 python/ 不在 sys.path 中
         sys.path[:] = [p for p in sys.path if p != CRS_PYTHON_DIR]
     # 清除已缓存的 construct 模块（防止父进程预导入的影响）
     for k in list(sys.modules):

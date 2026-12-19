@@ -45,19 +45,16 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: neoconstruct
+          workspaces: .
 
       - name: rustfmt
         run: cargo fmt --all -- --check
-        working-directory: neoconstruct
 
       - name: clippy
         run: cargo clippy --release -- -D warnings
-        working-directory: neoconstruct
 
       - name: cargo test
         run: cargo test
-        working-directory: neoconstruct
         env:
           PYO3_PYTHON: python
 
@@ -76,7 +73,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: neoconstruct
+          workspaces: .
 
       - uses: actions/setup-python@v5
         with:
@@ -88,7 +85,6 @@ jobs:
         run: |
           python -m venv .venv
           .venv/Scripts/python -m pip install maturin pytest
-        working-directory: neoconstruct
         shell: pwsh
 
       - name: Set up CRS venv (POSIX)
@@ -96,21 +92,18 @@ jobs:
         run: |
           python -m venv .venv
           .venv/bin/python -m pip install maturin pytest
-        working-directory: neoconstruct
         shell: pwsh
 
       - name: Build and install neoconstruct
         run: |
           .venv/Scripts/python -m maturin develop --release
         if: matrix.os == 'windows-latest'
-        working-directory: neoconstruct
         shell: pwsh
 
       - name: Build and install neoconstruct (POSIX)
         run: |
           .venv/bin/python -m maturin develop --release
         if: matrix.os != 'windows-latest'
-        working-directory: neoconstruct
         shell: pwsh
 
       # PC venv：安装原版 construct 2.10.70（parity 基线）
@@ -119,7 +112,6 @@ jobs:
           python -m venv .venv-pc
           .venv-pc/Scripts/python -m pip install "construct==2.10.70"
         if: matrix.os == 'windows-latest'
-        working-directory: neoconstruct
         shell: pwsh
 
       - name: Set up PC venv (POSIX)
@@ -127,21 +119,18 @@ jobs:
           python -m venv .venv-pc
           .venv-pc/bin/python -m pip install "construct==2.10.70"
         if: matrix.os != 'windows-latest'
-        working-directory: neoconstruct
         shell: pwsh
 
       - name: Run tests (Windows)
         if: matrix.os == 'windows-latest'
-        working-directory: neoconstruct
         env:
-          CRS_PYTHON: ${{ github.workspace }}\neoconstruct\.venv\Scripts\python.exe
-          PC_PYTHON: ${{ github.workspace }}\neoconstruct\.venv-pc\Scripts\python.exe
+          CRS_PYTHON: ${{ github.workspace }}\.venv\Scripts\python.exe
+          PC_PYTHON: ${{ github.workspace }}\.venv-pc\Scripts\python.exe
         run: .venv/Scripts/python -m pytest tests/ -q
 
       - name: Run tests (POSIX)
         if: matrix.os != 'windows-latest'
-        working-directory: neoconstruct
         env:
-          CRS_PYTHON: ${{ github.workspace }}/neoconstruct/.venv/bin/python
-          PC_PYTHON: ${{ github.workspace }}/neoconstruct/.venv-pc/bin/python
+          CRS_PYTHON: ${{ github.workspace }}/.venv/bin/python
+          PC_PYTHON: ${{ github.workspace }}/.venv-pc/bin/python
         run: .venv/bin/python -m pytest tests/ -q

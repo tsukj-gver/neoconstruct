@@ -968,7 +968,7 @@ impl ExceptionClasses {
 /// 必须在 [`crate::_neoconstruct_core`] 模块初始化函数中调用一次。多次调用幂等
 /// （后续调用因已初始化而立即返回 `Ok(())`）。
 ///
-/// 调用时机：`neoconstruct._errors` 已被 Python 侧 `neoconstruct/__init__.py` 导入
+/// 调用时机：`neoconstruct._errors` 已被 Python 侧 `python/neoconstruct/__init__.py` 导入
 /// （在 `_neoconstruct_core` 之前），因此可直接 `import`。
 ///
 /// # 错误
@@ -2081,7 +2081,7 @@ mod tests {
     /// 辅助：在 Python 中定义对齐生产 `_errors.py` 行为的异常层次。
     ///
     /// 与现有 [`build_test_classes`] 不同，本辅助在 ConstructError 上同时实现
-    /// `__init__` 与 `__str__`（与 `neoconstruct/python/construct/_errors.py:46-58` 一致），
+    /// `__init__` 与 `__str__`（与 `python/neoconstruct/_errors.py:46-58` 一致），
     /// 用于验证 fast-path 绕过 `__init__` 后 `__str__` 行为正确（依赖
     /// `self.path` + `self.message` 而非 `args`）。
     fn build_test_classes_aligned(py: Python<'_>) -> ExceptionClasses {

@@ -23,7 +23,7 @@
 隔离策略
 --------
 两个 ``construct`` 同名包无法在同一进程共存，因此用**子进程隔离**：
-- 子进程 A：sys.path 注入 neoconstruct/python，测各阶段
+- 子进程 A：sys.path 注入 python/，测各阶段
 - 子进程 B：默认 sys.path（site-packages 优先），测 Python 原版
 
 用法::
