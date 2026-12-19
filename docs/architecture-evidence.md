@@ -6,6 +6,8 @@
 
 本文的来源：原 `architecture.md` 附录 A（A.1–A.6，含 AR-01–AR-22、测量、as-built 依赖/违规边/R6 清单/失败探针）以及原三篇设计文档附录 A 的现状差距/证据/测量（设计正文保留设计级风险与开放问题）。**证据失效或目标变化时，先更新目标文档及 DEC，再刷新本文。**
 
+可执行的整改任务、阶段/依赖/验收与长期 issue 跟踪见 [architecture-remediation-plan.md](architecture-remediation-plan.md)（非规范规划；不改变本文证据或目标规范）。
+
 ## 文档地图
 
 | 证据部分 | 原来源 | 对应目标规范 |
