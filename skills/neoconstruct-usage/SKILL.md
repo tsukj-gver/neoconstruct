@@ -60,7 +60,7 @@ assert Header.parse(b"\xCA\xFE\x01ABCD") == h  # parse 结果与源对象相等
 - **位域**：`BitStructMixin` 的字段总 bit 数必须是 8 的倍数；`Padding(n)` 在 bit 域以 bit 计数。位含义随上下文变化时，保留原始整数字节并在 parse 后用对应 BitStruct 解码。
 - **长度前缀**：`Bytes(n)` 是字节数；`Array(n, ...)` 是元素数；`PrefixedArray(countfield, ...)` 的 `countfield` 是元素数；`Prefixed(lengthfield, ...)` 的 `lengthfield` 是子流字节数，`includelength=True` 时长度包含 `lengthfield` 自身。
 - **循环与终止**：`GreedyRange` 读到流结束，或某元素解析失败时回退并停止；`RepeatUntil(e > 5, ...)` 需要先声明 `e = rfield(Element())`，读到满足终止表达式的元素才停（不是 EOF 就优雅停止），且不接受 lambda。`StopIf(cond)` 用于提前停止当前 Struct/GreedyRange，不用于固定次数的 `Array`。
-- **自动值**：`Tell()`、`Computed(expr)`、`Checksum(...)` 等通常放 `rfield()`；当前版本 `rfield(Checksum(...))`、`rfield(Peek(...))` 也可用，`field()` 写法同样常见。`rfield` 字段不会出现在 `__init__` 中，源实例上未赋值，因此不要拿刚构造的源对象和 parse 出的对象比较含自动字段的整个 dataclass；比较字节或显式比较业务字段。注意 `field(Bytes(2))`/`field(Bytes(n))` 当前也会变成 keyword-only、默认 `None`（缺值到 build 才报错），不会自动产生零字节；而漏写 `@dataclass`、`InitVar`/带参 `__post_init__` 当前不会在类创建时被拦住。详见 [pitfalls.md](references/pitfalls.md)。
+- **自动值**：`Tell()`、`Computed(expr)`、`Checksum(...)` 等通常放 `rfield()`；当前版本 `rfield(Checksum(...))`、`rfield(Peek(...))` 也可用，`field()` 写法同样常见。`rfield` 字段不会出现在 `__init__` 中，源实例上未赋值，因此不要拿刚构造的源对象和 parse 出的对象比较含自动字段的整个 dataclass；比较字节或显式比较业务字段。`field(Bytes(2))` 等常量长度/计数字段是必填参数，不会自动产生零字节；`field(Bytes(n))` 等字段引用字段是 keyword-only、默认 `None`，缺值到 build 才报错。缺少 `@dataclass` 在首次 parse/build 以 `CompilationError` 拒绝；`InitVar`、带必需参数的 `__post_init__`、`slots=True` 在类定义期拒绝。详见 [pitfalls.md](references/pitfalls.md)。
 
 ## 常用 API 摘要
 
@@ -96,7 +96,7 @@ assert Header.parse(b"\xCA\xFE\x01ABCD") == h  # parse 结果与源对象相等
 4. **长度和终止语义别混**：`Prefixed` 的 length 是**字节**数（`includelength=True` 含长度字段自身），`PrefixedArray` 的 count 是**元素**数；`RepeatUntil` 的哨兵必须在元素上满足，否则 parse 抛 `StreamError`。位域总位数不是 8 的倍数会在 parse/build 报错；不足时用 `Padding(n)` 按 bit 补齐。
 5. **`Const` 的参数顺序是 `(value, subcon)`**，如 `Const(0x01, Int8ub)`；bytes 值可省略 subcon（自动推断 `Bytes(len(value))`），int 值必须显式给 subcon。更多症状与替代方案见 [pitfalls.md](references/pitfalls.md)。
 
-**当前已知问题（非承诺）**：精确 `ExplicitError`/`CancelParsing` 子类与 `KeyboardInterrupt`/`SystemExit` 不会保持控制流语义；`Select`/`Peek` 会吞程序错误且 `SelectError` 没有候选链；普通异常被包成 `GenericConstructError` 后 `__cause__` 为 `None`；表达式在六个映射/枚举/命名元组包装器中丢失；VM 32 槽只在运行期检查；动态类目前不能保证被 GC 回收。详见 [docs/api/known-issues.md](../../docs/api/known-issues.md)。
+**当前已知问题（非承诺）**：精确 `ExplicitError`/`CancelParsing` 子类与 `KeyboardInterrupt`/`SystemExit` 不会保持控制流语义；`Select`/`Peek` 会吞程序错误且 `SelectError` 没有候选链；普通异常被包成 `GenericConstructError` 后 `__cause__` 为 `None`；表达式在六个映射/枚举/命名元组包装器中丢失；VM 32 槽只在运行期检查。已修复项（声明协议校验、常量参数、GC 回收）见 known-issues 的 ✅ 标注。详见 [docs/api/known-issues.md](../../docs/api/known-issues.md)。
 
 ## 维护提示
 

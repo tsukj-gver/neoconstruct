@@ -334,7 +334,7 @@ Python 进程内有 `neoconstruct` Python 包（L1、L2a–L2c、L3 的 Python �
 |------|------|----------------|----------|
 | XC-01 | 错误模型 | 内部只返回 `ConstructError`（或直通宿主异常）；带 path 与 DataMismatch/Program/Control/Host/User 类别；用户回调经唯一 `call_user`；Explicit/Cancel 按子类型保真；BaseException 不包装/不吞；普通异常保留 cause；Select/Peek 只重试 DataMismatch 且 `SelectError` 带候选链；不得按消息子串分类 | [所有权设计](design/ownership-and-ffi.md)第 5、8 章；[API 参考](api/README.md)；DEC-06/09 |
 | XC-02 | 所有权与 GC | 跨调用保存值必须 owned；借用只在调用栈内；槽位由自身保活；GC 不可见强引用环必须消除或有 GC 协议；计划不持用户类强引用 | [所有权设计](design/ownership-and-ffi.md) |
-| XC-03 | 表达式作用域 | 每站点唯一；作用域编译期确定；字段引用是槽位；常量整数参数不是 ExprSite；对象读取与整数运算分离；按名读取与表达式共享可见性；VM 资源上限编译期检查 | [表达式设计](design/expressions.md)；DEC-04/13 |
+| XC-03 | 表达式作用域 | 每站点唯一；作用域编译期确定；字段引用是槽位；静态参数位上的常量整数参数不是 ExprSite（spec 声明的表达式型参数除外）；对象读取与整数运算分离；按名读取与表达式共享可见性；VM 资源上限编译期检查 | [表达式设计](design/expressions.md)；DEC-04/13 |
 | XC-04 | 单一事实源与穷尽 | 构造器事实只在 ConstructorSpec；节点元数据构造时产生；语义判断穷尽枚举或由 spec 派生；禁止第二份手写镜像与语义通配 | [描述符设计](design/descriptors-and-extensibility.md) |
 | XC-05 | 不变性与并发 | 计划只读；每次调用独立 Context/Stream/Path；计划多调用共享；GIL 下不并发访问 Python 对象 | 第 5–6 章；[所有权设计](design/ownership-and-ffi.md) |
 | XC-06 | 诊断与可观测性 | 错误定位到字段/站点/原因；path 可读；不得以吞异常实现容错；Select 失败带候选链；Probe 的 stdout 是已文档化契约（不列为缺陷） | [表达式设计](design/expressions.md)第 8 章；[所有权设计](design/ownership-and-ffi.md)第 5 章 |
@@ -359,7 +359,7 @@ Python 进程内有 `neoconstruct` Python 包（L1、L2a–L2c、L3 的 Python �
 | DEC-10 Context 单一权威、只读投影与回滚 | owned 槽位是编译消费者唯一权威；可见映射是只读投影；Adapter context 形态一致；Select/Peek 失败回滚 Stream 与 Context；按名读取与表达式同可见性。理由：防止实例值/表达式值不一致 | 弃 dict/槽位双权威、活 dict 写穿；代价是 API 语义收敛与回滚成本 | L6b、L6d、L7；Context/EnvFrame/投影/回滚；V-04/V-05；CN-03/04/05/07；QA-02/05/06；AC-ARCH-02/04/10 | 已接受 |
 | DEC-11 类型前向引用的产品决策（待决策） | 是否支持及语法待定。理由：当前无公开表达入口、lazy 生产不可达，不应作为承诺。决策前不得把延迟解析作为规范义务；若支持须先定义惰性语法、计划发布时间与单管线 AC；若不支持须删除机制/测试并修正文档 | 支持需新语法/单管线；不支持则删机制并修文档；继续保留死代码不采用 | L2a、L5a、L5b、L6b；lazy/UnresolvedReference 入口；V-07；CN-06/08/10；无已接受 AC，开放项见 evidence | 待决策 |
 | DEC-12 描述符独立执行：本基线不支持 | 本基线明确不支持任何描述符对象独立 parse/build；唯一入口是 StructMixin/BitStructMixin 的 parse/build，Adapter 仅嵌入后经 L7 回调。理由：消除 Adapter 独立/嵌入双语义 | 统一所有描述符独立编译成本高，保留双语义不采用；代价是清理文档/错误信息 | L1、L2c；描述符执行 API/文档契约；V-08；CN-01/06/08；QA-06/接口评审 | 已接受 |
-| DEC-13 常量整数参数不是 ExprSite | 编译期整型常量是静态参数，不生成 ExprProgram、不置 uses_expr/expr_derived、不改变字段默认值/必填性；只有字段引用/表达式 AST 才是站点。理由：避免常量把字段变成可选并触发整 Struct 表达式路径 | 弃“所有整数参数都编译为 Const 程序”；代价是常量/字段引用默认值矩阵测试 | L3、L4、L5b、L6；ExprSite/ValuePolicy/InitDefault/常量路径；V-03/V-04；CN-05/06/08；QA-04/07；AC-ARCH-05 | 已接受 |
+| DEC-13 常量整数参数不是 ExprSite | 长度/计数等静态参数位（如 `Bytes(length)`、`Array(count)`）上的编译期整型常量是静态参数，不生成 ExprProgram、不置 uses_expr/expr_derived、不改变字段默认值/必填性；只有字段引用/表达式 AST，或构造器 spec 明确声明的表达式型参数（如 `Default.value`、`Rebuild`/`Computed`/`Check.func`、`IfThenElse`/`StopIf.cond`、`Checksum.start/end`）上的常量，才构成站点（FR-EXPR-13）。理由：避免常量把字段变成可选并触发整 Struct 表达式路径 | 弃“所有整数参数都编译为 Const 程序”；代价是常量/字段引用默认值矩阵测试 | L3、L4、L5b、L6；ExprSite/ValuePolicy/InitDefault/常量路径；V-03/V-04；CN-05/06/08；QA-04/07；AC-ARCH-05 | 已接受 |
 | DEC-14 声明协议校验 | 编译期或首次使用前校验 @dataclass；InitVar、带参 __post_init__、不支持的 slots=True 以带原因错误拒绝；parse 绕过 __init__，只调用无参 __post_init__。理由：声明错误早可诊断 | 弃静默可用/仅运行期 TypeError；成本是负例测试与错误信息；不支持完整 InitVar 语义 | L2a、L3；字段声明/@dataclass 集成/编译校验；V-03/V-08；CN-06/07/08；QA-05/06 | 已接受 |
 | DEC-15 sizeof 与静态大小计算的 GIL 边界 | sizeof/大小计算接受 py/Context，或由 L5a/L5b 在计划构建期解析嵌套类型得 plan 级 static_size；无法确定时显式未知、不预分配；公共 sizeof API 另行决策。理由：嵌套 StructRef 大小自洽 | 弃无 GIL 签名/虚假预分配；代价是接口与基准工作 | L5a、L5b、L6；sizeof/static_size/预分配；V-04/V-06；CN-05；QA-01；AC-ARCH-07 | 已接受 |
 | DEC-16 CPython ABI 与 PyO3 策略 | 保持非 abi3，支持 CPython 3.10–3.13，每版本/平台独立 wheel，锁定验证过的 PyO3 0.22 系列；升级或转 abi3 须独立 DEC 与矩阵。理由：明示 wheel 矩阵、升级成本与 unsafe 热点 | 转 abi3 可缩小矩阵但需证明性能；追新 CPython 须单独评估；不把升级当顺手修改 | L5a、L6d、L7；CPython/ABI、wheel 容器、PyO3 依赖；V-02/V-07；CN-02/08/09；QA-01/08；AC-ARCH-06/07 | 已接受 |
@@ -409,7 +409,7 @@ Python 进程内有 `neoconstruct` Python 包（L1、L2a–L2c、L3 的 Python �
 | R-08 | 类型前向引用是开放决策；lazy 机制/测试与生产入口不匹配 | 误导/维护负担 | 按 DEC-11 先决策；不支持则删除并修文档，支持则先定义语法与单管线 AC | DEC-11 决策 |
 | R-09 | 错误语义收敛（isinstance 子类、BaseException、cause、Select 策略）改变既有行为 | 控制流被降级/兼容回归 | DEC-06/09 + 参数化测试 + API 变更评审 | 迁移/发布 |
 | R-10 | Context 双权威/Adapter 三形态/候选不回滚导致实例值与表达式值不一致 | 数据不一致/用户可观察差异 | DEC-10 的槽位权威、单一映射、候选回滚；parity 登记 | Context/Select 变更 |
-| R-11 | 常量整数参数被当表达式导致字段 Required→Optional、整 Struct 走表达式路径 | 默认值/性能/实例化行为变化 | DEC-13；常量 vs 字段引用默认值矩阵测试 | 编译/默认值迁移 |
+| R-11 | 静态参数位（长度/计数）的常量整数被当表达式导致字段 Required→Optional、整 Struct 走表达式路径 | 默认值/性能/实例化行为变化 | DEC-13；常量 vs 字段引用默认值矩阵测试 | 编译/默认值迁移 |
 | R-12 | 声明协议未校验导致静默或运行期失败 | 声明错误晚/不可诊断 | DEC-14 的编译/首次使用校验与负例测试 | 声明/装饰器变更 |
 | R-13 | sizeof 无 GIL、嵌套 StructRef 恒 Unknown、无公共 API，导致预分配说明不准确 | 性能宣称/能力缺失 | DEC-15 的 sizeof(py,ctx)/plan 级 static_size 设计；基准评估 | 性能/大小计算变更 |
 | R-14 | 性能/GC/异常穿透自动门禁与并发/重入尚未验证 | 回退/控制流缺陷无法阻断 | DEC-17 + QA/AC 门禁建设；现状见 evidence | 每个发布周期 |

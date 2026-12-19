@@ -104,7 +104,7 @@
 | FR-EXPR-10 | 若实现 `EvalView` overlay，它必须是只读、借用当前调用栈临时值的视图，不得存入计划/节点/Context/缓存或 Python 对象，不得逃逸本次求值；正确性不得依赖 overlay（必须有不使用它的 owned 路径）。 | 安全前提下可选优化；不把性能与正确性绑死 | 中 | 借用检查/生命周期审查；无 overlay 回退测试 |
 | FR-EXPR-11 | `uses_expr`、环境需求等必须由节点构造元数据汇总为 `PlanSummary`，不得依赖节点层手写 `has_expressions` 镜像清单；缺少站点程序/环境需求必须在编译期失败；用于语义决定的 `match` 不得用通配分支兜底。 | 漏接必须可检测，不产生运行期静默错误 | 高 | 元数据覆盖测试；新节点漏登记失败测试；穷尽 `match` 审查 |
 | FR-EXPR-12 | 编译期错误必须带字段与站点并拒绝非法程序；运行期错误必须为 `ExprFieldMissing`/`ExprType`/`ExprDivByZero`/`ExprOverflow` 等结构化类别（含字段 path 与站点），不得以 panic 或泛化错误掩盖；Python 异常类映射以[API 参考](../api/README.md)为准。 | 可诊断、可恢复、API 契约 | 高 | 错误类别/path/站点断言；panic-free 与异常映射测试 |
-| FR-EXPR-13 | 常量整型参数（如 `Bytes(2)`、`Array(2, X)`）是编译期静态参数，**不是 `ExprSite`**，不得生成 `ExprProgram`、不得置 `uses_expr`/`expr_derived`，也不得改变字段的必填性/默认值；只有字段引用/表达式 AST（或 spec 明确声明的表达式参数）才构成站点。 | 消除“常量参数意外 Optional/整 Struct 表达式路径”的语义副作用（DEC-13） | 高 | `Bytes(2)` 默认值/热路径/无表达式路径测试；常量 vs 字段引用矩阵 |
+| FR-EXPR-13 | 常量整型参数（如 `Bytes(2)`、`Array(2, X)`）是编译期静态参数，**不是 `ExprSite`**，不得生成 `ExprProgram`、不得置 `uses_expr`/`expr_derived`，也不得改变字段的必填性/默认值；只有字段引用/表达式 AST，或构造器 spec 明确声明的表达式型参数（`Default.value`、`Rebuild`/`Computed`/`Check.func`、`IfThenElse`/`StopIf.cond`、`Checksum.start/end`；`RepeatUntil.terminator` 走专门分支）上的常量，才构成站点。 | 消除“常量参数意外 Optional/整 Struct 表达式路径”的语义副作用（DEC-13） | 高 | `Bytes(2)` 默认值/热路径/无表达式路径测试；常量 vs 字段引用矩阵 |
 | FR-EXPR-14 | 同一字段内多个表达式消费者（包括不同包装器中的同类子构造器）必须各自保留自己的站点程序；任何包装器都不得因 builder 自行丢弃表达式数据而导致“表达式丢失”或把编译期缺失误报为用户未提供；被丢弃的表达式在编译期报错。 | 消除扁平键冲突与逐包装器 `&[]` 不对称（DEC-04） | 高 | 六类包装器（`Enum/FlagsEnum/Mapping/OneOf/NoneOf/NamedTuple`）内嵌 `Bytes(n)` 实参测试；同名双 `Bytes` 站点测试 |
 | FR-EXPR-15 | 表达式 VM 的资源上限（如最大栈槽/`max_stack`）必须在编译期校验；超过上限的合法 AST 必须在编译期以带字段/站点的 `CompilationError` 拒绝，不得延迟到 parse/build 才以 Generic 错误失败。 | 避免“能编译但必然运行期失败”的声明（DEC-04） | 高 | 深层嵌套表达式（如 40 层）编译期拒绝测试；边界值（允许的最大深度）通过测试 |
 
@@ -133,7 +133,7 @@
 | AC-EXPR-09 | Given `Switch` 的字符串 key 或 `Probe.into` 等对象消费者，When parse，Then 通过对象站点读取字段并与对应语义一致；对 `GetField` 做算术在编译期被拒绝。 | FR-EXPR-07 |
 | AC-EXPR-10 | Given 表达式出现缺槽、非整数、除零、溢出或非法移位，When 求值，Then 返回对应结构化错误并带 path/site，进程不 panic；Python 异常类别符合 API 参考。 | FR-EXPR-06、FR-EXPR-12 |
 | AC-EXPR-11 | Given 实现 `EvalView` 的版本，When 对临时绑定做求值并在求值后尝试复用/逃逸，Then 借用检查不允许逃逸；关闭 overlay 的 owned 路径仍满足 AC-EXPR-05/07。 | FR-EXPR-10、NFR-EXPR-02 |
-| AC-EXPR-12 | Given 一个 `Bytes(2)`/`Array(2, X)` 字段和一个 `Bytes(count)` 字段，When 编译并查看字段默认值/计划摘要，Then 常量参数不是站点、不产生 `ExprProgram`、字段保持常量路径与 Required；字段引用才产生站点并允许其输入默认值降低；`Bytes(2)` 不因常量而被设为 `kw_only/default=None`。 | FR-EXPR-13 |
+| AC-EXPR-12 | Given 一个 `Bytes(2)`/`Array(2, X)` 字段和一个 `Bytes(count)` 字段，When 编译并查看字段默认值/计划摘要，Then 常量参数不是站点、不产生 `ExprProgram`、字段保持常量路径与 Required；字段引用，以及 spec 声明的表达式型参数（如 `Default(…, 1)`、`Check(1)`、`IfThenElse(1, …)`）上的常量，产生站点（`Const` 程序）并允许其输入默认值降低；`Bytes(2)` 不因常量而被设为 `kw_only/default=None`。 | FR-EXPR-13 |
 | AC-EXPR-13 | Given 外层字段 `x` 与包装器（`Prefixed`/`Sequence` 等）内的 `Probe.into="x"`/`Checksum` 按名读取，When parse，Then 与表达式 `Bytes(x)` 使用同一父环境可见性：外层字段可读，越界/歧义在编译期报错，不静默 missing。 | FR-EXPR-07 |
 | AC-EXPR-14 | Given 需要超过 VM 栈槽上限的深层表达式（如 40 层嵌套）与处于上限内的表达式，When 编译，Then 前者在类定义/编译期得到带字段/站点的 `CompilationError`（不是编译成功后在 parse 才抛 Generic），后者正常。 | FR-EXPR-15 |
 | AC-EXPR-15 | Given `Enum`/`FlagsEnum`/`Mapping`/`OneOf`/`NoneOf`/`NamedTuple` 的 inner 含 `Bytes(n)`，When 编译并 parse/build，Then 表达式站点被子构造器保留并正确求值（或按规范明确拒绝），不得因 Rust builder 传 `&[]` 丢弃；`Select(Bytes(a), Bytes(b))` 等价的双站点场景不因同名 `length` 冲突。 | FR-EXPR-14 |
@@ -262,7 +262,7 @@ enum EvalContext<'a> {
 
 **编译流程（L3→L4→L5b）**
 
-1. L2a 收集字段并构造描述符参数；表达式参数（如 `Bytes(count)` 的 `count`）保留为字段引用/AST；常量整数参数（如 `Bytes(2)`）保留为静态参数，不创建站点（DEC-13）。
+1. L2a 收集字段并构造描述符参数；表达式参数（如 `Bytes(count)` 的 `count`）保留为字段引用/AST；静态参数位（长度/计数）的常量整数参数（如 `Bytes(2)`）保留为静态参数，不创建站点（DEC-13）；spec 声明的表达式型参数（`func`/`value`/`start`/`end`/`cond`）上的整型常量按站点降级为单条 `Const` 程序。
 2. L3 `ConstructorSpec` 给出站点：站点 ID、参数名、拥有字段、消费构造器、期望类型；子槽位声明决定嵌套表达式的遍历边界。
 3. L4 对每个站点收集 AST，解析字段引用为 `FieldId`/`SlotId` 并绑定到当前 `ExprEnv`（必要时父环境）；执行静态检查（FR-EXPR-02/03/04）；生成站点程序数据（op + env/site + 栈深）。
 4. L5b 校验程序（op 合法、栈深/类型、站点完整性、VM 资源上限），生成 `ExprProgram` 并嵌入节点；计算 `PlanSummary`。运行期只保存 `ExprProgram`；超过资源上限的程序在编译期以 `CompilationError` 拒绝。
@@ -294,14 +294,14 @@ enum EvalContext<'a> {
 - 所有可能溢出的操作必须 checked；不得静默回绕或依赖宿主语言未检查行为。
 - 类型检查在编译期决定“哪个 op 可用于哪个类型”（`GetInt` → i64 运算；`GetField` 不能进入算术）；运行期只做必要的值转换/检查。
 - **VM 资源上限**：VM 的栈槽/栈深上限是编译期约束（`max_stack` 必须不超过上限）；`validate_program` 必须在 L5b 检查并给出带字段/站点的 `CompilationError`，不得让超过上限的程序编译成功后运行期才抛 Generic。
-- **常量不是表达式**：`Bytes(2)` 的 `2` 是编译期静态参数，不产生 `ExprSite`/`ExprProgram`，不置 `uses_expr`，也不改变字段默认值/必填性（DEC-13）；只有字段引用/表达式 AST 才走本节的 VM。
+- **常量不是表达式**：`Bytes(2)` 的 `2` 是编译期静态参数，不产生 `ExprSite`/`ExprProgram`，不置 `uses_expr`，也不改变字段默认值/必填性（DEC-13）；走本节 VM 的是字段引用/表达式 AST，以及 spec 明确声明的表达式型参数（`Default.value`、`Rebuild`/`Computed`/`Check.func`、`IfThenElse`/`StopIf.cond`、`Checksum.start/end`）上的常量——后者编译为单条 `Const` 程序的站点。
 
 ### 7.5 边界条件
 - **字段数**：0 个字段合法；≥16 个字段仍必须正确；≥18 个字段且表达式引用最后字段必须工作，不得截断。槽位容量由编译期字段数决定；溢出存储仅按需增长。
 - **顺序/可见性**：同层后序字段引用在编译期拒绝；WO 字段不可引用；包装器子环境可读取父帧但不写回；嵌套结构无隐式外层引用；循环元素/下标仅在循环内可见。
 - **非法 AST/程序**：bool/float 常量、`/`、`**`、`and`/`or`、函数调用/属性访问在 AST 降级阶段（L4）拒绝；op 未知/栈深不足/程序与站点不匹配在 L5b 拒绝；空程序在求值时返回错误而不是 panic。
 - **资源上限**：超过 VM 栈槽/栈深上限的 AST 必须在编译期被拒绝（`CompilationError`，带站点）；允许的边界值必须通过。该上限属于规范资源约束，不能在解析阶段才以 Generic 错误出现。
-- **常量参数**：`Bytes(2)`/`Array(2, X)` 等常量参数不产生表达式站点/程序，不置 `expr_derived`，字段保持其静态参数语义；只有字段引用或表达式 AST 才建立站点并影响字段计划。任何“常量折叠后仍保留站点/可选默认”的实现都必须消除。
+- **常量参数**：`Bytes(2)`/`Array(2, X)` 等静态参数位上的常量不产生表达式站点/程序，不置 `expr_derived`，字段保持其静态参数语义；字段引用、表达式 AST，或 spec 声明的表达式型参数（`func`/`value`/`start`/`end`/`cond`，如 `Default(…, 1)`、`Check(1)`）建立站点并影响字段计划。任何“常量折叠后仍保留站点/可选默认”的实现都必须消除。
 - **运行时值**：槽位为 None/未设置；非整数导致 `ExprType`；`i64` 溢出/除零/非法移位分别报错；对象站点得到非对象值或消费者不匹配时返回对应结构化错误。
 - **循环临时值**：下标 >256、元素被 `discard` 丢弃后再被后置表达式读取，必须有 owned 生命周期或受约束 overlay 保活；循环结束/异常后槽位不得指向失效临时值；不得依赖 CPython 小整数缓存。
 - **用户回调与 Context**：`Adapter` 收到的 `context` 必须是形态一致、只读快照/投影语义的映射（不得因无表达式而为 `None`）；回调不能通过该映射直接写权威槽位或实例；直接改写的尝试不改变槽位/实例，也不得造成 UAF/随机读。若未来提供写入 API，它必须同时更新槽位与投影并参与回滚；`Select` 候选失败必须回滚 Stream 与 Context（DEC-10，见[所有权设计](ownership-and-ffi.md)）。
@@ -344,7 +344,7 @@ enum EvalContext<'a> {
 - 槽位存储：前 16 个内联（避免热路径堆分配），超出放溢出 `Vec`；字段数不截断。每个 `ExprProgram` 预计算 `max_stack`；求值用小栈（无需每 op 扩容）。
 - 热路径禁止：Python `eval`、字段名字符串查找、Python dict 当权威值存储、每次求值一次 Python 堆分配。
 - 引用计数成本：owned 槽位每次写入/替换需 clone/drop（见所有权设计）；这是正确性的代价，接受为基线。`EvalView` 仅在基准证明必要时作为可选优化，不得使正确性依赖它。
-- 常量参数：`Bytes(2)` 等常量构造器参数不得生成 `ExprProgram`/占位站点或触发表达式路径；`uses_expr` 只反映真正的字段引用/表达式站点，从而不把常量字段默认值降为 Optional，也不为整个 Struct 初始化表达式环境。
+- 常量参数：`Bytes(2)` 等静态参数位上的常量不得生成 `ExprProgram`/占位站点或触发表达式路径；`uses_expr` 只反映字段引用/表达式 AST 站点与 spec 声明的表达式型参数站点，从而不把常量字段默认值降为 Optional，也不为整个 Struct 初始化表达式环境。
 - 批量/循环：循环绑定使用 RAII 且避免不必要的整份环境复制；对大型循环的表达式求值应可通过基准测量。性能门槛/测量口径见[性能](../performance.md)与[基准套件](../../bench/README.md)；实测数据不进规范正文（见[实现证据](../architecture-evidence.md)）。
 
 ## 11. 安全与可靠性
@@ -396,7 +396,7 @@ enum EvalContext<'a> {
 | R-EXPR-04 | 未来需要浮点/大整数/更多类型时 i64 VM 的扩展方式未定 | 泛化能力 | 明确当前非目标；新增类型须评估 op/站点/错误/性能，不静默转换 | 新需求提出时 |
 | R-EXPR-05 | 表达式站点与构造器注册表迁移不同步 | 编译期错误或漏接 | 单一 `ConstructorSpec` 元数据 + 注册表覆盖测试；禁止双源 | 新增/迁移构造器时 |
 | R-EXPR-06 | 运行期对象消费者或 `EvalView` 可能让 Python 引用生命周期复杂化 | 安全/GC | 站点只持有 owned 引用/受约束借用；遵循所有权设计；测试覆盖 | 实现/评审时 |
-| R-EXPR-07 | 常量参数/默认值语义变更（`Bytes(2)` 不再是表达式派生）可能改变旧实例化行为或与历史测试期望不一致 | 兼容性/默认值 | DEC-13；常量 vs 字段引用矩阵；兼容性登记与 API 评审 | 编译/默认值实现迁移时 |
+| R-EXPR-07 | 常量参数/默认值语义变更（`Bytes(2)` 不再是表达式派生，而 `Default(…, 1)` 等 spec 表达式型参数保留站点）可能改变旧实例化行为或与历史测试期望不一致 | 兼容性/默认值 | DEC-13；常量 vs 字段引用矩阵；兼容性登记与 API 评审 | 编译/默认值实现迁移时 |
 | R-EXPR-08 | 站点 ID/包装器透传迁移期间新旧路径并存，`&[]` 类知识不对称可能局部残留 | 表达式丢失/串用 | 构造器 spec 声明子站点与透传策略；六类包装器回归；迁移完成即删旧路径 | 构造器注册表迁移期间 |
 | R-EXPR-09 | VM 资源上限（栈槽）若只运行期检查，会导致“合法声明、parse 才失败”；上限调整可能误拒旧表达式 | 可用性/性能 | 编译期检查并给出带站点错误；记录上限边界与允许深度；变更上限按 API/性能评审 | 深层表达式/上限调整 |
 | R-EXPR-10 | Context 只读投影 + 候选回滚 + 按名外层可见性改变旧行为（与上游/旧文档可能不同） | 兼容性/性能 | DEC-10；回滚/context 形态/可见性测试；parity 分歧登记与 API 文档同步；回滚成本评估 | Context/Select 实现与发布 |

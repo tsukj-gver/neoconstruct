@@ -25,7 +25,7 @@ assert p.build() == b"\x05"        # Computed 不写字节
 
 ### 1.2 普通字段缺少实参/自动值
 
-- `field(Subcon)` 在没有表达式程序时通常是实例必填；未给值时 dataclass 实例化可能直接 `TypeError`。要可选，可显式 `field(Subcon, default=...)`（会自动变 `kw_only=True`）。**但 `field(Bytes(2))`/`field(Bytes(n))` 当前走表达式程序：kw_only、默认 `None`，实例化可省，缺值到 build 才报 `FieldValueMissingError`**，不会自动生成字节；`Bytes(2)` 还会让整个 Struct 走表达式 context 路径。
+- `field(Subcon)` 在没有表达式程序时通常是实例必填；未给值时 dataclass 实例化可能直接 `TypeError`。要可选，可显式 `field(Subcon, default=...)`（会自动变 `kw_only=True`）。**`field(Bytes(n))` 等字段引用字段走表达式程序：kw_only、默认 `None`，实例化可省，缺值到 build 才报 `FieldValueMissingError`**；`field(Bytes(2))` 等常量长度/计数字段是必填参数，不会自动生成字节。`Default(Byte, 1)` 等常量折叠为默认值 `1`；`If(1, …)`、`Checksum(..., start=0, end=2)` 等 spec 表达式型参数保留站点、默认 `None`。
 - 值提供字段的隐式初值不是统一 `None`：`Const` 的不可变常量以及常量折叠的 `Default`/`Rebuild`/`Computed` 可能直接带默认值；表达式型 `Default`/`Rebuild`/`Computed`、`Padding`、`Peek`、`Tell` 等通常为 `None`。**推荐**自动/控制字段用 `rfield()`，这样不会在构建对象上留下与 parse 结果不同的虚拟字段。
 - `wfield()` 会消费字节但 parse 不保存属性；拿它做 padding/reserved 时，别期望 parse 后能读到值。
 
@@ -56,10 +56,10 @@ class Child(Base): ...
 
 完整三种形态与探针结果见 [docs/api/known-issues.md](../../../docs/api/known-issues.md#context)。
 
-### 1.7 ⚠️ 漏写 `@dataclass` / `InitVar` 不会在编译期被拦住
+### 1.7 声明协议错误会被明确拒绝
 
-- 漏写 `@dataclass`：当前类仍可能静默编译，`parse`/`build` 可用，但没有生成的 `__init__`/`repr`/`eq`，`P(x=5)` 会 `TypeError`，字段属性是 `dataclasses.Field`。这不是支持模式，始终加 `@dataclass`。
-- `@dataclass` 里用 `InitVar` 或写带参 `__post_init__(self, arg)`：parse 直接填字段后**无参**调用 `__post_init__()`，运行期报 `GenericConstructError`（包装 `TypeError: missing ... positional argument`）；类创建时没有提示。请用无参 `__post_init__` 或 `rfield(Computed(...))`。
+- 漏写 `@dataclass`：类定义仍成功，但首次 `parse`/`build` 报带原因的 `CompilationError`（消息含 `缺少 @dataclass`）；作为嵌套字段时在外层类编译期拒绝。类没有生成的 `__init__`/`repr`/`eq`。始终加 `@dataclass`。
+- `@dataclass` 里用 `InitVar`（含字符串注解）、写带必需参数的 `__post_init__(self, arg)`（含 `staticmethod`/`classmethod`），或 `slots=True`/手写 `__slots__`：类定义期报带原因的 `CompilationError`。parse 直接填字段后**无参**调用 `__post_init__()`；带默认值参数、`*args`/`**kwargs` 的写法可用。请用无参 `__post_init__` 或 `rfield(Computed(...))`。
 - 没有公共 `sizeof`；含嵌套 `StructMixin` 时内部静态大小不可用（没有基于它的构建预分配），不影响 parse/build 正确性。详见 [known-issues.md](../../../docs/api/known-issues.md#vm-and-declarations)。
 
 ## 2. 表达式与作用域
@@ -205,7 +205,7 @@ crc: bytes = rfield(Checksum(Bytes(2), fn, start=body_start, end=body_end))
 
 ## 7. Enum / Mapping / Union / Select
 
-- **Enum**：未知整数 parse 返回整数 fallback（不报错），未知标签 build 抛 `MappingError`；**Mapping** 无 fallback，未知值/对象都抛 `MappingError`。**⚠️ `Enum`/`Mapping`（以及 `FlagsEnum`/`OneOf`/`NoneOf`/`NamedTuple`）的 inner 当前不能携带表达式**：`Enum(Bytes(n))` 会报误导性的“no expression program”；只能放常量 inner。内部 `EnumInteger*` 有两份定义，未导出，不要依赖。
+- **Enum**：未知整数 parse 返回整数 fallback（不报错），未知标签 build 抛 `MappingError`；**Mapping** 无 fallback，未知值/对象都抛 `MappingError`。**⚠️ `Enum`/`Mapping`（以及 `FlagsEnum`/`OneOf`/`NoneOf`/`NamedTuple`）的 inner 当前不能携带表达式**：`Enum(Bytes(n))` 会报误导性的“no expression program”；只能放常量 inner。内部 `EnumInteger*` 未导出，不要依赖。
 - **FlagsEnum**：parse 返回全键 bool dict；build 支持部分键 dict、整数或 `"A\|B"` 字符串；未知标签抛 `MappingError`。`*merge` 只展开 dict，传 IntEnum 类不会得到 flags（当前限制）；inner 表达式会丢失。
 - **Union**：parse 从回退点（fallback）对每个视角都尝试解析并把**所有命名视角**写入 dict；`parsefrom=None` 时流停在回退点（后续字段会从同一点继续读），`parsefrom=int`（视角索引）或 `str`（视角名）时流前进到该视角消费后的位置；越界/未知视角会 `UnionError`。build 接收 dict，按 dict 中第一个命中的命名 subcon 写出；没有命中名 `UnionError`。为让 parse→build 可预测，使用**关键字命名视角**（如 `Union(None, raw=Bytes(4), num=Int32ub)`）；匿名位置视角不会自动成为可寻址的名字。`Union` **分支内部**的表达式可以读外层字段；只有 `parsefrom` 不接受表达式。
 - **Select**：候选按顺序尝试，首个成功即返回；全部失败 `SelectError`（**没有候选错误列表/原因链**）。只有**精确的** `ExplicitError` 才透传；它的用户子类、`CancelParsing`、普通异常、程序错误、`KeyboardInterrupt`/`SystemExit` 都会被当作候选失败吞掉。失败候选的 context 修改不回滚；多个不同同名表达式消费者（如 `Select(Bytes(a), Bytes(b))`）会编译失败。要避免短候选（如单字节 `Byte`）抢先匹配，把更具体/更长的候选放前面。见 [known-issues.md](../../../docs/api/known-issues.md#exceptions)。

@@ -4,7 +4,7 @@
 
 本文按当前仓库的公开 API 整理。用户入口是 `@dataclass` 的 `StructMixin` 子类：`Cls.parse(data)` / `instance.build()`。**多数描述符对象本身没有 `.parse()`/`.build()`**（`Adapter` 只在其 subcon 自身有这两个方法时可独立调用）；请把它们放进 Struct 字段，不要照搬 Python construct 的独立描述符调用。
 
-> **⚠️ 当前已知问题（非承诺）**：表达式在 `Enum`/`FlagsEnum`/`Mapping`/`OneOf`/`NoneOf`/`NamedTuple` 的 inner 丢失、精确类异常子类/BaseException、Context 快照与不回滚、VM 32 槽仅在运行期报错、漏 `@dataclass` 静默、`Bytes(2)` 默认 `None` 等见仓库 [docs/api/known-issues.md](../../../docs/api/known-issues.md)。这份速查以常规可用路径为主，遇到边界先核对那里。
+> **⚠️ 当前已知问题（非承诺）**：表达式在 `Enum`/`FlagsEnum`/`Mapping`/`OneOf`/`NoneOf`/`NamedTuple` 的 inner 丢失、精确类异常子类/BaseException、Context 快照与不回滚、VM 32 槽仅在运行期报错等见仓库 [docs/api/known-issues.md](../../../docs/api/known-issues.md)（已修复项以 ✅ 标注）。这份速查以常规可用路径为主，遇到边界先核对那里。
 
 ## 1. 声明结构：字段模式与值语义
 
@@ -29,9 +29,9 @@ class Packet(StructMixin):
 
 补充规则：
 
-- 必须同时写 `@dataclass` 和继承 `StructMixin`（位域用 `BitStructMixin`）。**⚠️ 漏 `@dataclass` 当前不会在类创建/解析时被强制拒绝**：类可能可 parse/build，但没有生成的 `__init__`/`repr`/`eq`，`Cls(...)` 会 `TypeError`。不要依赖这种静默降级。
-- 值提供字段的隐式初值不是统一 `None`：`Const` 的不可变标量及常量折叠的 `Default`/`Rebuild`/`Computed` 可带具体默认值；表达式型 `Default`/`Rebuild`/`Computed`、`Padding`、`Peek`、`Tell` 等通常为 `None`；`Bytes(2)` 这种常量长度也会走表达式程序，变成 `kw_only=True, default=None`，缺值到 build 才报错。推荐自动/控制字段用 `rfield()`：不进入 `__init__`，也不会在源实例上与 parse 结果产生虚假差异。完整表见仓库 `docs/api/struct.md#value-resolution`。
-- **⚠️ `InitVar` / 带参 `__post_init__` 不支持**：parse 在填充后无参调用 `__post_init__()`；带额外参数时到运行期才得到 `GenericConstructError`（包装 `TypeError`），类定义时没有提示。
+- 必须同时写 `@dataclass` 和继承 `StructMixin`（位域用 `BitStructMixin`）。缺少 `@dataclass` 时首次 `parse`/`build` 以带原因的 `CompilationError` 拒绝；类没有生成的 `__init__`/`repr`/`eq`。
+- 值提供字段的隐式初值不是统一 `None`：`Const` 的不可变标量及常量折叠的 `Default`/`Rebuild`/`Computed` 可带具体默认值；表达式型 `Default`/`Rebuild`/`Computed`、`Padding`、`Peek`、`Tell` 等通常为 `None`；`Bytes(2)` 等常量长度/计数字段是必填；`Bytes(n)` 字段引用字段为 `kw_only=True, default=None`，缺值到 build 才报错。推荐自动/控制字段用 `rfield()`：不进入 `__init__`，也不会在源实例上与 parse 结果产生虚假差异。完整表见仓库 `docs/api/struct.md#value-resolution`。
+- **`InitVar` / 带必需参数的 `__post_init__` / `slots=True` 不支持**：parse 在填充后无参调用 `__post_init__()`；这些写法在类定义期报带原因的 `CompilationError`；带默认值参数或 `*args`/`**kwargs` 的 `__post_init__` 可用。
 - `rfield()` 的属性在从字节 parse 之前可以是 `None`。例如 `Frame(address=1, ...)` 刚构造时 `crc` 是 `None`，`Frame.parse(built)` 的 `crc` 才是算出的值，二者整个 dataclass 不相等；请比较 `built`/`parsed.build()` 或具体业务字段。
 - `field(subcon, context=...)` / `rfield(..., context=...)` / `wfield(..., context=...)` 当前**不支持注入**，类定义时抛 `CompilationError`，不要依赖这个保留参数。
 - 不要继承另一个用户定义的 Struct 子类：会抛 `CompilationError`。需要复用结构时用**字段嵌套**（`field(ChildStruct)`）或把公共字段提升到同层。
@@ -78,7 +78,7 @@ class P(StructMixin):
 | `Aligned(modulus, subcon, pattern=b"\x00")` | 每个字段对齐到 `modulus` 字节边界；补 `pattern`（1 字节）。 |
 | `AlignedStruct(modulus, **fields)` | 每字段自动包 `Aligned(modulus, ...)` 的动态 dataclass 类。 |
 | `NamedTuple(tuplename, tuplefields, subcon)` | 将支持的子结构结果包装为 namedtuple；字段参数与 inner 类型需符合实现约定。**⚠️ inner 的表达式程序当前会丢失**，inner 只能用常量长度/无表达式消费者。 |
-| `CompiledSchema` | 编译产物对象，通常无需手工构造；定义类时生成。 |
+| `CompiledSchema` | 编译产物对象，通常无需手工构造；定义类时生成；参与 GC 跟踪，类被回收后仅持 schema 调用内部方法会抛 `UnresolvedReferenceError`。 |
 
 ### Primitives（整数、浮点、字节、变长整数）
 
@@ -160,7 +160,7 @@ class P(StructMixin):
 
 | 名称 | 说明 |
 |------|------|
-| `Enum(subcon, *merge, **mapping)` | 整数与标签字符串互映。parse 命中返回标签字符串（`EnumIntegerString`，`int(x)` 可取原值），未命中整数返回 `EnumInteger` fallback；build 接受标签或整数，未知标签 `MappingError`。**⚠️ inner 表达式程序会丢失**（如 `Enum(Bytes(n))` 报误导错误）；仅常量 inner 可靠。内部两个类型当前有重复定义，未导出，不要依赖。 |
+| `Enum(subcon, *merge, **mapping)` | 整数与标签字符串互映。parse 命中返回标签字符串（`EnumIntegerString`，`int(x)` 可取原值），未命中整数返回 `EnumInteger` fallback；build 接受标签或整数，未知标签 `MappingError`。**⚠️ inner 表达式程序会丢失**（如 `Enum(Bytes(n))` 报误导错误）；仅常量 inner 可靠。内部类型未导出，不要依赖。 |
 | `FlagsEnum(subcon, *merge, **flags)` | 按位 flags。parse 返回含全部 flag 键的 bool dict；build 接受全量/部分键 dict、int，或用竖线连接多个 flag 名的字符串（如 READ 与 WRITE 的竖线串）；未知标签 `MappingError`。`*merge` 只展开 dict，IntEnum 类不展开。**⚠️ inner 表达式程序会丢失**。 |
 | `Mapping(subcon, mapping)` | 通用 `{整数值: 任意对象}` 双向映射；parse 保持对象同一性，build 用反向映射；没有 Enum 的整数 fallback，两侧未命中都 `MappingError`。**⚠️ inner 表达式程序会丢失**。 |
 | `OneOf(subcon, valids)` | parse/build 都要求 inner 结果属于 `valids`，否则 `ValidationError`；通过时原值转发。**⚠️ inner 表达式程序会丢失**。 |

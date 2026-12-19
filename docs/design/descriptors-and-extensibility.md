@@ -106,7 +106,7 @@ neoconstruct 的构造器（`Bytes`、`Sequence`/`Array`、`IfThenElse`、`Switc
 | FR-DESC-10 | 必须建立并保持漂移防护：注册表双向覆盖（公开描述符 ↔ spec ↔ 导出）、`__all__` 覆盖、op 名称一致性、节点元数据覆盖、错误类别→Python 异常映射覆盖、重复 ID 拒绝。 | 漏接/漂移可检测 | 高 | 覆盖测试；初始化测试；负例/重复 ID 测试 |
 | FR-DESC-11 | 新增描述符/表达式 op/节点/错误类别必须按统一检查清单接入；不得同时修改全局 `has_expressions`/`ValueKind`/`_EXPR_SLOT_NAMES`/opcode 镜像清单（目标中这些镜像不存在）。 | 让新增功能“只写它自己” | 高 | 检查清单评审；扩展干跑测试 |
 | FR-DESC-12 | **类型前向引用（开放条款）**：是否支持及用户语法由 DEC-11 决策。在决定支持前，系统不得把 lazy/延迟编译机制作为规范性义务或已承诺能力（公开语法也没有表达入口）；若支持，必须先定义用户可表达的惰性语法、单管线与验收标准；若不支持，必须删除延迟机制/测试并修正文档。无论决定如何，已发布计划不可变、不得发布半成品计划。 | 先决策后定义，避免把不可达机制当目标 | 高 | DEC-11 决策记录；lazy/前向引用可达性/失败不发布测试；代码/文档检查 |
-| FR-DESC-13 | 构造器参数中的**编译期整型常量**（如 `Bytes(2)`、`Array(2, X)`）是静态参数，不是 `ExprSite`：不得生成 `ExprProgram`/站点，不得置 `uses_expr`/`expr_derived`，不得把字段从 Required 变为 Optional/`kw_only/default=None`，也不得让整 Struct 走表达式路径；只有字段引用/表达式 AST 才构成站点。 | 防止常量参数意外改变实例化/热路径（DEC-13） | 高 | 常量/字段引用默认值矩阵；`Bytes(2)` 计划摘要/无表达式路径测试 |
+| FR-DESC-13 | 静态参数位（长度/计数，如 `Bytes(2)`、`Array(2, X)`）上的**编译期整型常量**是静态参数，不是 `ExprSite`：不得生成 `ExprProgram`/站点，不得置 `uses_expr`/`expr_derived`，不得把字段从 Required 变为 Optional/`kw_only/default=None`，也不得让整 Struct 走表达式路径；只有字段引用/表达式 AST，或构造器 spec 明确声明的表达式型参数（`Default.value`、`Rebuild`/`Computed`/`Check.func`、`IfThenElse`/`StopIf.cond`、`Checksum.start/end`；`RepeatUntil.terminator` 走专门分支）上的常量才构成站点（FR-EXPR-13）。 | 防止常量参数意外改变实例化/热路径（DEC-13） | 高 | 常量/字段引用默认值矩阵；`Bytes(2)` 计划摘要/无表达式路径测试 |
 | FR-DESC-14 | 系统必须在编译期（或最迟首次 parse/build 前）校验声明协议：类必须被 `@dataclass` 正确装饰；`InitVar`、带参数的 `__post_init__`、不支持的 `@dataclass(slots=True)` 等必须以带原因的编译错误拒绝；不得静默产生没有正常 `__init__` 的可用类；parse 绕过 `__init__`、只调用无参 `__post_init__` 必须写入契约。 | 声明错误尽早可诊断（DEC-14） | 高 | 缺失/错误装饰器、InitVar、带参 post-init、slots 的负例测试 |
 | FR-DESC-15 | 同一内部辅助类型（如 `EnumInteger`/`EnumIntegerString` 与相关映射类型）必须只有一处定义/一个类型对象 identity；不得在多个 Python 模块重复定义同一领域类型导致类型判断/文档漂移。 | 消除重复类型导致的身份/映射不一致 | 中 | `is` 身份断言；import 路径一致性测试；文档/类型审查 |
 | FR-DESC-16 | 描述符对象不提供独立 `parse`/`build`：唯一受支持的执行入口是 `StructMixin`/`BitStructMixin` 的 `parse`/`build`；用户 `Adapter` 只在嵌入结构编译后经 L7 回调端口调用。描述符 docstring/示例/错误信息必须与此一致，不得暗示独立执行（DEC-12）。 | 消除 Adapter 独立/嵌入两套语义与不存在的示例 | 中 | API 文档/docstring 审查；独立调用错误测试；嵌入 Adapter 调用测试 |
@@ -137,7 +137,7 @@ neoconstruct 的构造器（`Bytes`、`Sequence`/`Array`、`IfThenElse`、`Switc
 | AC-DESC-10 | Given 所有 `ConstructError` 变体与节点元数据变体，When 运行覆盖测试，Then 每个错误变体有 Python 异常映射、每个节点变体有元数据/注册；缺失条目失败。 | FR-DESC-06、FR-DESC-10 |
 | AC-DESC-11 | Given 仅按扩展检查清单新增一个最小测试构造器（spec + builder + Node + 门面 + 测试），When 编译并运行覆盖测试，Then 不需改全局镜像清单，旧测试不回归。 | FR-DESC-11、NFR-DESC-01 |
 | AC-DESC-12 | Given DEC-11 尚未决策或选择不支持，When 检查用户文档/代码路径，Then 不宣传/不依赖 lazy 延迟编译；现有仅靠 monkeypatch 可达的前向引用测试不作为证明。若 DEC-11 选择支持，Then 必须先有用户可表达的惰性语法、单管线与失败不发布半成品计划的 AC，并有可复现测试。 | FR-DESC-12 |
-| AC-DESC-13 | Given `Bytes(2)`/`Array(2, X)` 常量参数与 `Bytes(count)` 字段引用，When 编译并检查字段计划/默认值/摘要，Then 常量参数不是站点、不产生 `ExprProgram`、不置 `uses_expr`，字段保持静态路径/Required；字段引用才产生站点并影响默认值推导。 | FR-DESC-13 |
+| AC-DESC-13 | Given `Bytes(2)`/`Array(2, X)` 常量参数与 `Bytes(count)` 字段引用，When 编译并检查字段计划/默认值/摘要，Then 常量参数不是站点、不产生 `ExprProgram`、不置 `uses_expr`，字段保持静态路径/Required；字段引用，以及 spec 声明的表达式型参数（如 `Default(…, 1)`、`Check(1)`）上的常量，产生站点并影响默认值推导。 | FR-DESC-13 |
 | AC-DESC-14 | Given 缺少 `@dataclass`、使用 `InitVar`、带参 `__post_init__` 或 `@dataclass(slots=True)` 的类，When 类定义/首次使用，Then 在编译期或首次使用前得到带原因的明确错误；不静默产生无正常 `__init__` 的类。 | FR-DESC-14 |
 | AC-DESC-15 | Given `EnumInteger`/`EnumIntegerString` 及相关内部类型，When 通过公开/内部路径取得类型并比较，Then 同一语义类型只有一个类对象（`is` 成立），映射/文档/测试与之一致。 | FR-DESC-15 |
 | AC-DESC-16 | Given 任意描述符对象（含 `Adapter`、`Enum`、`FocusedSeq` 等）被直接调用 `parse`/`build`，When 执行，Then 得到明确的“不支持独立调用”错误（不是偶然 AttributeError 或部分可用），且 docstring/示例不展示不存在的调用；嵌入 `StructMixin` 的 Adapter 仍正常。 | FR-DESC-16 |
@@ -303,12 +303,12 @@ fn compile_schema(schema: SchemaInput) -> Result<ExecutionPlan, CompileError>;
 - `InitDefault` 三态：`Required`（必填 positional）、`Optional`（可省 `kw_only=True` + 默认 `None`）、`Value(v)`（`kw_only=True` + 默认值 `v`）；用户显式 `default=` 优先于计划推导。
 - 有效值（补值/计算后的值）必须回写 owned 槽位，使后续表达式消费者读到节点实际使用的值；节点保留自己的校验/编码语义（如 Const 校验、Rebuild/Computed 行为）。
 - 不得用带通配分支的 `classify` 作为最终语义；若 builder 需要特例，必须明确在 `ValuePolicy`/spec 或 builder 返回的元数据中。
-- **常量参数不是 `ExprSite`**：整数常量（如 `Bytes(2)`/`Array(2, X)`）是静态参数，不产生表达式站点/程序、不置 `expr_derived`、不改变字段的 `InitDefault`/Required 语义；只有字段引用/表达式 AST 才令子构造树“含表达式消费者”，才可把 `Instance` 的默认值降为 `Optional`（DEC-13）。
+- **常量参数不是 `ExprSite`**：静态参数位上的整数常量（如 `Bytes(2)`/`Array(2, X)`）是静态参数，不产生表达式站点/程序、不置 `expr_derived`、不改变字段的 `InitDefault`/Required 语义；字段引用/表达式 AST，或 spec 明确声明的表达式型参数（`Default.value`、`Rebuild`/`Computed`/`Check.func`、`IfThenElse`/`StopIf.cond`、`Checksum.start/end`）上的常量，才令子构造树“含表达式消费者”，才可把 `Instance` 的默认值降为 `Optional`（DEC-13、FR-EXPR-13）。
 
 ### 7.5 边界条件
 - **注册表**：重复 `ConstructorId`、未知 ID、spec 与门面集合不匹配、同一描述符多条 spec → 启动/测试失败；旧导出别名不产生第二条 spec（别名属于门面元数据）。
 - **参数/站点**：缺参、类型不符、未知参数、站点缺失/多出/重复、错误期望类型、缺少/多余子槽位 → 编译错误（带字段/构造器/站点）；同一字段多个同名站点必须各自绑定。
-- **常量参数/站点边界**：整型字面量参数不得生成站点或 `ExprProgram`；`Bytes(2)` 字段必须保持静态路径与 Required 默认，不因常量被设为 `kw_only/default=None`，整 Struct 也不因这类常量进入表达式路径（DEC-13）。
+- **常量参数/站点边界**：静态参数位（长度/计数）的整型字面量不得生成站点或 `ExprProgram`；spec 声明的表达式型参数（`func`/`value`/`start`/`end`/`cond`）上的整型常量按 spec 保留为 `Const` 程序；`Bytes(2)` 字段必须保持静态路径与 Required 默认，不因常量被设为 `kw_only/default=None`，整 Struct 也不因这类常量进入表达式路径（DEC-13）。
 - **声明协议**：缺少 `@dataclass`、`InitVar`、带参 `__post_init__`、不支持的 `slots=True` → 编译期或首次使用前的带原因错误；不得静默编译出无正常 `__init__` 的类（DEC-14）。
 - **op 表**：未知/重复/编码不一致/缺失求值实现/栈效应或元数不符 → 编译或初始化/测试失败；Python 侧不得自行发明编码。
 - **节点元数据**：新增 Node 变体没有被 builder/注册表覆盖、缺少 `NodeMeta`、`PlanSummary` 与实际需求不一致 → 覆盖测试失败；语义性 `match` 不得有默认分支。
@@ -329,7 +329,7 @@ fn compile_schema(schema: SchemaInput) -> Result<ExecutionPlan, CompileError>;
 | INV-DESC-05 | opcode 名称/编码/语义来自单一表；Python 与 Rust 一致；无第二份手写表。 | op 表一致性测试；代码检查 |
 | INV-DESC-06 | 公开描述符/导出/错误映射与 spec/注册表/节点元数据双向覆盖；旧导入路径保留。 | 覆盖/导入测试；CI |
 | INV-DESC-07 | 计划发布后不重新编译、不发布半成品；类型前向引用支持与否按 DEC-11（开放），决策前不把 lazy/延迟当义务。 | 失败不发布/Pipeline 测试；DEC-11 记录 |
-| INV-DESC-08 | 常量整数参数不是 `ExprSite`：不生成程序、不置 `expr_derived`、不改变默认值/必填性/表达式路径。 | 常量/字段引用矩阵；`Bytes(2)` 测试 |
+| INV-DESC-08 | 静态参数位的常量整数参数不是 `ExprSite`：不生成程序、不置 `expr_derived`、不改变默认值/必填性/表达式路径；spec 声明的表达式型参数（`func`/`value`/`start`/`end`/`cond`）上的常量除外，它们按站点生成 `Const` 程序。 | 常量/字段引用矩阵；`Bytes(2)` 测试；`Default(…, 1)`/`Check(1)` 站点测试 |
 | INV-DESC-09 | 声明协议（`@dataclass`/`InitVar`/`__post_init__`/slots）在编译或首次使用前被校验；不静默产生不可用类。 | 负例测试；声明检查 |
 | INV-DESC-10 | 同一内部辅助类型只有一个定义/类 identity；不出现同名双类型。 | `is` 断言；导入路径测试 |
 | INV-DESC-11 | 描述符对象不提供独立 `parse`/`build`；唯一执行入口是 StructMixin，Adapter 仅嵌入调用。 | 独立调用错误测试；docstring/示例审查 |
@@ -342,7 +342,7 @@ fn compile_schema(schema: SchemaInput) -> Result<ExecutionPlan, CompileError>;
 2. 定义用户可见门面/工厂（参数使用 spec 声明；从导出入口暴露）；若需要宏，只在 Python 层组合，不产生隐藏节点。
 3. 在对应族 builder 中实现：只读 spec 参数/子槽位；校验缺参/类型/非法组合，错误带字段/站点；构造 Node 并返回 `NodeMeta`。
 4. 在 `Node` 加变体并实现 `Construct`（parse/build/sizeof）；只通过 Stream/Context/Path；不持有用户类；用户回调只经 `call_user`；持有 Python 引用时遵循[所有权设计](ownership-and-ffi.md)；builder 登记节点元数据，由统一汇总生成 `PlanSummary`（不手写 `has_expressions`）。
-5. 表达式：只为字段引用/表达式 AST 声明 `ExprSite`；常量整数参数不建站点、不生成程序；每个站点写清类型与消费方式，从站点拿程序，不按参数名查找。
+5. 表达式：只为字段引用/表达式 AST 或 spec 明确声明的表达式型参数（`func`/`value`/`start`/`end`/`cond`）声明 `ExprSite`；静态参数位（长度/计数）的常量整数不建站点、不生成程序；每个站点写清类型与消费方式，从站点拿程序，不按参数名查找。
 6. 测试与文档：注册表/导出/默认值（`InitDefault`）与值策略测试；parse/build 往返 + parity + 固定字节；每个站点的正常/同层前向/WO/缺槽/错误类型；常量 `Bytes(2)` 与字段引用 `Bytes(count)` 的默认值/路径矩阵；若回调覆盖 `ExplicitError`/`CancelParsing`（含子类、BaseException、cause）；若持有引用/缓存补 GC 生命周期；性能敏感路径跑基准；更新[API 参考](../api/README.md)及必要的[限制](../limitations.md)/[技能说明](../../skills/neoconstruct-usage/SKILL.md)。
 7. 确认不需要修改 op 表（除非新增 op）、全局 `has_expressions`/`ValueKind`/`_EXPR_SLOT_NAMES`/类名字符串分派（目标中这些镜像不存在）；如必须改，按架构决策处理而不是私自加一条。
 8. 声明/文档：验证 `@dataclass`/`InitVar`/`__post_init__`/slots 的协议检查；docstring/示例不得展示描述符独立 `parse`/`build`；内部辅助类型不重复定义。
@@ -392,7 +392,7 @@ fn compile_schema(schema: SchemaInput) -> Result<ExecutionPlan, CompileError>;
 - 元数据在构造时产生一次、`PlanSummary` 缓存于计划；运行期只读摘要，不递归扫描节点树（避免额外分支/遍历）。
 - 注册表/op 表/生成代码应保持合理大小（不会因生成导致编译时间/二进制不可接受增长）；生成式实现必须可复现并提交/校验。
 - 编译期校验/覆盖/测试设施只属于开发/初始化阶段，不进入热路径。
-- 常量整数参数不得触发表达式路径/额外槽位初始化或改变字段默认值（DEC-13）；这既防止热路径退化，也避免 `Bytes(2)` 这类声明被误判为表达式派生。元数据/注册表/op 表只做编译期工作。
+- 静态参数位（长度/计数）的常量整数参数不得触发表达式路径/额外槽位初始化或改变字段默认值；spec 声明的表达式型参数上的常量按 FR-EXPR-13 保留站点（DEC-13）；这既防止热路径退化，也避免 `Bytes(2)` 这类声明被误判为表达式派生。元数据/注册表/op 表只做编译期工作。
 - 性能门槛/测量口径见[性能](../performance.md)、[基准套件](../../bench/README.md)。
 
 ## 11. 安全与可靠性
@@ -411,7 +411,7 @@ fn compile_schema(schema: SchemaInput) -> Result<ExecutionPlan, CompileError>;
 | 注册表/覆盖 | spec 双向覆盖、重复/未知 ID、公开导出/旧路径、op 名称/编码一致性、节点/错误映射覆盖 | AC-DESC-01/07/09/10 |
 | 编译/分派 | 按 ID 分派、类重命名/别名、未知 ID、按族 builder、入口无类名大分派 | AC-DESC-02/08 |
 | 元数据/站点 | `ExprSite` 唯一性/同名字段、子槽位增删、值策略/InitDefault、NodeMeta/PlanSummary | AC-DESC-03/04/05/06 |
-| 常量参数/站点边界 | `Bytes(2)`/`Array(2,X)` 不建站点/不改变默认值；`Bytes(count)` 才建站点；默认值/路径矩阵 | AC-DESC-13 |
+| 常量参数/站点边界 | `Bytes(2)`/`Array(2,X)` 不建站点/不改变默认值；`Bytes(count)` 与 spec 声明的表达式型参数（`Default(…, 1)`、`Check(1)`）建站点；默认值/路径矩阵 | AC-DESC-13 |
 | 声明协议/内部类型/独立调用 | 缺 `@dataclass`、`InitVar`、带参 `__post_init__`、`slots=True`；`EnumInteger*` 单一 identity；描述符独立 `parse`/`build` 被明确拒绝且 docstring 一致 | AC-DESC-14/15/16 |
 | 扩展干跑 | 按检查清单新增最小构造器/op/节点/错误，不改全局镜像；覆盖测试自动发现遗漏 | AC-DESC-11 |
 | 导入/兼容 | 旧 `_descriptors`/`_conditional` 路径、`__all__`、导入顺序/无环、`StructMixin` 不依赖具体构造器 | AC-DESC-09 |

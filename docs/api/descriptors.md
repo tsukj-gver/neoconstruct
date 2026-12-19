@@ -25,33 +25,33 @@ Bytes(2).parse(b"ab")          # AttributeError：没有 .parse
 
 ### 工厂、类型与单例的区分
 
-| 形态 | 例子 | 调用方法 |
+| 形态 | 示例 | 调用方式 |
 |---|---|---|
 | 工厂函数 | `Bytes(2)`、`Array(3, Byte)`、`If(cond, sub)`、`Bit()` | 必须调用，返回描述符 |
-| 可实例化类型 | `BytesDescriptor`、`ArrayDescriptor`、`BitsIntegerDescriptor` | 可调用，参数与工厂相同；推荐仍用工厂名 |
-| 预定义描述符单例 | `Int8ub`、`GreedyBytes`、`Pass`、`Terminated`、`VarInt`、`ZigZag` | **不要加括号**；它们已经是描述符，调用会 `TypeError` |
+| 可实例化类型 | `BytesDescriptor`、`ArrayDescriptor`、`BitsIntegerDescriptor` | 可调用，参数与工厂相同；仍推荐使用工厂名 |
+| 预定义描述符单例 | `Int8ub`、`GreedyBytes`、`Pass`、`Terminated`、`VarInt`、`ZigZag` | **不可加括号调用**；它们已是描述符，调用会 `TypeError` |
 | 无构造器的类型 | `FormatFieldDescriptor`、`CompiledSchema` | 不能由用户构造；前者使用预定义整数/浮点单例，后者由 schema 编译产生 |
 
-`Bytes is BytesDescriptor`、`BytesInteger is BytesIntegerDescriptor`；整数和浮点单例是 `FormatFieldDescriptor` 或 `BytesIntegerDescriptor` 的实例，不是类。`Byte` 等是单例别名（见下）。
+`Bytes is BytesDescriptor`、`BytesInteger is BytesIntegerDescriptor`；整数和浮点单例是 `FormatFieldDescriptor` 或 `BytesIntegerDescriptor` 的实例，不是类。`Byte` 等是单例别名（见下文）。
 
 ### 表达式参数的通用规则
 
 - 整数长度、计数、键、条件等参数可接收整数常量或[字段表达式](expressions.md)。表达式只能引用**同一宿主 Struct 中、位于当前字段之前**的整数字段。
-- 除 `Checksum(hashfunc=...)` 的哈希函数和用户面 `Adapter` 的 `_decode`/`_encode`/`_validate` 外，不用 Python `lambda` / 可调用对象充当“字段表达式”。各构造器对 callable 的拒绝时机可能是构造时或类编译时，均写成不支持。
+- 除 `Checksum(hashfunc=...)` 的哈希函数和用户面 `Adapter` 的 `_decode`/`_encode`/`_validate` 外，不使用 Python `lambda` / 可调用对象充当“字段表达式”。各构造器对 callable 的拒绝时机可能在构造时或类编译时，均视为不支持。
 - 同一字段内嵌套的表达式消费者共用一个扁平的参数命名空间（`length`、`count`、`key`、`cond` 等）；同名但指令不同的参数会在类编译时 `CompilationError`。见 [expressions.md](expressions.md#limits)。
 - 并非所有包装器都会把表达式程序传给 inner：`Enum` / `FlagsEnum` / `Mapping` / `OneOf` / `NoneOf` / `NamedTuple` 当前会丢失 inner 的表达式程序，只有常量参数可用；`Enum(Bytes(n))` 等会报误导性的“no expression program”。见 [known-issues.md](known-issues.md#expr-forwarding)。
 - 表达式 VM 固定 32 槽且只在运行期检查；更深的嵌套表达式可能类编译成功、首次求值才 `GenericConstructError`。见 [known-issues.md](known-issues.md#vm-and-declarations)。
 
-### “读到当前流末尾”的构造器
+### 消费至当前流末尾的构造器
 
-`GreedyBytes`、`GreedyString`、`GreedyRange`、`NullStripped`、`ProcessXor`、`ProcessRotateLeft` 会消费当前流的剩余部分（或读到失败为止）。它们适合放在结构末尾，或放进 `Prefixed` 等有独立子流边界的包装器中；在同一层后面再放字段通常读不到预期的后续数据。
+`GreedyBytes`、`GreedyString`、`GreedyRange`、`NullStripped`、`ProcessXor`、`ProcessRotateLeft` 会消费当前流的剩余部分（或读到失败为止）。它们适合位于结构末尾，或置于 `Prefixed` 等具有独立子流边界的包装器内；其后同一层再声明字段时通常读不到预期的后续数据。
 
 <a id="primitives"></a>
 ## 1. 基础数值、字节与变长整数
 
 ### 固定格式整数与浮点
 
-以下都是无参数单例（不可调用），直接作为描述符使用：
+以下均为无参数单例（不可调用），直接作为描述符使用：
 
 | 族 | 名字 | 字节序/符号 |
 |---|---|---|
@@ -81,17 +81,17 @@ BytesInteger(length, signed=False, swapped=False)
 BytesIntegerDescriptor(length, signed=False, swapped=False)  # 同一可构造类型
 ```
 
-- `length` 是字节数，必须为正整数；`0` 在构造时可用，但 parse/build 会报 `IntegerError`。任意大长度走 Python 大整数路径。
+- `length` 是字节数，必须为正整数；`0` 可在构造时使用，但 parse/build 报 `IntegerError`。任意大长度走 Python 大整数路径。
 - `signed=True` 使用二补码；`swapped=True` 按小端（字节反序）处理。`swapped` 与 `signed` 可独立组合。
 - parse 返回 `int`，build 接收整数；类型错误、超范围、长度为 0 等是 `IntegerError`；读取字节不足是 `StreamError`。
 - 固定整数单例失败用 `FormatFieldError`，本族和变长整数失败用 `IntegerError`；这是两套不同的异常面。
 
 ### 变长整数
 
-- `VarInt`（单例；也可构造 `VarIntDescriptor()`）：无符号 LEB128。小整数 1 字节；每字节高 1 位继续标记。build 接受任意非负 Python int（超过 u64 时走慢路径）；parse 解码上限为 u64，超过即 `IntegerError`；负数、非整数也 → `IntegerError`。
+- `VarInt`（单例；也可构造 `VarIntDescriptor()`）：无符号 LEB128。小整数占 1 字节；每字节最高位为继续标记。build 接受任意非负 Python int（超过 u64 时走慢路径）；parse 解码上限为 u64，超过即 `IntegerError`；负数、非整数同样报 `IntegerError`。
 - `ZigZag`（单例；也可构造 `ZigZagDescriptor()`）：先 ZigZag 映射（`0→0, -1→1, 1→2, …`）再做 LEB128。接受有符号整数，但当前实现限制在 i64 范围；非整数或超 i64 → `IntegerError`。
 
-两者没有静态尺寸，不能出现在要求静态长度的自定义扩展假设中。
+两者没有静态尺寸，不能用于要求静态长度的自定义扩展。
 
 ### 字节串
 
@@ -100,9 +100,9 @@ Bytes(length)          # BytesDescriptor(length)
 GreedyBytes            # GreedyBytesDescriptor 单例（不是函数）
 ```
 
-- `Bytes(length)`：`length` 是整数常量或整数表达式，单位字节。parse 读恰好 `length` 字节并返回 `bytes`；不足 → `StreamError`。build 接受 `bytes` / `bytearray` / `memoryview`；转换后的长度必须恰好相等，否则 `FieldLengthError`；非 bytes-like → `GenericConstructError`；长度表达式求值为负 → `FieldLengthError`。
+- `Bytes(length)`：`length` 是整数常量或整数表达式，单位字节。常量长度是静态参数（字段保持必需 positional）；超出 `usize` 的常量（如 `2**100`）在类编译时报 `CompilationError`，负常量可编译但在 parse/build 时报 `FieldLengthError`。parse 读恰好 `length` 字节并返回 `bytes`；不足 → `StreamError`。build 接受 `bytes` / `bytearray` / `memoryview`；转换后的长度必须恰好相等，否则 `FieldLengthError`；非 bytes-like → `GenericConstructError`；长度表达式求值为负 → `FieldLengthError`。
 - `GreedyBytes`：读取当前流剩余全部字节并返回 `bytes`；build 写入给定字节串。它没有表达式参数，通常需要实例提供值。
-- `BytesDescriptor` 可显式构造，等价于 `Bytes`；`GreedyBytesDescriptor()` 可显式构造一个空参数的 greedy 描述符，但推荐单例。
+- `BytesDescriptor` 可显式构造，等价于 `Bytes`；`GreedyBytesDescriptor()` 可显式构造一个无参数的 greedy 描述符，但推荐使用单例。
 
 <a id="strings"></a>
 ## 2. 字符串
@@ -123,12 +123,12 @@ NullStrippedDescriptor(subcon, pad=b"\x00")
 
 | 构造器 | parse → 值 | build 输入 | 关键边界 |
 |---|---|---|---|
-| `CString` | 扫描到终止符前，解码为 `str` | `str`；编码后写数据再写终止符 | `term=None` 时默认是编码单元的全零串（UTF-8/NUL 为 `b"\x00"`，UTF-16 为两字节 0）。`include=True` 把终止符包含在待解码数据中；`require=False` 在 EOF 仍未找到终止符时用已读数据。**`consume` 被接受但当前实现忽略（始终消费终止符）**。自定义 `term` 必须是非空 `bytes`。 |
+| `CString` | 扫描到终止符前，解码为 `str` | `str`；编码后写数据再写终止符 | `term=None` 时默认是编码单元的全零串（UTF-8/NUL 为 `b"\x00"`，UTF-16 为两字节 0）。`include=True` 把终止符包含在待解码数据中；`require=False` 在 EOF 仍未找到终止符时使用已读数据。**`consume` 被接受但当前实现忽略（始终消费终止符）**。自定义 `term` 必须是非空 `bytes`。 |
 | `GreedyString` | 读取剩余字节并解码 | `str` | 读到当前流末尾；不写终止符。 |
 | `PaddedString` | 读固定 `length` 字节，右剥编码单元的全零 pad，再解码 | `str`；超出长度 → `PaddingError`，不足补零字节 | `length` 可为整数或表达式（引用前序字段）。`length` 是**总字节数**，不是字符数；表达式结果为负 → `FieldLengthError`。 |
 | `PascalString` | 先解析 `lengthfield` 得到字节数 N，再读 N 字节解码 | `str`；按编码后的字节数写前缀 N | `lengthfield` 是产生整数的描述符（如 `Byte`、`VarInt`）；N 是字节数，不是字符数。 |
-| `NullTerminated` | 扫描终止符（不包含，默认）后，把所得字节交给 `subcon.parse` | 先 `subcon.build`，再写 `term` | `subcon` 不必是 `GreedyBytes`，只要处理扫描到的字节。`include` / `consume` / `require` 都生效；`consume=False` 会把终止符留在流中供后继字段读取。 |
-| `NullStripped` | 读取当前流剩余字节，右剥 `pad`，再交给 `subcon.parse` | 仅转发 `subcon.build`，不自动补 pad | `pad` 必须是非空 `bytes`；多字节 pad 按完整单元剥离。通常配合固定长度外层使用。 |
+| `NullTerminated` | 扫描终止符（不包含，默认）后，把所得字节交给 `subcon.parse` | 先 `subcon.build`，再写 `term` | `subcon` 不必是 `GreedyBytes`，只需能处理扫描到的字节。`include` / `consume` / `require` 都生效；`consume=False` 会把终止符留在流中供后继字段读取。 |
+| `NullStripped` | 读取当前流剩余字节，右剥 `pad`，再交给 `subcon.parse` | 仅转发 `subcon.build`，不自动补 pad | `pad` 必须是非空 `bytes`；多字节 pad 按完整单元剥离。通常与固定长度外层配合使用。 |
 
 错误：
 
@@ -158,22 +158,22 @@ ByteSwapped(subcon)   # ByteSwappedDescriptor(subcon)
 - `length` 表示 bit 数：规范范围是 1–64。负数和大于 64 的常量在类编译时 `CompilationError`；0 允许构造/编译，但 parse/build 报 `IntegerError`。**表达式 `length` 不支持**（编译期 `CompilationError`）。
 - 按 MSB-first 读取/写入。`signed=True` 使用二补码；`swapped=True` 反序字节，要求 `length % 8 == 0`，否则运行期 `IntegerError`。
 - 解析结果/build 输入是整数；越界/非整数/宽度非法 → `IntegerError`。
-- 规范用法是在 `BitStructMixin` 类中，或放进 `Bitwise(subcon)`。`Bitwise` 在边界处把字节流切换为 bit 游标；如果内部总共消耗的 bit 数不是 8 的倍数，**parse/build 结束会报 `StreamError`**（`BitField` 内核变体映射到 `StreamError`），不是静默截断。`BitStructMixin` 只是自动把根结构包进 `Bitwise` 的语法糖。
-- 当前编译器没有在普通 `StructMixin` 顶层禁止 `BitsInteger(8)`，实测它可以工作；但这不属于推荐的 bit 域契约，不要在普通结构里依赖跨字段的半字节/bit 游标。
-- `BitwiseDescriptor(subcon)` / `Bitwise(subcon)` 可以嵌套；`BytewiseDescriptor(subcon)` / `Bytewise(subcon)` 在 bit 域内为内部子构造器重建字节流，使内部在字节域处理（例如在 `BitStructMixin` 内放一个完整的 `Int32ub`）。
+- 规范用法是在 `BitStructMixin` 类中，或放进 `Bitwise(subcon)`。`Bitwise` 在边界处把字节流切换为 bit 游标；若内部消耗的 bit 总数不是 8 的倍数，**parse/build 结束会报 `StreamError`**（`BitField` 内核变体映射到 `StreamError`），不是静默截断。`BitStructMixin` 仅是自动将根结构包入 `Bitwise` 的语法糖。
+- 当前编译器不在普通 `StructMixin` 顶层禁止 `BitsInteger(8)`，实测可用；但这不属于推荐的 bit 域契约，不应在普通结构中依赖跨字段的半字节/bit 游标。
+- `BitwiseDescriptor(subcon)` / `Bitwise(subcon)` 可以嵌套；`BytewiseDescriptor(subcon)` / `Bytewise(subcon)` 在 bit 域内为内部子构造器重建字节流，使内部在字节域处理（例如在 `BitStructMixin` 内声明一个完整的 `Int32ub`）。
 
 ### `Padding`
 
 - 长度单位由编译上下文决定：普通/`Bytewise` 字节域按字节；`Bitwise` / `BitStructMixin` 按 bit。
 - `length` 必须是整数常量（表达式 `length` 不支持，编译期 `CompilationError`）；负长度编译期拒绝。
-- 字节域的 `pattern` 接受 `bytes`/`bytearray`（取首字节；空 bytes 变成 0）或 0–255 的 int；bit 域只接受 0 或 1（`b"\x00"` / `b"\x01"` 或等值 int），其他 pattern 在类创建时报 `PaddingError`，`path` 指向该字段。
+- 字节域的 `pattern` 接受 `bytes`/`bytearray`（取首字节；空 bytes 视为 0）或 0–255 的 int；bit 域只接受 0 或 1（`b"\x00"` / `b"\x01"` 或等值 int），其他 pattern 在类创建时报 `PaddingError`，`path` 指向该字段。
 - parse 消费填充字节/位（bit 域的填充位不当作数据）；build 写 pattern。`Padding` 是值提供型/Void 节点，`rfield` 或 `field` 均可，实例值不驱动结果。
 
 ### 位/字节变换
 
 - `BitsSwapped(subcon)`：对子构造器编码的每个字节做 8 位 bit 反转（例如 `0xF0 → 0x0F`）。
 - `ByteSwapped(subcon)`：反转整个子构造器结果的字节顺序。
-- 实现按子构造器的静态尺寸工作；**变长/动态尺寸子构造器不在此契约支持范围内**。例如 `BitsSwapped(GreedyBytes)` 的 parse 会在 transform 处报 `GenericConstructError`（原因含 inner sizeof failed/GreedyBytes size undefined）；其 build 可能按已给 data 长度工作，但不可依赖。`BitsSwapped`/`ByteSwapped` 内部按字节域编译，不是 bit 域包装器。
+- 实现按子构造器的静态尺寸工作；**变长/动态尺寸子构造器不在此契约支持范围内**。例如 `BitsSwapped(GreedyBytes)` 的 parse 会在 transform 处报 `GenericConstructError`（原因含 inner sizeof failed/GreedyBytes size undefined）；其 build 可能按给定 data 长度工作，但不可依赖。`BitsSwapped`/`ByteSwapped` 内部按字节域编译，不是 bit 域包装器。
 - `Int24ul` ↔ `ByteSwapped(Int24ub)` ↔ `BytesInteger(3, swapped=True)` 是等价的字节序视角。
 
 <a id="arrays"></a>
@@ -198,8 +198,8 @@ Element()                                     # ElementDescriptor()
 ### `GreedyRange`
 
 - 反复解析 `subcon`，直到第一次失败或遇到 `StopIf` 哨兵；失败时把流回退到最近一次成功位置，返回已收集列表。**它按容器语义吞掉子构造器抛出的任何错误**，包括 `ExplicitError`（实测），因此无法通过 `GreedyRange` 传播回调显式错误。`discard=True` 仍消费到终止但只返回 `[]`。
-- build 遍历给定列表并逐个写；任一元素 build 失败会向上传播，没有“读不到就停”的对等回退。
-- 已知反例：`GreedyRange(GreedyRange(...))` 可能一直停在 EOF 而不前进，不要这样嵌套；用 `GreedyRange(Array(N, ...))` 或明确边界。
+- build 遍历给定列表并逐个写；任一元素 build 失败即向上传播，不存在与“读不到即停止”对等的回退。
+- 已知反例：`GreedyRange(GreedyRange(...))` 可能停在 EOF 而不前进，不应如此嵌套；应使用 `GreedyRange(Array(N, ...))` 或明确的边界。
 
 ### `PrefixedArray`
 
@@ -209,8 +209,8 @@ Element()                                     # ElementDescriptor()
 
 ### `Index`、`StopIf`、`Element`、`RepeatUntil`
 
-- **`Index()`** 读取当前数组/重复迭代下标。规范用法是元素结构的 RO 字段：`i: int = rfield(Index())`，然后可在后续字段表达式中引用 `i`。在迭代之外使用会在 parse 时抛 `IndexFieldError`（不是返回 `None`）；build 时由循环写入当前下标。
-- **`StopIf(condfunc)`**：`condfunc` 是 `True`/`False` 常量或引用前序字段的整数表达式；真时发出内部 `StopFieldError` 哨兵。外层 `Struct` 捕获后停止后续字段（返回已经构造的实例）；`GreedyRange` 捕获后结束迭代并回退；**`Array` 不捕获**，不要把 `StopIf` 当作定长数组的提前退出机制。正常使用时放在 `rfield(StopIf(...))`。用户不应主动捕获/依赖这个内部哨兵。
+- **`Index()`** 读取当前数组/重复迭代下标。规范用法是元素结构的 RO 字段：`i: int = rfield(Index())`，随后可在后续字段表达式中引用 `i`。在迭代之外使用会在 parse 时抛 `IndexFieldError`（不是返回 `None`）；build 时由循环写入当前下标。
+- **`StopIf(condfunc)`**：`condfunc` 是 `True`/`False` 常量或引用前序字段的整数表达式；真时发出内部 `StopFieldError` 哨兵。外层 `Struct` 捕获后停止后续字段（返回已经构造的实例）；`GreedyRange` 捕获后结束迭代并回退；**`Array` 不捕获**，不应将 `StopIf` 用作定长数组的提前退出机制。正常用法为 `rfield(StopIf(...))`。用户不应捕获或依赖该内部哨兵。
 - **`Element()`**：`RepeatUntil` 终止表达式中的“当前元素”入口。规范用法是 `rfield(Element())`，声明在 `RepeatUntil` 字段之前；解析结果中的该字段恒为 `None`（循环期间按元素临时更新）。终止表达式中**第一个被引用的字段必须是这个 Element 字段**；还可引用 `Index()` 字段（每次迭代同步下标）和普通前序字段（保持固定值）。
 - **`RepeatUntil(terminator, subcon, discard=False)`**：
   - parse 逐个解析元素（包含最后满足终止条件的元素），直到 terminator 求值非零；若先到 EOF 仍未命中 → `StreamError`，`path` 定位到失败元素下标。不是 GreedyRange 的“EOF 正常结束”。
@@ -229,16 +229,16 @@ Prefixed(lengthfield, subcon, includelength=False)
 PrefixedDescriptor(lengthfield, subcon, includelength=False)
 ```
 
-- **`Seek(at, whence=0)`**：`whence` 是 0=Start、1=Current、2=End，其他值/非整数在类编译时报 `CompilationError`。`at` 是整数或引用前序字段的表达式。parse 返回定位后的位置（`int`）并移动流；build 执行定位（其后写入可从新位置继续；超前位置以零字节补洞，实测）。不要用 `Seek` 计算长度之外的东西；没有公开的流对象。
+- **`Seek(at, whence=0)`**：`whence` 是 0=Start、1=Current、2=End，其他值/非整数在类编译时报 `CompilationError`。`at` 是整数或引用前序字段的表达式。parse 返回定位后的位置（`int`）并移动流；build 执行定位（其后写入可从新位置继续；超前位置以零字节补洞，实测）。`Seek` 不应用于长度计算之外的用途；没有公开的流对象。
 - **`Pointer(offset, subcon, stream=None, relativeOffset=False)`**：
   - `offset >= 0` 绝对定位（默认）；`offset < 0` 从 EOF 向前；`relativeOffset=True` 时相对当前位置。`offset` 可为字段表达式。parse 读取后恢复主流位置（Pointer 不占主流位置）；build 先定位写入再恢复当前位置，目标超出现有长度时零填充间隙，落入已写区域时覆盖该处字节。
-  - **`stream` 非 `None` 不支持**（换流），在类编译时报 `CompilationError`。`Bitwise` 域内没有定义 `Pointer` 行为，应避免。
+  - **`stream` 非 `None` 不支持**（换流），在类编译时报 `CompilationError`。`Bitwise` 域内未定义 `Pointer` 的行为，应避免使用。
 - **`Prefixed(lengthfield, subcon, includelength=False)`**：
   - 前缀给出**字节数**：parse 先取长度，创建该长度的子流，再在子流上执行 `subcon`；build 先把 `subcon` 构建到缓冲，再写“数据长度（若 `includelength=True` 则再加 lengthfield 自身静态大小）”，最后写数据。
   - 长度必须是非负整数；负数/非整数 → `RangeError`；声明的子流长度超过剩余流 → `StreamError`；长度短于 `lengthfield` 自身大小（`includelength=True`）→ `RangeError`。`subcon` 在子流中消费少于声明长度时，剩余子流被忽略但主流仍跨过整个声明长度；消费超过子流长度则子流 EOF → `StreamError`。
   - `includelength=True` 需要 lengthfield 有静态大小；动态长度字段无法用于该模式（属静态大小限制，无公共 sizeof 入口）。
-  - 前缀字段可以是 `Byte`、`Int16ub`、`VarInt` 等整数描述符；前缀长度不是元素个数（那是 `PrefixedArray`）。
-- `Seek` 是 `Control` 节点：实例化默认 `None`，但 build 仍会执行流操作，实例值不决定字节；`Seek` 位于 `rfield` 或 `field` 都不改变其流副作用。`Pointer` / `Prefixed` 是普通包装器（Instance 来源）：它们需要子构造器的值，字段是否可省按子树是否含表达式程序判断；例如 `Pointer(0, Int8ub)` 是必需 positional，而 `Pointer(0, Bytes(1))` 会因 `Bytes` 的表达式程序默认为 `None`。
+  - 前缀字段可以是 `Byte`、`Int16ub`、`VarInt` 等整数描述符；前缀长度不是元素个数（后者为 `PrefixedArray`）。
+- `Seek` 是 `Control` 节点：实例化默认 `None`，但 build 仍会执行流操作，实例值不决定字节；`Seek` 位于 `rfield` 或 `field` 都不改变其流副作用。`Pointer` / `Prefixed` 是普通包装器（Instance 来源）：它们需要子构造器的值，字段是否可省按子树是否含表达式程序判断；例如 `Pointer(0, Int8ub)` 与 `Pointer(0, Bytes(1))` 都是必需 positional，而 `Pointer(0, Bytes(n))` 因 `Bytes` 的表达式程序默认为 `None`。
 
 <a id="value-control"></a>
 ## 6. 值提供、校验、控制与调试包装器
@@ -259,11 +259,11 @@ Aligned(modulus, subcon, pattern=b"\x00")# AlignedDescriptor(...)
 
 ### 透传、预读与原始字节
 
-- **`Subconstruct(subcon)`**：完全转发 parse/build 的透传包装器（Python construct 里它是 Adapter 基类；这里已具体化）。没有额外转换或值语义。
+- **`Subconstruct(subcon)`**：完全转发 parse/build 的透传包装器（Python construct 中它是 Adapter 基类；本库中已具体化）。没有额外转换或值语义。
 - **`Peek(subcon)`**：parse 从当前位置尝试子构造器，无论成功/失败都恢复流位置；成功返回子结果，普通失败返回 `None`。精确的 `ExplicitError` 透传；精确的 `CancelParsing` 被当作普通失败吞掉并返回 `None`；**用户子类及其他普通/程序异常也被吞掉**（无法与未解析区分）。build 是 no-op（不校验对象），节点不写字节；通常作为 `rfield(Peek(...))`。见 [known-issues.md](known-issues.md#exceptions)。
 - **`RawCopy(subcon)`**：parse 记录 `offset1`，执行子解析，记录 `offset2`，重读并返回普通 `dict`：
   `{"data": 原始bytes, "value": 子解析值, "offset1": int, "offset2": int, "length": int}`。
-  build 需要 `dict`：有 `"data"` 键时直接写该 bytes（优先）；否则有 `"value"` 键时调用子构造器；两者都没有 → `GenericConstructError`。build 不会把生成的原始字节回填到该 dict，也没有 construct 的返回容器。
+  build 需要 `dict`：有 `"data"` 键时直接写该 bytes（优先）；否则有 `"value"` 键时调用子构造器；两者都没有 → `GenericConstructError`。build 不会把生成的原始字节回填到该 dict，也不存在 construct 的返回容器。
 
 ### 构建期求值与零字节节点
 
@@ -273,12 +273,12 @@ Aligned(modulus, subcon, pattern=b"\x00")# AlignedDescriptor(...)
 - **`Default(subcon, value)`**：parse 转发；build 收到 `None` 时求值 `value`，否则使用实例值。`value` 必须是整数常量或引用前序字段的整数表达式；不支持 bytes/str 等任意 Python 默认值或 callable。
 - **`Check(func)`**：零字节校验节点。parse 和 build 都求值整数表达式；0 为假 → `CheckError`，非零通过。`func` 不是 callable 的布尔回调；例如 `Check(1)` 可通过，`Check(True)` 会因表达式 bool 不受支持而无法编译。推荐用 `rfield(Check(...))`。
 - **`Terminated`**：无参单例。parse 断言当前流已到 EOF，仍有剩余字节 → `TerminatedError`；空流通过。build 不写字节。放在结构末尾用 `rfield(Terminated)`。
-- **`Probe(into=None, lookahead=None)`**：调试探针。parse/build 时向 stdout 打印带 `Probe, path is ...` 的横幅、上下文（`into` 为字段名时只显示该字段；不存在该字段会打印 `<field ... missing>`）以及 `lookahead` 指定的后续字节 hex；不消费/不推进流。`into` 只接受字段名字符串或 `None`，`lookahead` 只接受整数或 `None`；不支持 `Probe(lambda ctx: ...)`。通常写 `rfield(Probe())`。**stdout 输出是文档化用途，不是缺陷**；但在 `Sequence` 等包装器内时，按名查找看不到外层字段（打印 missing），而表达式可继承外层槽位，见 [known-issues.md](known-issues.md#context)。
+- **`Probe(into=None, lookahead=None)`**：调试探针。parse/build 时向 stdout 打印带 `Probe, path is ...` 的横幅、上下文（`into` 为字段名时只显示该字段；不存在该字段会打印 `<field ... missing>`）以及 `lookahead` 指定的后续字节 hex；不消费/不推进流。`into` 只接受字段名字符串或 `None`，`lookahead` 只接受整数或 `None`；不支持 `Probe(lambda ctx: ...)`。通常写作 `rfield(Probe())`。**stdout 输出是文档化用途，不是缺陷**；但在 `Sequence` 等包装器内时，按名查找看不到外层字段（打印 missing），而表达式可继承外层槽位，见 [known-issues.md](known-issues.md#context)。
 
 ### 对齐
 
 - **`Aligned(modulus, subcon, pattern=b"\x00")`**：inner 完成后按已经消耗的字节数补齐到 `modulus` 的整数倍。`modulus` 是整数常量或引用前序字段的表达式；常量 < 2 在类编译时 `CompilationError`，运行期表达式 < 2 → `PaddingError`。`pattern` 必须是恰好 1 字节的 `bytes`（int 形状不支持），否则编译期 `PaddingError`。
-- parse **消费**补齐字节但不校验它们是什么；build 写 `pattern` 的重复。实例化默认值随 inner 的根分类（例如 `Aligned(4, Int16ub)` 是必需值；`Aligned(4, Bytes(2))` 会因 `Bytes` 的表达式程序而为 `None`）。
+- parse **消费**补齐字节但不校验其内容；build 写 `pattern` 的重复。实例化默认值随 inner 的根分类（例如 `Aligned(4, Int16ub)` 与 `Aligned(4, Bytes(2))` 都是必需值；`Aligned(4, Bytes(n))` 因 `Bytes` 的表达式程序而为 `None`）。
 
 <a id="display"></a>
 ## 7. 显示包装器
@@ -290,7 +290,7 @@ HexDump(subcon)   # HexDumpDescriptor(subcon)
 
 - `Hex(subcon)`：parse 后按子结果类型包装显示类：整数 → 带 `0x` 定宽字符串形式的 int 子类；`bytes` → bytes 子类（`str()` 形如 `unhexlify('...')`）；`dict` → dict 显示子类；其他类型透传。`build` 完全转发子构造器，接受普通值。
 - `HexDump(subcon)`：只包装 `bytes`（`str()` 为含行偏移的 `hexundump(...)` 风格）和 `dict`；整数等不包装，原样返回。`build` 同样转发。
-- 显示类是**返回值类型**的细节（未被 `__all__` 导出）；不要导入它们。显示包装不改变字节语义，字段是否必需/可省跟随 inner 的根节点（`HexDump(Int32ub)` 仍必需）。
+- 显示类是**返回值类型**的细节（未被 `__all__` 导出）；不应导入。显示包装不改变字节语义，字段是否必需/可省跟随 inner 的根节点（`HexDump(Int32ub)` 仍必需）。
 
 <a id="checksum"></a>
 ## 8. 校验和
@@ -308,11 +308,11 @@ ChecksumDescriptor(checksumfield, hashfunc, bytesfunc=None, start=None, end=None
 `hashfunc` 接受：
 
 - `HashAlgo` 枚举成员（Rust 内置、零 Python 回调）：`MD5`、`SHA1`、`SHA256`、`SHA512`、`CRC32`、`ADLER32`。摘要长度分别是 16/20/32/64/4/4 字节；`CRC32` 和 `ADLER32` 按 **4 字节 big-endian** 输出（与 `zlib.crc32(data).to_bytes(4, "big")` 一致）。`HashAlgo` 定义见 [macros.md](macros.md#hashalgo)。
-- Python callable：接收 `bytes`，返回摘要 `bytes`。这是明确的 FFI 回调慢路径，构造器接受它；不要把它与需要字段表达式的参数混为一谈。
+- Python callable：接收 `bytes`，返回摘要 `bytes`。这是明确的 FFI 回调慢路径，构造器接受它；它不属于需要字段表达式的参数。
 
 parse：先解析 `checksumfield`，再计算源数据的摘要，不相等 → `ChecksumError`；相等则返回已解析的校验字段值。build：重新计算摘要并写 `checksumfield`，**忽略实例中提供的校验字段值**（即使给了错误值也会重算；测试锁定）。parse/build 的摘要源都必须是可直接提取的 bytes（ContextBytes 模式的 `dict` 值不算 bytes）。
 
-注意 `bytesfunc` 走按名查当前 context：在 `Sequence` / `Union` / `FocusedSeq` 等子上下文中，它看不到外层 Struct 的字段名（会得到 `ChecksumError: bytes field '...' missing in context`），即使子层表达式能经继承槽位读取该外层字段。见 [known-issues.md](known-issues.md#context)。
+`bytesfunc` 按名查询当前 context：在 `Sequence` / `Union` / `FocusedSeq` 等子上下文中，它看不到外层 Struct 的字段名（会得到 `ChecksumError: bytes field '...' missing in context`），即使子层表达式能经继承槽位读取该外层字段。见 [known-issues.md](known-issues.md#context)。
 
 <a id="mapping"></a>
 ## 9. 映射、枚举与集合校验
@@ -325,10 +325,10 @@ OneOf(subcon, valids)                 # OneOfDescriptor(subcon, valids)
 NoneOf(subcon, invalids)              # NoneOfDescriptor(subcon, invalids)
 ```
 
-- **⚠️ inner 表达式限制**：以下 `Enum` / `FlagsEnum` / `Mapping` / `OneOf` / `NoneOf` 编译 inner 时会丢弃表达式程序；像 `Enum(Bytes(n), A=1)` 这样的写法在类编译时失败并给出误导性的“no expression program”错误。只有不依赖表达式的 inner（如 `Int8ub`、`Bytes(2)`）可用；见 [known-issues.md](known-issues.md#expr-forwarding)。
+- **⚠️ inner 表达式限制**：以下 `Enum` / `FlagsEnum` / `Mapping` / `OneOf` / `NoneOf` 编译 inner 时会丢弃表达式程序；`Enum(Bytes(n), A=1)` 等写法在类编译时失败并给出误导性的“no expression program”错误。仅不依赖表达式的 inner（如 `Int8ub`、`Bytes(2)`）可用；见 [known-issues.md](known-issues.md#expr-forwarding)。
 
-- **`Enum`**：`*merge` 支持 `enum.IntEnum` 类或 `dict`，`**mapping` 是 label→int。parse 命中 label → `str` 子类 `EnumIntegerString`（`== label`、`str()` 是 label、`int(obj)` 是 raw、`.intvalue` 是 raw）；未命中 → `int` 子类 `EnumInteger`，**不报错**。这两个内部类型未从 `__all__` 导出。build：`int`（含 bool/int 子类）直接作为 raw 值；字符串 label 查映射；未知 label → `MappingError`。未知整数 build 也直接通过（由子整数节点决定范围）。
-- **`FlagsEnum`**：`**flags` 定义 `name=mask`；`*merge` 当前**只识别 `dict`**，传入 `enum.IntEnum` 类会被接受但不会展开 flags（实测得到空映射），因此不要使用 IntEnum merge，改用 `**flags` 或一个 dict。parse → 普通 `dict`，为每个声明的 flag 给 `bool`（无内部键）；build 接受部分键 dict（缺省为 False）、整数、或 `"A|B"` 竖线字符串；未知 label → `MappingError`。未声明的位不产生额外输出键。
+- **`Enum`**：`*merge` 支持 `enum.IntEnum` 类或 `dict`，`**mapping` 是 label→int。parse 命中 label → `str` 子类 `EnumIntegerString`（`== label`、`str()` 是 label、`int(obj)` 是 raw、`.intvalue` 是 raw）；未命中 → `int` 子类 `EnumInteger`，**不报错**。这两个内部类型由 `_internals` 单一定义、`_descriptors` 重导出，未从 `__all__` 导出。build：`int`（含 bool/int 子类）直接作为 raw 值；字符串 label 查映射；未知 label → `MappingError`。未知整数 build 也直接通过（由子整数节点决定范围）。
+- **`FlagsEnum`**：`**flags` 定义 `name=mask`；`*merge` 当前**只识别 `dict`**，传入 `enum.IntEnum` 类会被接受但不会展开 flags（实测得到空映射），因此不应使用 IntEnum merge，应改用 `**flags` 或 dict。parse → 普通 `dict`，为每个声明的 flag 生成 `bool`（无内部键）；build 接受部分键 dict（缺省为 False）、整数、或 `"A|B"` 竖线字符串；未知 label → `MappingError`。未声明的位不产生额外输出键。
 - **`Mapping`**：`mapping` 是 raw→对象；build 用反向映射。parse 未命中 → `MappingError`；build 未命中 → `MappingError`（不是 Enum 的 int fallback）。映射对象按同一性返回；key/value 必须可哈希/可比较；不可哈希等 `TypeError` 转为 `MappingError`。反向映射若多个 raw 映射到相同对象，以最后一项为准。
 - **`OneOf` / `NoneOf`**：`valids`/`invalids` 接受任意可转成 `frozenset` 的可迭代对象（推荐 set/frozenset）。parse 与 build 都校验：不属于 `valids` / 属于 `invalids` → `ValidationError`。校验使用 Python 相等语义（例如 `True == 1`）。
 
@@ -360,7 +360,7 @@ NamedTuple(tuplename, tuplefields, subcon) # NamedTupleDescriptor(tuplename, tup
 ### `NamedTuple`
 
 - `tuplename` 是字符串；`tuplefields` 是空白分隔的字符串或字符串列表。其他类型 → `CompilationError`。
-- `subcon` 在编译后必须是 `Struct` / `StructRef`、`Sequence`、`Array` 或 `GreedyRange` 之一；其他根节点（如单独的 `Byte`、被 `Prefixed` 包装的结构）在类编译时 `CompilationError`，不会拖到 parse 才失败。
+- `subcon` 在编译后必须是 `Struct` / `StructRef`、`Sequence`、`Array` 或 `GreedyRange` 之一；其他根节点（如单独的 `Byte`、被 `Prefixed` 包装的结构）在类编译时 `CompilationError`，不会推迟到 parse 才失败。
 - **⚠️ inner 表达式限制**：编译 `NamedTuple` 的 inner 时当前丢弃表达式程序；`NamedTuple("T", "a b", Sequence(Bytes(n), Byte))` 会在类编译时报 `Bytes field has non-constant length but no expression program was provided`。见 [known-issues.md](known-issues.md#expr-forwarding)。
 - Struct 模式：parse 按字段名取值构造 namedtuple；实例中额外的字段被忽略（与 Python construct 的差异）。Sequence 模式：parse 按位置传入；元素不足/过多或无法提取字段时 `NamedTupleError`。
 - build：Struct 模式接受带相应属性的 namedtuple 等；Sequence 模式接受 namedtuple 或可迭代对象；不可迭代 → `NamedTupleError`。实例字段仍是必需值（`Instance` 来源）。
@@ -369,7 +369,7 @@ NamedTuple(tuplename, tuplefields, subcon) # NamedTupleDescriptor(tuplename, tup
 
 - **`ProcessXor(padfunc, subcon)`**：先从当前流读到末尾，对每个字节按 pad 循环 XOR，再在子流上执行子构造器。`padfunc` 可为 0–255 的 int（单字节）、非空 `bytes`（循环使用），或求值为整数的前序字段表达式；**不接受 callable**。`pad=0` 是恒等快速路径。parse/build 用同一变换（XOR 自反）。
 - **`ProcessRotateLeft(amount, group, subcon)`**：读到末尾后按 `group` 字节为一组左旋 `amount` 位，再执行子构造器；build 反向旋转（负 amount）。`group >= 1` 且数据长度必须是 `group` 的倍数，否则 `RotationError`；非正 `group` 在 parse/build 都 → `RotationError`。`amount` / `group` 都支持整数或表达式；不接受 callable。`group=1` 是单字节旋转，其他组走通用旋转。
-- 两者都读到当前流末尾，后面的同层字段通常读不到数据；放进 `Prefixed` 限定边界。
+- 两者均读到当前流末尾，其后同层字段通常读不到数据；应置于 `Prefixed` 内以限定边界。
 
 <a id="conditional"></a>
 ## 11. 条件分支与焦点序列
@@ -384,18 +384,18 @@ FocusedSeq(parsebuildfrom, *subcons)       # FocusedSeqDescriptor(parsebuildfrom
 Renamed(name, subcon)
 ```
 
-- 条件（`condfunc` / `keyfunc`）：可以是 `True`/`False` 常量（对 `IfThenElse` 与 `StopIf`；`Switch` 也接受 bool/int）或引用前序字段的整数表达式。**不接受 Python callable**；`SwitchDescriptor` 在构造时就拒绝 callable，其他写入类编译时失败。字段表达式里的 bool 常量仍是不允许的（要用 0/1）；这里的整个条件参数是特例。
+- 条件（`condfunc` / `keyfunc`）：可以是 `True`/`False` 常量（对 `IfThenElse` 与 `StopIf`；`Switch` 也接受 bool/int）或引用前序字段的整数表达式。**不接受 Python callable**；`SwitchDescriptor` 在构造时就拒绝 callable，其他写入类编译时失败。字段表达式内仍不允许 bool 常量（应使用 0/1）；整个条件参数是特例。
 - `If` 是宏，不是单独的节点类型，返回 `IfThenElseDescriptor`；没有公开的 `IfDescriptor`。选择真/假分支时，另一个分支不消费任何字节。
-- `Switch(keyfunc, cases, default=None)`：`cases` 是 `{int: subcon}`；未命中用 `default`；`default=None` 会转成 `Pass`（不是 Python `None` 值）。不要传 callable 作为 key；`Switch` 的 `keyfunc` 支持单字段引用和算术表达式（实测 `typ + 1`）。`cases` 缺失/非 dict 会报错。
+- `Switch(keyfunc, cases, default=None)`：`cases` 是 `{int: subcon}`；未命中用 `default`；`default=None` 会转成 `Pass`（不是 Python `None` 值）。不应传入 callable 作为 key；`Switch` 的 `keyfunc` 支持单字段引用和算术表达式（实测 `typ + 1`）。`cases` 缺失/非 dict 会报错。
 - `Select(*subcons)`：按顺序尝试候选；第一个成功者返回，每次失败回退流位置。所有失败 → `SelectError`（`SelectError` 只有“no subconstruct matched”类消息，**没有候选错误列表/原因链**）。**精确的** `ExplicitError` 立即向上传播；精确 `CancelParsing`、它们的用户子类、普通异常、程序错误以及 `KeyboardInterrupt`/`SystemExit` 都被当作候选失败并继续下一个（全部失败时是 `SelectError`）。失败候选对 context 的修改不会回滚。build 在临时缓冲上逐一尝试，成功后才提交到主流；全部失败 → `SelectError`。空 `Select()` 在 parse/build 时 `SelectError`。见 [known-issues.md](known-issues.md#exceptions)。
 - `FocusedSeq(parsebuildfrom, *subcons)`：解析结果只返回焦点字段的值（不是整个序列/类实例）；build 也只接收一个焦点值，其余元素收到的输入为 `None`，必须由它们自己的节点语义处理（`Pass`/`Padding`/常量值节点可写，普通值节点会报错）。`parsebuildfrom` 必须是字符串并匹配一个用 `Renamed("name", subcon)` 声明的名字；否则在构造/编译时失败。`FocusedSeqDescriptor` 的类型版接收 `subcons` 列表；工厂版接收可变参数。
 - `Renamed(name, subcon)`：为 `Union` / `Sequence` / `FocusedSeq` 中的子构造器命名（通常通过字典关键字参数或别名参数使用）；不是通用字段 Adapter 或值转换器。
-- **表达式上下文**：这些条件/容器内部的表达式可读取宿主结构的前序字段，`Sequence` / `Union` / `FocusedSeq` 的子上下文也会继承外层表达式槽位（当前实现与测试锁定）；不要把整个条件容器当作跨嵌套 `StructMixin` 的字段访问。详见 [expressions.md](expressions.md#context)。
+- **表达式上下文**：这些条件/容器内部的表达式可读取宿主结构的前序字段，`Sequence` / `Union` / `FocusedSeq` 的子上下文也会继承外层表达式槽位（当前实现与测试锁定）；不应将整个条件容器视为对跨嵌套 `StructMixin` 字段的访问。详见 [expressions.md](expressions.md#context)。
 
 <a id="unsupported"></a>
-## 12. 明确不支持 / 不允许依赖的形态
+## 12. 明确不支持或不可依赖的形态
 
-以下均不是本页的推荐用法或已被明确拒绝；更完整的错误与测试证据见 [compatibility.md](compatibility.md)。
+以下均为非推荐用法或已被明确拒绝的形态；更完整的错误与测试证据见 [compatibility.md](compatibility.md)。
 
 - 单独调用任意描述符的 `.parse()` / `.build()`；`FormatFieldDescriptor` / `CompiledSchema` 的用户构造。
 - `BitsInteger(length=表达式)`、`Padding(length=表达式)`：只有常量长度支持。

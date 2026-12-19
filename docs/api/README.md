@@ -2,29 +2,29 @@
 
 [项目首页](../../README.md) · [功能](../features.md) · [已知限制](../limitations.md) · [性能](../performance.md) · **API 索引**
 
-本目录是 neoconstruct 的**接口契约**：说明公开 API 怎样声明、能接收哪些参数形态、返回什么、在边界和误用时抛什么异常，以及哪些写法明确不支持。它不是教程，也不是功能宣传清单；功能范围看[功能](../features.md)，外部行为边界看[已知限制](../limitations.md)，基准数字看[性能](../performance.md)。
+本目录是 neoconstruct 的**接口契约**：说明公开 API 的声明方式、可接受的参数形态、返回值、边界与误用时的异常，以及明确不支持的写法。本文不是教程，也不是功能清单；功能范围见[功能](../features.md)，外部行为边界见[已知限制](../limitations.md)，基准数据见[性能](../performance.md)。
 
-本文以当前源码和测试实测行为为依据。`neoconstruct.__all__` 当前共 **194** 个公开名字；完整索引见 [reference.md](reference.md)，所有名字都在本目录中至少出现一次。**已确认的当前缺陷和遗漏限制单独集中在 [known-issues.md](known-issues.md)，阅读“支持”条目时请同时核对那里。**
+本文以当前源码和测试实测行为为依据。`neoconstruct.__all__` 当前共 **194** 个公开名字；完整索引见 [reference.md](reference.md)，所有名字均在本目录中至少出现一次。**已确认的当前缺陷与遗漏限制集中记录于 [known-issues.md](known-issues.md)，阅读“支持”条目时应同时核对该文件。**
 
 ## 页面地图
 
-| 页面 | 回答的问题 |
+| 页面 | 内容 |
 |---|---|
-| [reference.md](reference.md) | 某个导出名是什么、签名怎样、属于哪一类、去哪里看细节？ |
+| [reference.md](reference.md) | 导出名的签名、类别与详细说明入口 |
 | [struct.md](struct.md) | `StructMixin` / `BitStructMixin`、`field()` / `rfield()` / `wfield()` 的声明、dataclass 集成、默认值、嵌套和生命周期 |
 | [descriptors.md](descriptors.md) | 构造器的参数形态、返回值、别名、单例，以及各族的支持边界 |
-| [expressions.md](expressions.md) | 字段引用能写哪些运算、上下文能看见什么、哪些写法会失败 |
+| [expressions.md](expressions.md) | 字段引用可用的运算、上下文可见范围与失败写法 |
 | [errors.md](errors.md) | 异常层次、触发场景、`path` / `message` / `str()`，以及 `CancelParsing` / `ExplicitError` |
 | [macros.md](macros.md) | `AlignedStruct`、`Timestamp`、`HashAlgo` 与用户 Adapter 扩展点 |
 | [compatibility.md](compatibility.md) | 支持/不支持矩阵、对应错误、测试证据和验收基线 |
-| [known-issues.md](known-issues.md) | **⚠️ 已知问题（非承诺）**：当前确认的错误透传、异常/Context、VM/声明协议等行为偏差 |
+| [known-issues.md](known-issues.md) | **⚠️ 已知问题（非承诺）**：当前确认的错误透传、异常/Context、VM 等行为偏差；已修复项（声明协议、常量参数、内部类型单源、GC 回收）以 ✅ 标注并附测试证据 |
 
 ### 阅读路径
 
-- **第一次使用**：先读本文的[最小示例](#minimal-example)，再读 [struct.md](struct.md) 的声明与默认值规则。需要具体构造器时查 [descriptors.md](descriptors.md)。
-- **从 construct 2.x 迁移**：先看 [compatibility.md](compatibility.md) 的“不支持/不同”表，再核对 [expressions.md](expressions.md) 与 [errors.md](errors.md)。
-- **排查错误**：按异常类查 [errors.md](errors.md)，按 `path` 定位字段/数组下标；不要依赖完整错误文案的逐字不变。
-- **维护者/评审**：把 [compatibility.md](compatibility.md) 的矩阵当验收清单；每条契约都对应测试文件或最小实测。
+- **首次使用**：先读本文的[最小示例](#minimal-example)，再读 [struct.md](struct.md) 的声明与默认值规则；查询具体构造器时参考 [descriptors.md](descriptors.md)。
+- **从 construct 2.x 迁移**：先查阅 [compatibility.md](compatibility.md) 的“不支持/不同”表，再核对 [expressions.md](expressions.md) 与 [errors.md](errors.md)。
+- **排查错误**：按异常类查 [errors.md](errors.md)，按 `path` 定位字段/数组下标；不应依赖完整错误文案逐字不变。
+- **维护者/评审**：将 [compatibility.md](compatibility.md) 的矩阵作为验收清单；每条契约都对应测试文件或最小实测。
 
 <a id="minimal-example"></a>
 ## 最小示例
@@ -49,12 +49,12 @@ assert parsed.magic == 0xCAFE and parsed.version == b"\x01"
 assert parsed.start == 0
 ```
 
-要点：
+关键规则：
 
 - 二进制字段必须同时有类型注解和 `neoconstruct.field()` / `rfield()` / `wfield()` 赋值；**普通 `@dataclass` 字段不会参与编解码**。
 - `field()` 的返回值是字段引用，可在同一类后面的 `Bytes(n)`、`Array(n, ...)`、`Computed(...)` 等表达式中直接使用。
 - 类创建时就编译 schema；`parse()` / `build()` 是 `StructMixin` 的类方法/实例方法。单独的 `Bytes(1)`、`Array(...)` 等描述符对象**没有**公共的 `.parse()` / `.build()`。
-- 解析成功不要求消费全部输入；要断言“恰好到 EOF”，在末尾放 `rfield(Terminated)`，否则多余字节会被忽略。
+- 解析成功不要求消费全部输入；若需断言输入恰好到 EOF，应在末尾声明 `rfield(Terminated)`，否则多余字节被忽略。
 - 默认值、`kw_only`、`rfield` 不在 `__init__` 中、值和错误时机，详见 [struct.md](struct.md)。
 
 ## 公开 API 的范围
@@ -65,7 +65,7 @@ assert parsed.start == 0
 
 1. **声明与结构**：`StructMixin`、`BitStructMixin`、`field`、`rfield`、`wfield`、`Tell`、`Computed`。
 2. **构造器工厂与单例**：`Bytes`、`GreedyBytes`、数值/字符串/位域/数组/流/条件/映射等函数或预定义对象。
-3. **描述符类型**：名称通常以 `Descriptor` 结尾，与同名工厂配对；多数可以直接构造，但推荐用工厂函数，且它们仍不能单独 `.parse()` / `.build()`。
+3. **描述符类型**：名称通常以 `Descriptor` 结尾，与同名工厂配对；多数可直接构造，但推荐使用工厂函数；它们仍不能单独 `.parse()` / `.build()`。
 4. **用户 Adapter 扩展点**：`Adapter`、`SymmetricAdapter`、`Validator`、`AdapterDescriptor`。
 5. **宏与辅助类型**：`AlignedStruct`、`Timestamp`、`HashAlgo`。
 6. **运行时产物**：`CompiledSchema`（只读、不是用户构造入口）。
@@ -74,18 +74,18 @@ assert parsed.start == 0
 <a id="stability"></a>
 ## 稳定性标签约定
 
-这些标签是文档约定，不是运行时的额外开关；用来避免把“导出了”误解成“所有调用形态都支持”。
+这些标签是文档约定，不是运行时的额外开关；用于区分“已导出”与“所有调用形态均支持”。
 
 | 标签 | 含义 | 本文中的典型对象 |
 |---|---|---|
 | **公开** | 推荐使用的稳定接口；行为由本目录和对应测试锁定。保持参数/返回契约，破坏性改动需要迁移说明。 | `StructMixin`、`field`、各构造器工厂、`If`/`Switch`/`Union`、异常类 |
-| **兼容** | 为迁移保留的名字或入口。能用时仍受本文约束，但新代码应优先用规范名。 | `Byte` / `Short` / `Int` / `Long`、`Half` / `Single` / `Double`、`BytesInteger` 与 `BytesIntegerDescriptor` 的类别名关系 |
+| **兼容** | 为迁移保留的名字或入口。可用时仍受本文约束，但新代码应优先使用规范名。 | `Byte` / `Short` / `Int` / `Long`、`Half` / `Single` / `Double`、`BytesInteger` 与 `BytesIntegerDescriptor` 的类别名关系 |
 | **高级/实验** | 公开导出，供类型标注、扩展、自建描述符或调试使用；不是首选调用路径，兼容性关注点比主 API 窄。 | `*Descriptor` 类型、`AdapterDescriptor`、`CompiledSchema`；没有单独的“纯实验”构造器 |
-| **预留** | 已导出并属于异常层次，但当前没有普通用户可依赖的正触发路径。 | `SizeofError`、`UnresolvedReferenceError`（以及仅作内部哨兵的 `StopFieldError`） |
-| **不支持** | 明确拒绝、忽略或不属于 API 的写法；不能通过“现在没报错”推断为契约。 | 单独描述符 `.parse()`、表达式 `/` 与 `**`、`Union(parsefrom=表达式)`、`Pointer(stream=非 None)`、位域 `Padding` 表达式长度、`StringEncoded` 等；完整清单见 [compatibility.md](compatibility.md) |
-| **⚠️ 已知问题（非承诺）** | 已确认的当前实现偏差或缺陷；修复前不要依赖它，也不表示目标设计。 | 表达式在六类包装器中丢失、精确异常类子类/BaseException 边界、Context 快照与失败不回滚、VM 32 槽只在运行期报错、漏 `@dataclass` 静默、动态类 GC 等；见 [known-issues.md](known-issues.md) |
+| **预留** | 已导出并属于异常层次，但当前没有面向普通用户的正触发路径。 | `SizeofError`、`UnresolvedReferenceError`（以及仅作内部哨兵的 `StopFieldError`） |
+| **不支持** | 明确拒绝、忽略或不属于 API 的写法；不能以“当前未报错”推断为契约。 | 单独描述符 `.parse()`、表达式 `/` 与 `**`、`Union(parsefrom=表达式)`、`Pointer(stream=非 None)`、位域 `Padding` 表达式长度、`StringEncoded` 等；完整清单见 [compatibility.md](compatibility.md) |
+| **⚠️ 已知问题（非承诺）** | 已确认的当前实现偏差或缺陷；修复前不应依赖，也不代表目标设计。 | 表达式在六类包装器中丢失、精确异常类子类/BaseException 边界、Context 快照与失败不回滚、VM 32 槽只在运行期报错等；已修复项（声明协议、常量参数、内部类型单源、GC 回收）在 known-issues 中标注 ✅；见 [known-issues.md](known-issues.md) |
 
-**未验证**：某些实现路径当前没有自动化断言（例如缺 `arrow` 依赖时的 `Timestamp` 分支）；随文单独标出，不按“支持”承诺。
+**未验证**：某些实现路径当前没有自动化断言（例如缺 `arrow` 依赖时的 `Timestamp` 分支）；随文单独标注，不作为“支持”承诺。
 
 ## 写法和术语
 
@@ -93,11 +93,11 @@ assert parsed.start == 0
 - **描述符**是传给字段声明函数或另一个构造器的蓝图对象，例如 `Bytes(4)`、`Int8ub`、`If(...)`。描述符本身不是可独立执行的解析器。
 - **README 的示例**和本文示例使用 `@dataclass class X(StructMixin)` 形式；`@dataclass` 必须在 `StructMixin` 之后应用，不能省略。
 - **错误文案**用于定位；契约保证的是异常类和 `path` 的基本形态，不是完整的英文/中文措辞。`str(e)` 的格式见 [errors.md](errors.md)。
-- 字段值中的 `None` 与“未提供值”在字段初始化层面可能同义；表达式叶子不接受 `None` / `False`。具体看 [struct.md](struct.md#value-resolution) 的解析/构建表，不要根据 dataclass 的通常直觉推断。
+- 字段值中的 `None` 与“未提供值”在字段初始化层面可能同义；表达式叶子不接受 `None` / `False`。具体见 [struct.md](struct.md#value-resolution) 的解析/构建表，不应按 dataclass 的常规直觉推断。
 
 ## 文档与测试的关系
 
-- 代码是最终事实；测试把契约锁成可执行验收。契约页以链接形式指向测试文件，例如 [compatibility.md](compatibility.md)。
+- 代码是最终事实；测试将契约固化为可执行验收。契约页以链接形式指向测试文件，例如 [compatibility.md](compatibility.md)。
 - [限制说明](../limitations.md) 记录当前明确不保证的边界；本页给出对应的完整契约。两者若出现不一致，**以当前代码和测试的实测结果为准**，并应同步修正文档。
 - 修改构造器、字段默认规则或异常映射时，至少同时更新本目录对应页和 [compatibility.md](compatibility.md) 的证据行。
 

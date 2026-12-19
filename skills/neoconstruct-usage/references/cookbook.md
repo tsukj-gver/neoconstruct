@@ -489,7 +489,7 @@ else:
 
 - `Enum` parse 命中返回带整数信息的标签字符串（`str(x)`、`x == "READ"`、`int(x) == 1` 都成立）；未命中返回整数 fallback，build 接受标签或整数，未知标签抛 `MappingError`。**⚠️ `Enum`/`FlagsEnum`/`Mapping`/`OneOf`/`NoneOf`/`NamedTuple` 的 inner 当前会丢失表达式程序**：`Enum(Bytes(n))` 会报误导性的“no expression program”；只能放常量 inner（如 `Int8ub`、`Bytes(2)`）。
 - `FlagsEnum` parse 返回全部 flag 键的 bool dict；build 接受全量/部分键 dict、int 或 `"A|B"` 字符串；未知标签抛 `MappingError`。`*merge` 当前只展开 dict，IntEnum 类不会得到 flags。
-- `Mapping` 支持任意映射对象，parse 保持对象同一性，反向 build 用映射表查找；未知对象 `MappingError`。`Enum`/`FlagsEnum`/`Mapping` 的 `field()` 通常是必填实参（除非另给 default；但 `Bytes(2)` 这类常量长度字段当前会默认 `None`，需要显式传值）。
+- `Mapping` 支持任意映射对象，parse 保持对象同一性，反向 build 用映射表查找；未知对象 `MappingError`。`Enum`/`FlagsEnum`/`Mapping` 的 `field()` 通常是必填实参（除非另给 default；`Bytes(2)` 这类常量长度字段为必填，需要显式传值）。
 
 ## 9. 表达式进阶：跨字节位重组（IEC 104 序列号）
 

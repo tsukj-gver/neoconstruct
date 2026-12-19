@@ -6,11 +6,11 @@
 
 把一次失败拆成三段看：
 
-1. **类定义阶段**（`@dataclass` 装饰出类时）失败：通常是 `CompilationError`——字段描述符用错、表达式引用不存在/后序/跨层、`context=`、`Const` 参数错、BitStruct 定义不合法、继承用户 Struct 等。先看错误消息里的字段名与 `path` 后缀。
+1. **类定义阶段**（`@dataclass` 装饰出类时）失败：通常是 `CompilationError`——字段描述符用错、表达式引用不存在/后序/跨层、`context=`、`Const` 参数错、BitStruct 定义不合法、继承用户 Struct、`InitVar`、带必需参数的 `__post_init__`、`slots=True`、超出 `usize` 的常量长度等。先看错误消息里的字段名与 `path` 后缀。
 2. **parse/build 运行阶段**失败：`StreamError`（字节不足、位域未对齐、Length 不符）、`ChecksumError`、`ConstError`、`TerminatedError`、`MappingError`、`UnionError`、`SelectError`、`FieldValueMissingError`、`FormatFieldError` 等。先看 `error.path`（如 `root.payload.value`）定位层级，再看是否构造器/字节长度/字段模式问题。
 3. **字节一致但业务字段错**：通常是位序/字节序、长度/count 语义、字段在字节流中的起点、Switch 分支、`Padding` 单位或 `Align` 边界理解错。用已知字节样例逐步缩短结构（二分字段）定位。
 
-先确认基础条件：已 `@dataclass` 且继承 `StructMixin`/`BitStructMixin`；字段声明用 `field(...)` 等；类型/构造器已正确 import；`parse` 的输入是 `bytes`。不要一开始就怀疑 Rust 内核——多数问题是 schema 或表达式作用域。**⚠️ 漏写 `@dataclass` 当前不会在类创建/parse 时直接报错**（可能静默可 parse/build，但无生成的 `__init__`，`P(...)` 会 `TypeError`）；`InitVar`/带参 `__post_init__` 则到运行期才报 `GenericConstructError`。
+先确认基础条件：已 `@dataclass` 且继承 `StructMixin`/`BitStructMixin`；字段声明用 `field(...)` 等；类型/构造器已正确 import；`parse` 的输入是 `bytes`。不要一开始就怀疑 Rust 内核——多数问题是 schema 或表达式作用域。漏写 `@dataclass` 时类定义不报错，但首次 `parse`/`build` 报带原因的 `CompilationError`（嵌套字段在外层编译期报）；`InitVar`/带必需参数的 `__post_init__`/`slots=True` 在类定义期报 `CompilationError`。
 
 ## 2. Probe：打印 context/字段/后续字节
 
