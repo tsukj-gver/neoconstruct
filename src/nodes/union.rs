@@ -199,15 +199,13 @@ impl Construct for UnionNode {
             })?;
         // 遍历找首个 name in obj 的 subcon
         for (idx, sc) in self.subcons.iter().enumerate() {
-            let take = match &sc.name {
-                Some(name) => obj_dict.get_item(name.py_name())?.is_some(),
-                None => false, // 匿名 subcon 不参与 build 选择
-            };
-            if take {
-                let name = sc.name.as_ref().expect("name present when take=true");
-                let value = obj_dict
-                    .get_item(name.py_name())?
-                    .expect("value present when take=true");
+            // 匿名 subcon 不参与 build 选择。
+            let Some(name) = &sc.name else { continue };
+            // 只做一次 get_item 并直接使用取到的值：不能先 is_some() 再二次查找
+            // 后 expect —— 自定义键的 __hash__/__eq__ 可以让两次查找结果不同，
+            // 第二次返回 None 会触发 Rust panic（PyO3 PanicException）而非
+            // UnionError。单次查找也保持"首个命中优先"的原有语义。
+            if let Some(value) = obj_dict.get_item(name.py_name())? {
                 child_ctx.set_field_at(idx, name.py_name(), &value, py)?;
                 sc.node.build(py, &value, stream, &mut child_ctx, path)?;
                 return Ok(());
