@@ -96,6 +96,7 @@ pip install dist/*.whl
 - 包说明：[`neoconstruct/README.md`](neoconstruct/README.md)
 - 基准套件：[`neoconstruct/bench/README.md`](neoconstruct/bench/README.md)
 - 测试：[`neoconstruct/tests/`](neoconstruct/tests/)（含 4 个真实协议实现：Modbus RTU / CAN / IEC104 / IPv4，位于 [`neoconstruct/tests/system/`](neoconstruct/tests/system/)）
+- 贡献指南：[`CONTRIBUTING.md`](CONTRIBUTING.md)（含开发流程与 Conventional Commits 提交规范）
 
 ## 目录结构
 
