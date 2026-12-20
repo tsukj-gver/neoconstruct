@@ -166,6 +166,84 @@ def test_user_override_of_parse_or_build_is_not_clobbered():
     assert P.__dict__["build"] is not _mixin._fast_build
 
 
+def test_mixin_base_parse_override_survives_build_first():
+    class ParseMixin:
+        @classmethod
+        def parse(cls, data):
+            return ("mixin", data)
+
+    @dataclass
+    class P(ParseMixin, StructMixin):
+        x: int = field(Int8ub)
+
+    assert P(x=7).build() == b"\x07"  # 首次 build 触发校验与绑定
+    assert P.parse(b"\x01") == ("mixin", b"\x01")
+    assert P.__dict__["build"] is _mixin._fast_build  # build 仍可绑快路径
+    assert "parse" not in P.__dict__
+
+
+def test_mixin_base_build_override_survives_parse_first():
+    class BuildMixin:
+        def build(self):
+            return b"mixin-build"
+
+    @dataclass
+    class P(BuildMixin, StructMixin):
+        x: int = field(Int8ub)
+
+    assert P.parse(b"\x01").x == 1  # 首次 parse 触发校验与绑定
+    assert P(x=7).build() == b"mixin-build"
+    assert isinstance(P.__dict__["parse"], classmethod)
+    assert "build" not in P.__dict__
+
+
+def test_class_decorator_override_is_not_clobbered():
+    def decorator(cls):
+        cls.parse = classmethod(lambda c, data: ("decorator", data))
+        return cls
+
+    @decorator
+    @dataclass
+    class P(StructMixin):
+        x: int = field(Int8ub)
+
+    assert P.parse(b"\x01") == ("decorator", b"\x01")
+    assert P(x=2).build() == b"\x02"
+    assert "parse" not in P.__dict__ or P.__dict__["parse"].__func__ is not _mixin._fast_parse
+
+
+def test_lazy_retry_binds_fast_path_only_for_structmixin_methods(monkeypatch):
+    import textwrap
+    from neoconstruct import _mixin as mixin
+    from neoconstruct import UnresolvedReferenceError
+
+    real = mixin._compile_schema
+    attempts = []
+
+    def flaky(cls, *args, **kwargs):
+        attempts.append(cls.__name__)
+        if len(attempts) == 1:
+            raise UnresolvedReferenceError("forward reference unresolved")
+        return real(cls, *args, **kwargs)
+
+    monkeypatch.setattr(mixin, "_compile_schema", flaky)
+
+    class ParseMixin:
+        @classmethod
+        def parse(cls, data):
+            return ("mixin", data)
+
+    @dataclass
+    class Deferred(ParseMixin, StructMixin):
+        x: int = field(Int8ub)
+
+    assert Deferred._construct_compiled is None
+    assert Deferred(x=3).build() == b"\x03"  # lazy 桩重试编译并删桩
+    assert Deferred.parse(b"\x09") == ("mixin", b"\x09")
+    assert Deferred.__dict__["build"] is _mixin._fast_build
+    assert "parse" not in Deferred.__dict__
+
+
 def test_validation_smoke_no_repeated_signature_work():
     """性能 smoke：校验成功后 ensure 的开销应远低于一次完整校验。"""
     import timeit

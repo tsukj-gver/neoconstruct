@@ -1662,11 +1662,19 @@ def _bind_fast_path(cls):
     """把无 sentinel 检查的快路径绑到已校验的类上（parse 为 classmethod、
     build 为实例方法），后续调用不再经过 StructMixin.parse/build 的校验分支。
 
-    不覆盖用户自己的 override：类体里定义了 parse/build（或仍是 lazy 桩）时
-    保留原样，走内联 sentinel 快路径。
+    只在解析到的 ``cls.parse`` / ``cls.build`` 仍是 ``StructMixin`` 自身的实现时
+    才替换；类体或普通 mixin 基类（MRO 中位于 StructMixin 之前）的 override
+    原样保留，继续走内联 sentinel 快路径。两个方法独立判断。lazy 桩已在此前
+    删除，同规则处理。
     """
-    if "parse" not in cls.__dict__ and "build" not in cls.__dict__:
+    own_parse = StructMixin.__dict__["parse"].__func__
+    own_build = StructMixin.__dict__["build"]
+    if getattr(cls.parse, "__func__", None) is own_parse:
         cls.parse = classmethod(_fast_parse)
+    # ``cls.build`` 经类访问得到普通函数本身（无 __func__）；兼容被包装成
+    # classmethod/staticmethod 的形态。
+    resolved_build = getattr(cls.build, "__func__", cls.build)
+    if resolved_build is own_build:
         cls.build = _fast_build
 
 
