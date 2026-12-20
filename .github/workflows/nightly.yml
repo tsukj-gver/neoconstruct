@@ -1,0 +1,98 @@
+name: Nightly benchmarks
+
+# Nightly benchmark *recording* (DEC-17 / QA-01 / AC-ARCH-07 groundwork).
+#
+# This workflow intentionally records numbers only; it does NOT enforce
+# performance thresholds. There is currently no approved, version-bound
+# performance budget for shared GitHub runners, and inventing one would be a
+# fake gate. The bench scripts that do carry speedup gates (bench_struct.py,
+# bench_expr.py, bench_bitstream.py, bench_primitives_strings_adapter.py,
+# bench_conditional_streams.py, bench_adapters_struct_streams.py) are therefore
+# NOT wired in here: their gates are relative-speedup thresholds tuned for
+# local/dedicated hardware and are not validated on shared CI runners.
+#
+# What runs here:
+# - The ignored Rust Context microbenchmark (no thresholds; prints timings).
+# - The two record-only Python bench scripts (bench_stages.py,
+#   bench_breakdown.py) which carry no gate logic.
+# Results are uploaded as artifacts for manual comparison across runs.
+#
+# Parity/system suites are not duplicated here: ci.yml already runs the full
+# pytest matrix (including tests/parity and tests/system) on every push to
+# main and every PR.
+
+on:
+  schedule:
+    # 21:30 UTC daily = 05:30 Beijing time (UTC+8).
+    - cron: "30 21 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-benchmarks
+  cancel-in-progress: false
+
+jobs:
+  bench-recording:
+    name: Benchmark recording (no thresholds)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (toolchain: stable)
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: .
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+
+      # One venv with BOTH implementations: bench_stages.py / bench_breakdown.py
+      # run every measurement subprocess with sys.executable, so the runner
+      # interpreter must be able to import the neoconstruct extension (maturin
+      # develop) and the construct==2.10.70 baseline (pip install).
+      - name: Set up venv
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install maturin pytest "construct==2.10.70"
+          # maturin develop (python-source layout) builds the extension in
+          # place into python/neoconstruct, which is exactly where the bench
+          # scripts' measurement subprocesses expect to import it from.
+          .venv/bin/python -m maturin develop --release
+
+      - name: Rust Context microbenchmark (record only)
+        env:
+          PYO3_PYTHON: python
+        run: |
+          set -o pipefail
+          cargo test --release --locked --test bench_context_ops -- --nocapture --ignored \
+            | tee bench-context-ops.txt
+
+      - name: Python bench_stages (record only)
+        run: |
+          set -o pipefail
+          mkdir -p bench/results
+          PYTHONIOENCODING=utf-8 .venv/bin/python bench/bench_stages.py | tee bench-stages.txt
+
+      - name: Python bench_breakdown (record only)
+        run: |
+          set -o pipefail
+          mkdir -p bench/results
+          PYTHONIOENCODING=utf-8 .venv/bin/python bench/bench_breakdown.py | tee bench-breakdown.txt
+
+      - name: Upload bench results
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: bench-results-${{ github.run_id }}
+          path: |
+            bench-context-ops.txt
+            bench-stages.txt
+            bench-breakdown.txt
+          if-no-files-found: error

@@ -1,0 +1,93 @@
+name: P0 regression gates
+
+# Named gates that must block merges: (1) the static L5/L6/L7 boundary gate
+# (DEC-18 / AC-ARCH-11 / FR-IFC, scripts/check_boundary.py) and (2) the P0
+# regressions (DEC-17 / QA-03 / AC-ARCH-03): GC weakref class reclamation,
+# declaration protocol validation, EnumInteger single-source identity, and
+# constant integer parameter handling.
+#
+# These tests are a subset of the full `python-tests` matrix, which also runs
+# them on every OS × Python combination. This job exists so that a regression
+# in one of these P0 behaviors is visible as a distinct, named gate result
+# instead of being buried inside the full pytest matrix. It runs on one OS on
+# purpose: the behaviors under test are platform-independent, and the full
+# matrix in ci.yml already covers Windows/POSIX for the same test files.
+#
+# The exception-boundary behavior itself (subclass/BaseException/cause,
+# Select candidate chain, value normalization) is covered by
+# tests/errors/test_error_boundary_taxonomy.py and friends inside the full
+# `python-tests` matrix, not as a named step here.
+#
+# Not covered here (honest gaps, see docs/testing.md §7): a named
+# exception-boundary parameterized gate step, Context/VM compile-time gates,
+# performance regression gates.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  boundary-gate:
+    name: Static boundary gate (R-a/R-b/R-c)
+    # Stdlib-only script; no build, no Rust toolchain needed.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+
+      - name: Check L5/L6/L7 boundary rules
+        run: python scripts/check_boundary.py
+
+  p0-regression-gates:
+    name: P0 gates (GC weakref, declaration protocol, enum single-source, constant int params)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (toolchain: stable)
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: .
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+
+      - name: Build neoconstruct extension
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install maturin pytest
+          .venv/bin/python -m maturin develop --release
+
+      - name: P0 GC weakref reclamation gate (QA-03 / AC-ARCH-03)
+        run: .venv/bin/python -m pytest tests/unit/test_gc_class_reclamation.py -q
+
+      - name: P0 declaration protocol gate (DEC-14)
+        run: .venv/bin/python -m pytest tests/unit/test_declaration_protocol.py -q
+
+      - name: P0 EnumInteger single-source gate (FR-DESC-15 / AC-DESC-15)
+        run: |
+          .venv/bin/python -m pytest \
+            tests/unit/test_enum_integer_identity.py \
+            tests/integration/test_enum_integer_single_source.py \
+            -q
+
+      - name: P0 constant int parameter gate (DEC-13 / FR-EXPR-13)
+        run: .venv/bin/python -m pytest tests/integration/test_constant_int_params.py -q
