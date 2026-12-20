@@ -609,10 +609,15 @@ where
 /// u64 字段：精确 int（任意大小）直接 C 级 `extract::<u64>`；越界 → FormatFieldError
 /// （不钳位）；非精确 int-like → normalize(Int)。
 fn extract_uint(obj: &Bound<'_, PyAny>, desc: &str, path: &Path) -> Result<u64, ConstructError> {
+    // 快路径：一次 PyLong_CheckExact + 一次 PyLong_AsUnsignedLongLong。
+    if let Some(v) = exact_int_as_u64(obj) {
+        return Ok(v);
+    }
     let py = obj.py();
     let err = || make_build_error(desc, obj, path);
     if is_exact_int(obj) {
-        return exact_int_as_u64(obj).ok_or_else(err);
+        // 精确 int 但越界：DataMismatch，不钳位。
+        return Err(err());
     }
     let n = normalize_int_obj(py, obj, path).map_err(|e| e.or_else(|_| err()))?;
     exact_int_as_u64(n.bind(py)).ok_or_else(err)
@@ -620,13 +625,20 @@ fn extract_uint(obj: &Bound<'_, PyAny>, desc: &str, path: &Path) -> Result<u64, 
 
 /// 有符号 i64：精确 int 直接受检提取（越界 → 不钳位）；非精确 → normalize(Int)。
 /// “精确 int”与“i64 范围”分离：2**63 是精确 int，但不是可表示的 i64 → 走 mismatch。
+///
+/// 快路径：精确 int 只做一次 `PyLong_CheckExact` + 一次 `PyLong_AsLongLong`，不 clone。
 fn int_value(obj: &Bound<'_, PyAny>, path: &Path) -> Result<i64, NormalizeError> {
+    if let Some(n) = exact_int(obj) {
+        return Ok(n);
+    }
     let py = obj.py();
-    let v: Py<PyAny> = if is_exact_int(obj) {
-        obj.clone().unbind()
-    } else {
-        normalize_int_obj(py, obj, path)?
-    };
+    if is_exact_int(obj) {
+        // 精确 int 但超出 i64：Mismatch（DataMismatch），不钳位。
+        return Err(NormalizeError::Mismatch(
+            "integer value out of i64 range".to_string(),
+        ));
+    }
+    let v = normalize_int_obj(py, obj, path)?;
     // normalize 成功但结果不是可表示的 i64：按 Mismatch（DataMismatch）处理，不钳位。
     exact_int(v.bind(py)).ok_or(NormalizeError::Mismatch(
         "integer value out of i64 range".to_string(),

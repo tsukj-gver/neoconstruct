@@ -1,0 +1,111 @@
+"""声明协议校验的 per-class 成功标记（阶段 A 性能修复，task-65）。
+
+历史缺口：``_ensure_declaration_protocol`` 每次 parse/build 都做一次
+``WeakSet`` 成员查找（约 85–100 ns 固定开销），小 Struct 出现 1.3–1.5×
+回退。修复后每类首次 parse/build 完整校验一次，成功后在类 ``__dict__``
+写入唯一 sentinel；后续调用只做一次 ``__dict__.get``。
+
+锁定：坏类仍每次报 ``CompilationError``（不被误标记）；好类只完整校验一次；
+标记不进入 dataclass 字段/实例 ``__dict__``；类仍可被 GC 回收。
+"""
+
+import gc
+import weakref
+
+import pytest
+from dataclasses import dataclass
+
+from neoconstruct import CompilationError, Int8ub, StructMixin, field
+from neoconstruct import _mixin
+
+
+@dataclass
+class Good(StructMixin):
+    x: int = field(Int8ub)
+
+
+def test_bad_class_is_rejected_on_every_call_not_marked():
+    class Bad(StructMixin):
+        x: int = field(Int8ub)
+
+    for _ in range(2):
+        with pytest.raises(CompilationError, match="@dataclass"):
+            Bad.parse(b"\x01")
+    assert _mixin._DECLARATION_VALIDATED_ATTR not in Bad.__dict__
+
+
+def test_good_class_is_fully_validated_once(monkeypatch):
+    calls = []
+    original = _mixin._validate_declaration_protocol
+
+    def spy(cls):
+        calls.append(cls)
+        return original(cls)
+
+    monkeypatch.setattr(_mixin, "_validate_declaration_protocol", spy)
+
+    @dataclass
+    class P(StructMixin):
+        x: int = field(Int8ub)
+
+    assert P.parse(b"\x01").x == 1
+    assert len(calls) == 1
+    assert P.parse(b"\x02").x == 2
+    assert P(x=3).build() == b"\x03"
+    assert P.parse(b"\x04").x == 4
+    assert len(calls) == 1
+
+
+def test_marker_is_sentinel_in_class_dict_and_not_a_field_or_instance_attr():
+    @dataclass
+    class P(StructMixin):
+        x: int = field(Int8ub)
+
+    P.parse(b"\x01")
+    assert P.__dict__.get(_mixin._DECLARATION_VALIDATED_ATTR) is _mixin._DECLARATION_VALIDATED
+    assert _mixin._DECLARATION_VALIDATED_ATTR not in P.__dataclass_fields__
+    inst = P.parse(b"\x01")
+    assert _mixin._DECLARATION_VALIDATED_ATTR not in inst.__dict__
+    assert set(inst.__dict__) == {"x"}
+
+
+def test_build_path_also_marks_class():
+    @dataclass
+    class P(StructMixin):
+        x: int = field(Int8ub)
+
+    assert P(x=1).build() == b"\x01"
+    assert P.__dict__.get(_mixin._DECLARATION_VALIDATED_ATTR) is _mixin._DECLARATION_VALIDATED
+
+
+def test_validated_class_is_still_garbage_collected():
+    class Holder:
+        pass
+
+    @dataclass
+    class P(StructMixin):
+        x: int = field(Int8ub)
+
+    Holder.ref = weakref.ref(P)
+    Holder.cls = P
+    P.parse(b"\x01")
+    del P
+    gc.collect()
+    Holder.cls = None
+    gc.collect()
+    assert Holder.ref() is None
+
+
+def test_validation_smoke_no_repeated_signature_work():
+    """性能 smoke：校验成功后 ensure 的开销应远低于一次完整校验。"""
+    import timeit
+
+    @dataclass
+    class P(StructMixin):
+        x: int = field(Int8ub)
+
+    P.parse(b"\x01")
+    ensure = _mixin._ensure_declaration_protocol
+    ensure_t = timeit.timeit(lambda: ensure(P), number=20000) / 20000
+    full_t = timeit.timeit(lambda: _mixin._validate_declaration_protocol(P), number=2000) / 2000
+    assert ensure_t < full_t / 4

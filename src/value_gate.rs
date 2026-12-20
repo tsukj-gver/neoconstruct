@@ -126,9 +126,10 @@ impl NormalizeError {
 
 /// `type(obj) is int`（`bool` 不算）且在 i64 范围内 → 精确 int 值。
 pub fn exact_int(obj: &Bound<'_, PyAny>) -> Option<i64> {
-    if !obj.get_type().is(&PyLong::type_object_bound(obj.py())) {
+    if !is_exact_int(obj) {
         return None;
     }
+    // 精确 int 的 extract::<i64> = PyLong_AsLongLong（C 级，失败即越界）。
     obj.extract::<i64>().ok()
 }
 
@@ -260,9 +261,12 @@ pub fn compile_vec<T>(
         .collect()
 }
 
-/// `type(obj) is int`（任意大小）。
+/// `type(obj) is int`（任意大小）：`PyLong_CheckExact` 是一次指针比较（C 宏，
+/// 不执行任何 Python 代码），比 `get_type().is(type_object)` 少一次 type 对象绑定。
 pub fn is_exact_int(obj: &Bound<'_, PyAny>) -> bool {
-    obj.get_type().is(&PyLong::type_object_bound(obj.py()))
+    // SAFETY: obj.as_ptr() 是有效 PyObject（pyo3 Bound 守护）；PyLong_CheckExact 只读
+    // tp 指针并与 PyLong_Type 比较，不修改引用计数、不调用解释器。
+    unsafe { pyo3::ffi::PyLong_CheckExact(obj.as_ptr()) != 0 }
 }
 
 /// 精确 int（任意大小）的受检读取：越界返回 `None`（调用方映射为自身的 DataMismatch）。
@@ -462,50 +466,98 @@ pub fn exact_truthy(
 // normalize 门
 // ---------------------------------------------------------------------------
 
-/// cargo 单元测试环境未安装包：把工作树 `python/` 加入 `sys.path`，使
-/// `neoconstruct._normalize` 可导入（仅测试构建；发布扩展随包安装，不需要）。
-#[cfg(test)]
-fn ensure_package_importable(py: Python<'_>) {
-    static ONCE: GILOnceCell<()> = GILOnceCell::new();
-    ONCE.get_or_init(py, || {
-        if py.import_bound("neoconstruct._normalize").is_err() {
-            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("python");
-            let _ = py.run_bound(
-                "import sys; sys.path.insert(0, __dir__)",
-                None,
-                Some(&pyo3::types::PyDict::new_bound(py)),
-            );
-            let _ = std::fs::canonicalize(dir).map(|d| {
-                let _ = py.run_bound(
-                    &format!("import sys; sys.path.insert(0, {:?})", d),
-                    None,
-                    None,
-                );
-            });
+/// 导入 `neoconstruct._normalize`（cargo 单元测试环境按文件路径加载叶子模块）。导入与
+/// 句柄缓存的初始化在同一次 `GILOnceCell::get_or_init` 内完成，避免并发线程缓存 `None`。
+fn import_normalize_module(py: Python<'_>) -> Option<Bound<'_, PyModule>> {
+    if let Ok(m) = py.import_bound("neoconstruct._normalize") {
+        return Some(m);
+    }
+    // 包不可导入（cargo 单元测试环境：包 __init__ 需要未安装的扩展模块）：
+    // `_normalize.py` 是只依赖标准库的叶子模块，直接按文件路径加载，不经过包 __init__。
+    #[cfg(test)]
+    {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("python");
+        if let Ok(d) = std::fs::canonicalize(dir) {
+            let path = d.join("neoconstruct").join("_normalize.py");
+            let Ok(path_str) = path.into_os_string().into_string() else {
+                return None;
+            };
+            let code = "import importlib.util as _u, sys as _s\n\
+                       _spec = _u.spec_from_file_location('neoconstruct._normalize', _path)\n\
+                       _m = _u.module_from_spec(_spec)\n\
+                       _spec.loader.exec_module(_m)\n\
+                       _s.modules['neoconstruct._normalize'] = _m";
+            let locals = pyo3::types::PyDict::new_bound(py);
+            let _ = locals.set_item("_path", path_str);
+            if py.run_bound(code, None, Some(&locals)).is_ok() {
+                if let Ok(Some(m)) = locals.get_item("_m") {
+                    if let Ok(m) = m.downcast_into::<PyModule>() {
+                        return Some(m);
+                    }
+                }
+            }
         }
-    });
+    }
+    None
 }
 
-#[cfg(not(test))]
-fn ensure_package_importable(_py: Python<'_>) {}
+/// `neoconstruct._normalize` 的函数句柄缓存（BL-03a 性能：normalize 门每次只做
+/// 一次 `call1`，不再 import + getattr）。
+///
+/// 一次性初始化（GILOnceCell，持 GIL 写入、读不变）；包不可导入时为 `None`
+/// （cargo 单元测试环境：先尝试把工作树 `python/` 加入 `sys.path`，仍不可导入则所有
+/// 归一化调用按“无法调用”处理——不会 panic）。
+struct NormalizeHandles {
+    /// 8 个契约函数（按 [`NormalizeKind`] 索引）。
+    fns: [Py<PyAny>; 8],
+    /// `Mismatch` 哨兵类。
+    mismatch: Py<PyType>,
+}
 
-static MISMATCH_CLASS: GILOnceCell<Option<Py<PyType>>> = GILOnceCell::new();
+impl NormalizeHandles {
+    fn index(kind: NormalizeKind) -> usize {
+        match kind {
+            NormalizeKind::Int => 0,
+            NormalizeKind::Float => 1,
+            NormalizeKind::Bytes => 2,
+            NormalizeKind::Sequence => 3,
+            NormalizeKind::Mapping => 4,
+            NormalizeKind::EnumValue => 5,
+            NormalizeKind::Bool => 6,
+            NormalizeKind::Repr => 7,
+        }
+    }
+}
 
-/// `neoconstruct._normalize.Mismatch` 类（不可导入时为 `None`：此时无法区分哨兵，
-/// 归一化器的异常一律按已分类错误传播——绝不 panic）。
-fn mismatch_class(py: Python<'_>) -> Option<Py<PyType>> {
-    MISMATCH_CLASS
+static NORMALIZE: GILOnceCell<Option<NormalizeHandles>> = GILOnceCell::new();
+
+/// 取句柄缓存（首次调用时导入一次并缓存）。
+fn normalize_handles(py: Python<'_>) -> Option<&'static NormalizeHandles> {
+    NORMALIZE
         .get_or_init(py, || {
-            py.import_bound("neoconstruct._normalize")
-                .ok()
-                .and_then(|m| m.getattr("Mismatch").ok())
-                .and_then(|c| c.extract::<Py<PyType>>().ok())
+            let module = import_normalize_module(py)?;
+            let get = |kind: NormalizeKind| module.getattr(kind.fn_name()).ok().map(|f| f.unbind());
+            let fns = [
+                get(NormalizeKind::Int)?,
+                get(NormalizeKind::Float)?,
+                get(NormalizeKind::Bytes)?,
+                get(NormalizeKind::Sequence)?,
+                get(NormalizeKind::Mapping)?,
+                get(NormalizeKind::EnumValue)?,
+                get(NormalizeKind::Bool)?,
+                get(NormalizeKind::Repr)?,
+            ];
+            let mismatch = module
+                .getattr("Mismatch")
+                .ok()?
+                .extract::<Py<PyType>>()
+                .ok()?;
+            Some(NormalizeHandles { fns, mismatch })
         })
         .as_ref()
-        .map(|c| c.clone_ref(py))
 }
 
-/// L7 ② `normalize` 门：调用 `neoconstruct._normalize.<fn>(obj)`。
+/// L7 ② `normalize` 门：调用 `neoconstruct._normalize.<fn>(obj)`（句柄已缓存）。
 ///
 /// 调用经 `call_user_with(CallSite::ValueNormalize)`：归一化器抛出的一切异常先按
 /// Host / Control / User 分类；若为 `User` 且原因是 `Mismatch` 哨兵，则改报
@@ -516,17 +568,21 @@ pub fn normalize(
     obj: &Bound<'_, PyAny>,
     path: &Path,
 ) -> Result<Py<PyAny>, NormalizeError> {
-    ensure_package_importable(py);
+    let Some(handles) = normalize_handles(py) else {
+        // 包不可导入：无法归一化。按类型不支持处理（DataMismatch），不 panic。
+        return Err(NormalizeError::Mismatch(format!(
+            "{} contract unavailable: neoconstruct._normalize not importable",
+            kind.contract()
+        )));
+    };
+    let fns = &handles.fns;
+    let func = fns[NormalizeHandles::index(kind)].bind(py);
+    let mismatch = handles.mismatch.clone_ref(py);
     let result = call_user_with(
         py,
         CallSite::ValueNormalize,
         path,
-        || {
-            py.import_bound("neoconstruct._normalize")?
-                .getattr(kind.fn_name())?
-                .call1((obj,))
-                .map(|v| v.unbind())
-        },
+        || func.call1((obj,)).map(|v| v.unbind()),
         |e, p| ConstructError::Generic {
             message: format!("normalizing value to {} failed: {}", kind.contract(), e),
             path: p.to_string(),
@@ -534,27 +590,19 @@ pub fn normalize(
     );
     match result {
         Ok(v) => Ok(v),
-        Err(ConstructError::User { cause, .. }) if mismatch_reason(&cause, py).is_some() => Err(
-            NormalizeError::Mismatch(mismatch_reason(&cause, py).unwrap_or_default()),
-        ),
+        Err(ConstructError::User { cause, .. })
+            if cause.is_instance_bound(py, mismatch.bind(py)) =>
+        {
+            let reason = cause
+                .value_bound(py)
+                .getattr("reason")
+                .ok()
+                .and_then(|r| r.extract::<String>().ok())
+                .unwrap_or_default();
+            Err(NormalizeError::Mismatch(reason))
+        }
         Err(e) => Err(NormalizeError::Classified(e)),
     }
-}
-
-/// 若 `cause` 是归一化器的 `Mismatch` 哨兵，返回其 `reason` 文本。
-fn mismatch_reason(cause: &PyErr, py: Python<'_>) -> Option<String> {
-    let mismatch_cls = mismatch_class(py)?;
-    if !cause.is_instance_bound(py, mismatch_cls.bind(py)) {
-        return None;
-    }
-    Some(
-        cause
-            .value_bound(py)
-            .getattr("reason")
-            .ok()
-            .and_then(|r| r.extract::<String>().ok())
-            .unwrap_or_default(),
-    )
 }
 
 /// 诊断 `repr`（经 ② 门，`safe_repr`）：失败即错误（Host / Control / User），不吞。
@@ -564,8 +612,7 @@ pub fn repr_user(
     path: &Path,
 ) -> Result<String, ConstructError> {
     // 包不可导入（如未安装包的 cargo 单元测试环境）：Rust 不得自行 repr，退化为类型名。
-    ensure_package_importable(py);
-    if py.import_bound("neoconstruct._normalize").is_err() {
+    if normalize_handles(py).is_none() {
         return Ok(obj
             .get_type()
             .name()

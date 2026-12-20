@@ -1456,8 +1456,13 @@ def _restore_format_field_descriptor(name):
 #    可检查类的 __dataclass_fields__，拒绝缺 @dataclass / 残余违规形态。
 # ---------------------------------------------------------------------------
 
-# 已通过声明协议校验的类（WeakSet：不阻止用户类被 GC 回收）。
-_declaration_validated_classes = weakref.WeakSet()
+# 声明协议校验的 per-class 成功标记。标记直接写在用户类自身的 ``__dict__``
+# （唯一 sentinel 对象），不用 WeakSet/全局容器：不阻止类被 GC 回收，
+# 后续 parse/build 只做一次 ``cls.__dict__.get`` 即可 O(1) 跳过校验。
+# 属性名刻意带库前缀，避免与用户字段冲突；校验在 @dataclass 之后执行，
+# 不会进入 ``__dataclass_fields__`` 或编译产物。
+_DECLARATION_VALIDATED_ATTR = "_neoconstruct_declaration_validated_"
+_DECLARATION_VALIDATED = object()
 
 _FIELD_INITVAR = getattr(dataclasses, "_FIELD_INITVAR", None)
 
@@ -1610,11 +1615,17 @@ def _validate_declaration_protocol(cls):
 
 
 def _ensure_declaration_protocol(cls):
-    """首次 parse/build 前校验声明协议（成功后按类缓存，避免重复签名检查）。"""
-    if cls in _declaration_validated_classes:
+    """首次 parse/build 前校验声明协议（成功后按类标记，后续调用 O(1) 跳过）。
+
+    失败不写标记：坏类每次 parse/build 都按现有规则抛 ``CompilationError``。
+    """
+    if cls.__dict__.get(_DECLARATION_VALIDATED_ATTR) is _DECLARATION_VALIDATED:
         return
     _validate_declaration_protocol(cls)
-    _declaration_validated_classes.add(cls)
+    try:
+        setattr(cls, _DECLARATION_VALIDATED_ATTR, _DECLARATION_VALIDATED)
+    except AttributeError:  # pragma: no cover - 无 __dict__ 的类：退化为每次校验
+        pass
 
 
 def _reject_dataclasses_field_shadowing(cls):
