@@ -24,6 +24,7 @@
 //! 覆盖 Instance 与 Conditional 字段（宽松方向：多余元素忽略）。
 
 use crate::context::Context;
+use crate::error::invariant;
 use crate::error::ConstructError;
 use crate::nodes::struct_node::{FieldMode, FieldName, ValueKind};
 use crate::path::Path;
@@ -157,7 +158,7 @@ impl Construct for SequenceNode {
         // 1. context nesting（与 FocusedSeq 同模式）。
         // 子节点表达式按外层 Struct 字段索引编译：父环境已初始化时继承其槽位
         // 快照（此时 init_expr_values 为 no-op，命名字段只写 dict 不覆盖外层槽位）。
-        let mut child_ctx = Context::new_child_inherit_expr(ctx, py)?;
+        let mut child_ctx = Context::new_child_inherit_expr(ctx, py).map_err(invariant)?;
         if self.has_expressions {
             child_ctx.init_expr_values(self.fields.len());
         }
@@ -169,7 +170,7 @@ impl Construct for SequenceNode {
         for (idx, field) in self.fields.iter().enumerate() {
             match field.node.parse(py, stream, &mut child_ctx, path) {
                 Ok(val) => {
-                    list.append(val)?;
+                    list.append(val).map_err(invariant)?;
                     if let Some(name) = &field.name {
                         // 命名字段：把 list 中刚 append 的元素借用写入 child_ctx。
                         let last_idx = list.len() - 1;
@@ -179,7 +180,9 @@ impl Construct for SequenceNode {
                                     message: format!("Sequence parse: list get item failed: {}", e),
                                     path: path.to_string(),
                                 })?;
-                        child_ctx.set_field_at(idx, name.py_name(), &borrowed, py)?;
+                        child_ctx
+                            .set_field_at(idx, name.py_name(), &borrowed, py)
+                            .map_err(invariant)?;
                     }
                 }
                 Err(ConstructError::StopField { .. }) => break, // StopIf 触发，正常终止
@@ -198,7 +201,7 @@ impl Construct for SequenceNode {
         path: &mut Path,
     ) -> Result<(), ConstructError> {
         // 与 parse 同：继承外层表达式环境（父未初始化时退回本层独立环境）。
-        let mut child_ctx = Context::new_child_inherit_expr(ctx, py)?;
+        let mut child_ctx = Context::new_child_inherit_expr(ctx, py).map_err(invariant)?;
         if self.has_expressions {
             child_ctx.init_expr_values(self.fields.len());
         }
@@ -268,7 +271,9 @@ impl Construct for SequenceNode {
             };
             // 命名字段前置写入 child_ctx（与 StructNode build 同模式）。
             if let Some(name) = &field.name {
-                child_ctx.set_field_at(idx, name.py_name(), &build_obj, py)?;
+                child_ctx
+                    .set_field_at(idx, name.py_name(), &build_obj, py)
+                    .map_err(invariant)?;
             }
             // build
             match field

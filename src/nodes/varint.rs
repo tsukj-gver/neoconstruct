@@ -22,6 +22,8 @@ use crate::context::Context;
 use crate::error::ConstructError;
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
+use crate::value_gate::normalize_int_or_none;
+use crate::value_gate::{exact_int_as_i64, exact_int_as_u64};
 use pyo3::conversion::IntoPy;
 use pyo3::prelude::*;
 
@@ -102,7 +104,14 @@ impl super::Construct for VarIntNode {
         //   a. extract i64 成功 → 负数检查 → fast-path（v as u64，覆盖 i64 非负范围）
         //   b. extract i64 失败但 extract u64 成功 → fast-path（i64::MAX < v <= u64::MAX）
         //   c. 两者皆失败 → 若 obj 是 Python int 走大整数 slow-path，否则 IntegerError
-        if let Ok(v) = obj.extract::<i64>() {
+        // BL-03a：精确 int 直接用；非精确值交 normalize(Int)（__index__ 在 Python 内执行，
+        // 异常按 Host/Control/User 传播）；Mismatch → 走下方 IntegerError。
+        let indexed_obj = normalize_int_or_none(py, obj, path)?;
+        let obj: &Bound<'_, PyAny> = match indexed_obj.as_ref() {
+            Some(v) => v.bind(py),
+            None => obj,
+        };
+        if let Some(v) = exact_int_as_i64(obj) {
             if v < 0 {
                 return Err(ConstructError::Integer {
                     message: format!("VarInt cannot build from negative number {}", v),
@@ -114,7 +123,7 @@ impl super::Construct for VarIntNode {
             stream.write(&buf[..len]);
             return Ok(());
         }
-        if let Ok(v) = obj.extract::<u64>() {
+        if let Some(v) = exact_int_as_u64(obj) {
             let mut buf = [0u8; U64_VARINT_MAX_BYTES];
             let len = varint_encode_u64(v, &mut buf);
             stream.write(&buf[..len]);

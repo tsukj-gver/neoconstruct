@@ -20,6 +20,7 @@
 //! Hex 需要 3 个显示类（Integer/Bytes/Dict），HexDump 需要 2 个（Bytes/Dict）。
 //! 两者都从 `neoconstruct.lib.hex` 模块编译期加载。
 
+use crate::call_user::{call_user_with, CallSite};
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::nodes::Node;
@@ -204,6 +205,25 @@ impl HexNode {
     }
 }
 
+/// 写入显示对象的 `fmtstr` 属性（经 L7 边界，用户子类可重写 `__setattr__`）。
+fn set_fmtstr(
+    py: Python<'_>,
+    obj: &Bound<'_, PyAny>,
+    fmtstr: &Bound<'_, PyAny>,
+    path: &Path,
+) -> Result<(), ConstructError> {
+    call_user_with(
+        py,
+        CallSite::HexDisplay,
+        path,
+        || obj.setattr("fmtstr", fmtstr),
+        |e, p| ConstructError::Generic {
+            message: format!("setattr fmtstr failed: {}", e),
+            path: p.to_string(),
+        },
+    )
+}
+
 impl Construct for HexNode {
     fn parse<'py>(
         &self,
@@ -224,22 +244,23 @@ impl Construct for HexNode {
             // 等价完成 HexDisplayedInteger.new(intvalue, fmtstr) 字节码体：
             //   obj = HexDisplayedInteger(intvalue); obj.fmtstr = fmtstr; return obj
             let cls_bound = self.display_classes.integer.bind(py);
-            let new_obj = cls_bound
-                .call1((bound,))
-                .map_err(|e| ConstructError::Generic {
+            // 经 L7 边界（HexDisplay）：显示类构造/setattr 可能执行用户代码
+            // （用户 dict 子类的 hash/eq），Host/Control 保真。
+            let new_obj = call_user_with(
+                py,
+                CallSite::HexDisplay,
+                path,
+                || cls_bound.call1((bound,)),
+                |e, p| ConstructError::Generic {
                     message: format!("HexDisplayedInteger() instantiation failed: {}", e),
-                    path: path.to_string(),
-                })?;
+                    path: p.to_string(),
+                },
+            )?;
 
             // 编译期 intern fmtstr，parse 时直接借用。
             match &self.fmtstr {
                 Some(interned) => {
-                    new_obj.setattr("fmtstr", interned.bind(py)).map_err(|e| {
-                        ConstructError::Generic {
-                            message: format!("setattr fmtstr failed: {}", e),
-                            path: path.to_string(),
-                        }
-                    })?;
+                    set_fmtstr(py, &new_obj, interned.bind(py), path)?;
                 }
                 None => {
                     // 运行期 fallback：用 inner sizeof 计算 fmtstr
@@ -247,12 +268,7 @@ impl Construct for HexNode {
                     let size = self.inner.sizeof(ctx).unwrap_or(0);
                     let fmt_str = format!("0{}X", 2 * size);
                     let fmt_py = PyString::new_bound(py, &fmt_str);
-                    new_obj
-                        .setattr("fmtstr", &fmt_py)
-                        .map_err(|e| ConstructError::Generic {
-                            message: format!("setattr fmtstr failed: {}", e),
-                            path: path.to_string(),
-                        })?;
+                    set_fmtstr(py, &new_obj, &fmt_py, path)?;
                 }
             }
 
@@ -260,22 +276,30 @@ impl Construct for HexNode {
         } else if bound.is_instance_of::<PyBytes>() {
             // bytes → HexDisplayedBytes(obj)
             let cls_bound = self.display_classes.bytes_cls.bind(py);
-            let new_obj = cls_bound
-                .call1((bound,))
-                .map_err(|e| ConstructError::Generic {
+            let new_obj = call_user_with(
+                py,
+                CallSite::HexDisplay,
+                path,
+                || cls_bound.call1((bound,)),
+                |e, p| ConstructError::Generic {
                     message: format!("HexDisplayedBytes() failed: {}", e),
-                    path: path.to_string(),
-                })?;
+                    path: p.to_string(),
+                },
+            )?;
             Ok(new_obj.unbind())
         } else if bound.is_instance_of::<PyDict>() {
             // dict → HexDisplayedDict(obj)
             let cls_bound = self.display_classes.dict.bind(py);
-            let new_obj = cls_bound
-                .call1((bound,))
-                .map_err(|e| ConstructError::Generic {
+            let new_obj = call_user_with(
+                py,
+                CallSite::HexDisplay,
+                path,
+                || cls_bound.call1((bound,)),
+                |e, p| ConstructError::Generic {
                     message: format!("HexDisplayedDict() failed: {}", e),
-                    path: path.to_string(),
-                })?;
+                    path: p.to_string(),
+                },
+            )?;
             Ok(new_obj.unbind())
         } else {
             // 未知类型透传

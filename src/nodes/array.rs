@@ -21,6 +21,7 @@
 //! - `ctx.set_index` 是栈字段写入（~1ns），不走 PyDict。
 
 use super::{PyTraverseError, PyVisit};
+use crate::call_user::expr_err;
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::expr::{eval_expr_int, ExprProgram};
@@ -114,13 +115,8 @@ impl ArrayNode {
         let count_i64 = match &self.count {
             CountSource::Const(n) => *n as i64,
             CountSource::Expr(prog) => {
-                eval_expr_int(prog, ctx, py).map_err(|e| ConstructError::Generic {
-                    message: format!(
-                        "Array count expression evaluation failed: {}",
-                        e.full_message()
-                    ),
-                    path: String::new(),
-                })?
+                // Expr* 为 Program 类：保留变体，仅重建 path（DEC-09）。
+                eval_expr_int(prog, ctx, py).map_err(expr_err("count"))?
             }
         };
         if count_i64 < 0 {
@@ -217,7 +213,13 @@ impl super::Construct for ArrayNode {
 
         // build 路径统一调 collect_obj_to_vec 收集 obj 到 Vec。
         // ArrayNode 的 obj_len 需求通过 vec.len() 获取（O(1)）。
-        let items = super::common::collect_obj_to_vec(obj, "Array", path)?;
+        // 精确 list/tuple 直接收集；其它经 L7 normalize(Sequence)（BL-03a）。
+        let items = super::common::collect_obj_to_vec(obj, "Array", path).map_err(|e| {
+            e.or_else(|_| ConstructError::Generic {
+                message: "Array build expects a list/tuple (sequence) value".to_string(),
+                path: path.to_string(),
+            })
+        })?;
         let obj_len = items.len();
 
         // 长度校验
@@ -254,13 +256,7 @@ impl super::Construct for ArrayNode {
                 // 线程调用，with_gil 在已持 GIL 时 O(1)）。正确写法（避免借用逃逸）：
                 // 所有需要 py 的逻辑放进闭包内。
                 Python::with_gil(|py| -> Result<usize, ConstructError> {
-                    let v = eval_expr_int(prog, ctx, py).map_err(|e| ConstructError::Generic {
-                        message: format!(
-                            "Array count expression evaluation failed in sizeof: {}",
-                            e.full_message()
-                        ),
-                        path: String::new(),
-                    })?;
+                    let v = eval_expr_int(prog, ctx, py).map_err(expr_err("count"))?;
                     if v < 0 {
                         return Err(ConstructError::Range {
                             message: format!("sizeof array count {} is negative", v),

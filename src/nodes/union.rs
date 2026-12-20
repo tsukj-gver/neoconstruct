@@ -22,11 +22,13 @@
 //!    `obj.get(name, None)`（允许 obj 缺键），neoconstruct 跳过缺键 subcon。
 
 use crate::context::Context;
+use crate::error::invariant;
 use crate::error::ConstructError;
 use crate::expr::{eval_expr_int, ExprProgram};
 use crate::nodes::struct_node::FieldName;
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
+use crate::value_gate::repr_user;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString};
 
@@ -165,7 +167,7 @@ impl Construct for UnionNode {
         // 1. context nesting（与 FocusedSeq 同模式）。
         // 子节点表达式按外层 Struct 字段索引编译：父环境已初始化时继承其槽位
         // 快照（此时 init_expr_values 为 no-op，命名字段只写 dict 不覆盖外层槽位）。
-        let mut child_ctx = Context::new_child_inherit_expr(ctx, py)?;
+        let mut child_ctx = Context::new_child_inherit_expr(ctx, py).map_err(invariant)?;
         if self.has_expressions {
             child_ctx.init_expr_values(self.subcons.len());
         }
@@ -179,8 +181,11 @@ impl Construct for UnionNode {
         for (idx, sc) in self.subcons.iter().enumerate() {
             let subobj = sc.node.parse(py, stream, &mut child_ctx, path)?;
             if let Some(name) = &sc.name {
-                obj.set_item(name.py_name(), subobj.bind(py))?;
-                child_ctx.set_field_at(idx, name.py_name(), subobj.bind(py), py)?;
+                obj.set_item(name.py_name(), subobj.bind(py))
+                    .map_err(invariant)?;
+                child_ctx
+                    .set_field_at(idx, name.py_name(), subobj.bind(py), py)
+                    .map_err(invariant)?;
             }
             forwards.push(stream.tell());
             stream.seek(fallback, path)?;
@@ -219,7 +224,7 @@ impl Construct for UnionNode {
         path: &mut Path,
     ) -> Result<(), ConstructError> {
         // 与 parse 同：继承外层表达式环境（父未初始化时退回本层独立环境）。
-        let mut child_ctx = Context::new_child_inherit_expr(ctx, py)?;
+        let mut child_ctx = Context::new_child_inherit_expr(ctx, py).map_err(invariant)?;
         if self.has_expressions {
             child_ctx.init_expr_values(self.subcons.len());
         }
@@ -244,8 +249,11 @@ impl Construct for UnionNode {
             // 后 expect —— 自定义键的 __hash__/__eq__ 可以让两次查找结果不同，
             // 第二次返回 None 会触发 Rust panic（PyO3 PanicException）而非
             // UnionError。单次查找也保持"首个命中优先"的原有语义。
-            if let Some(value) = obj_dict.get_item(name.py_name())? {
-                child_ctx.set_field_at(idx, name.py_name(), &value, py)?;
+            // 精确 dict + interned str 键：C 级查找（BL-03a；obj_dict 已归一化为精确 dict）。
+            if let Some(value) = obj_dict.get_item(name.py_name()).map_err(invariant)? {
+                child_ctx
+                    .set_field_at(idx, name.py_name(), &value, py)
+                    .map_err(invariant)?;
                 sc.node.build(py, &value, stream, &mut child_ctx, path)?;
                 return Ok(());
             }
@@ -253,7 +261,7 @@ impl Construct for UnionNode {
         Err(ConstructError::Union {
             message: format!(
                 "cannot build, none of subcons were found in the dictionary {}",
-                obj.repr().map(|r| r.to_string()).unwrap_or_default()
+                repr_user(py, obj, path)?
             ),
             path: path.to_string(),
         })

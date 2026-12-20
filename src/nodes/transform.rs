@@ -19,6 +19,7 @@
 //! 当前返回错误。常见用例（`BitsSwapped(Bitwise(...))`、`ByteSwapped(Bytes(N))`）
 //! subcon 均为定长。
 
+use crate::call_user::preserve_non_mismatch;
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::path::Path;
@@ -180,18 +181,19 @@ impl Construct for TransformNode {
         ctx: &mut Context<'py>,
         path: &mut Path,
     ) -> Result<Py<PyAny>, ConstructError> {
-        // inner 必须有定长 sizeof。
-        let size = self
-            .inner
-            .sizeof(ctx)
-            .map_err(|e| ConstructError::Generic {
+        // inner 必须有定长 sizeof。inner 的 Program/Control/Host/User 类错误原样
+        // 保留（仅重建 path）；DataMismatch 类的 sizeof 失败映射为 Sizeof
+        // （Program 类，DEC-09：Select/Peek 不得重试"Transform 子构造器非定长"）。
+        let size = self.inner.sizeof(ctx).map_err(|e| {
+            preserve_non_mismatch(e, |e| ConstructError::Sizeof {
                 message: format!(
                     "Transform (BitsSwapped/ByteSwapped) requires a fixed-sized subcon \
                      (inner sizeof failed: {})",
                     e.full_message()
                 ),
                 path: path.to_string(),
-            })?;
+            })
+        })?;
 
         // 从主流读取 size 字节（要求 bit_pos==0）。
         let data = stream.read(size, path)?;
@@ -612,14 +614,15 @@ mod tests {
                 .parse(py, &mut stream, &mut ctx, &mut path)
                 .expect_err("should fail");
             match err {
-                ConstructError::Generic { message, .. } => {
+                // DEC-09：Transform 非定长 inner 是 Program 类（Sizeof），不是 DataMismatch。
+                ConstructError::Sizeof { message, .. } => {
                     assert!(
                         message.contains("fixed-sized") || message.contains("Transform"),
                         "got: {}",
                         message
                     );
                 }
-                other => panic!("expected Generic, got {:?}", other),
+                other => panic!("expected Sizeof, got {:?}", other),
             }
         });
     }

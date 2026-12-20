@@ -79,17 +79,24 @@ def test_modulo_by_zero_raises_explicit_error():
 
 
 def test_bytes_length_division_by_zero_raises_explicit_error():
-    """消费者场景 ``Bytes(n // 0)``：求值失败 → GenericConstructError（含除零原因）。[基线]"""
+    """消费者场景 ``Bytes(n // 0)``：求值失败 → Program 类错误（含除零原因 + path）。
+
+    [BL-03/DEC-09 更新] 旧行为把 ExprDivByZero 包成 GenericConstructError
+    （DataMismatch，Select 会重试/吞掉程序错误）；现在保留 Expr* 变体（映射到
+    ConstructError 基类）并携带出错路径。
+    """
 
     @dataclass
     class P(StructMixin):
         n: int = field(Int8ub)
         data: bytes = field(Bytes(n // 0))
 
-    with pytest.raises(GenericConstructError) as exc_info:
+    with pytest.raises(ConstructError) as exc_info:
         P.parse(bytes([5, 1, 2]))
 
+    assert not isinstance(exc_info.value, GenericConstructError)
     assert "division by zero" in str(exc_info.value)
+    assert exc_info.value.path == "root.data.length"
 
 
 # ---------------------------------------------------------------------------
@@ -223,9 +230,11 @@ def test_shr_64_raises_shift_overflow_error():
 
 
 def test_negative_shift_raises_explicit_error():
-    """``x << -1`` → GenericConstructError，消息含 "negative shift count"。[基线]
+    """``x << -1`` → Program 类错误（ExprContext），消息含 "negative shift count"。[文档]
 
     负移位无定义语义，VM 显式报错而非 panic/静默。
+    [BL-03/DEC-09 更新] 旧行为为 GenericConstructError（DataMismatch，Select 会
+    重试）；现在保留 ExprContext 变体（映射到 ConstructError 基类）并带 path。
     """
 
     @dataclass
@@ -233,9 +242,10 @@ def test_negative_shift_raises_explicit_error():
         x: int = field(Int8ub)
         c: int = rfield(Computed(x << -1))
 
-    with pytest.raises(GenericConstructError) as exc_info:
+    with pytest.raises(ConstructError) as exc_info:
         P.parse(b"\x01")
 
+    assert not isinstance(exc_info.value, GenericConstructError)
     assert "negative shift count" in str(exc_info.value)
     assert exc_info.value.path == "root.c"
 
@@ -265,8 +275,9 @@ def test_bytes_length_negative_raises_field_length_error():
 def test_bytes_length_expression_overflow_reports_overflow():
     """``Bytes(n * 2)`` 且 n=2**62 → 表达式乘法溢出 → 显式错误（含 overflow）。[文档]
 
-    溢出在表达式求值面报错（GenericConstructError 含原因链），与长度面
+    溢出在表达式求值面报错（Program 类 ExprOverflow，含原因与路径），与长度面
     负值防御（FieldLengthError）分层：溢出先于长度检查发生。
+    [BL-03/DEC-09 更新] 旧行为包成 GenericConstructError（DataMismatch）。
     """
 
     @dataclass
@@ -274,10 +285,12 @@ def test_bytes_length_expression_overflow_reports_overflow():
         n: int = field(Int64ub)
         data: bytes = field(Bytes(n * 2))
 
-    with pytest.raises(GenericConstructError) as exc_info:
+    with pytest.raises(ConstructError) as exc_info:
         P.parse((2**62).to_bytes(8, "big"))
 
+    assert not isinstance(exc_info.value, GenericConstructError)
     assert "overflow" in str(exc_info.value)
+    assert exc_info.value.path == "root.data.length"
 
 
 def test_bytes_length_exceeding_stream_raises_stream_error():

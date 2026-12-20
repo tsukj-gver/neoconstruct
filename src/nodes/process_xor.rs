@@ -24,6 +24,7 @@ use crate::expr::{eval_expr_any, ExprProgram};
 use crate::nodes::Node;
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
+use crate::value_gate::{exact_int, normalize_int_or_none, NormalizeError};
 use pyo3::prelude::*;
 
 use super::{Construct, PyTraverseError, PyVisit};
@@ -160,18 +161,19 @@ fn apply_xor(
     }
 }
 
-/// 解析 Python 对象为 XorPad（Expr 路径用）。
+/// 解析 Python 对象为 XorPad（Expr 路径用；BL-03a：精确 int / 精确 bytes 直接用，
+/// 非精确值交 normalize(Int) / normalize(Bytes)，异常按 Host/Control/User 传播）。
 fn resolve_xor_pad(obj: &Bound<'_, PyAny>, path: &mut Path) -> Result<XorPad, ConstructError> {
-    if let Ok(v) = obj.extract::<i64>() {
-        Ok(XorPad::Int(v as u8))
-    } else if let Ok(b) = obj.extract::<&[u8]>() {
-        if b.len() == 1 {
-            Ok(XorPad::Int(b[0]))
-        } else {
-            Ok(XorPad::Bytes(b.to_vec()))
+    if let Some(v) = normalize_int_or_none(obj.py(), obj, path)? {
+        if let Some(n) = exact_int(v.bind(obj.py())) {
+            return Ok(XorPad::Int(n as u8));
         }
-    } else {
-        Err(ConstructError::String {
+    }
+    match super::common::extract_bytes_like(obj.py(), obj, path) {
+        Ok(b) if b.len() == 1 => Ok(XorPad::Int(b[0])),
+        Ok(b) => Ok(XorPad::Bytes(b.into_owned())),
+        Err(NormalizeError::Classified(e)) => Err(e),
+        Err(NormalizeError::Mismatch(_)) => Err(ConstructError::String {
             message: format!(
                 "ProcessXor needs integer or bytes pad, got {}",
                 obj.get_type()
@@ -180,7 +182,7 @@ fn resolve_xor_pad(obj: &Bound<'_, PyAny>, path: &mut Path) -> Result<XorPad, Co
                     .unwrap_or_default()
             ),
             path: path.to_string(),
-        })
+        }),
     }
 }
 

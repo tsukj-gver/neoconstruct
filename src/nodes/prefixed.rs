@@ -27,6 +27,7 @@ use crate::context::Context;
 use crate::error::ConstructError;
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
+use crate::value_gate::{exact_int, normalize_int_or_none};
 use pyo3::prelude::*;
 
 use super::{Construct, PyTraverseError, PyVisit};
@@ -126,14 +127,13 @@ impl Construct for PrefixedNode {
                 e.push_path_segment("lengthfield");
                 e
             })?;
-        let mut length_i64: i64 =
-            length_obj
-                .bind(py)
-                .extract()
-                .map_err(|_| ConstructError::Range {
-                    message: "Prefixed lengthfield did not produce an integer".to_string(),
-                    path: path.to_string(),
-                })?;
+        // BL-03a：lengthfield 结果须为精确 int 或经 normalize(Int)；Mismatch/越界 → Range。
+        let mut length_i64: i64 = normalize_int_or_none(py, length_obj.bind(py), path)?
+            .and_then(|v| exact_int(v.bind(py)))
+            .ok_or_else(|| ConstructError::Range {
+                message: "Prefixed lengthfield did not produce an integer".to_string(),
+                path: path.to_string(),
+            })?;
         if length_i64 < 0 {
             return Err(ConstructError::Range {
                 message: format!("invalid Prefixed length {}", length_i64),

@@ -31,6 +31,9 @@ use crate::context::Context;
 use crate::error::ConstructError;
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
+use crate::value_gate::{
+    exact_int_as_i128, is_exact_int, normalize_int_obj, repr_user, NormalizeError,
+};
 use pyo3::conversion::IntoPy;
 use pyo3::prelude::*;
 
@@ -222,7 +225,7 @@ impl super::Construct for BitsIntegerNode {
 
     fn build(
         &self,
-        _py: Python<'_>,
+        py: Python<'_>,
         obj: &Bound<'_, PyAny>,
         stream: &mut BuildStream,
         _ctx: &mut Context<'_>,
@@ -259,7 +262,18 @@ impl super::Construct for BitsIntegerNode {
         // 使用 PyAny::is_instance_of::<PyLong>() 检测（注意：bool 是 int 的子类，
         // Python construct 的 isinstance(obj, int) 对 True/False 返回 True，
         // 行为等价）。
-        if !obj.is_instance_of::<pyo3::types::PyLong>() {
+        // BL-03a：精确 int 直接 C 级读取；非精确值交 normalize(Int)（用户 __index__
+        // 异常按 Host/Control/User 传播）；Mismatch / 越界归 IntegerError。
+        let normalized: Option<Py<PyAny>> = match normalize_int_obj(py, obj, path) {
+            Ok(v) => Some(v),
+            Err(NormalizeError::Mismatch(_)) => None,
+            Err(NormalizeError::Classified(e)) => return Err(e),
+        };
+        let Some(obj) = normalized
+            .as_ref()
+            .filter(|v| is_exact_int(v.bind(py)))
+            .map(|v| v.bind(py))
+        else {
             let type_name = obj
                 .get_type()
                 .name()
@@ -269,18 +283,13 @@ impl super::Construct for BitsIntegerNode {
                 message: format!("BitsInteger value of type {} is not an integer", type_name),
                 path: path.to_string(),
             });
-        }
+        };
 
-        // 提取 i128（覆盖 i64 范围 + 大正数报错路径）
-        let value: i128 = match obj.extract::<i128>() {
-            Ok(v) => v,
-            Err(_) => {
-                // extract 失败：可能超出 i128 范围（极大正/负数）
-                let repr = obj
-                    .repr()
-                    .ok()
-                    .and_then(|r| r.to_str().ok().map(String::from))
-                    .unwrap_or_else(|| "<unknown>".to_string());
+        // 提取 i128（覆盖 i64 范围 + 大正数报错路径）：obj 已是精确 int（C 级提取）。
+        let value: i128 = match exact_int_as_i128(obj) {
+            Some(v) => v,
+            None => {
+                let repr = repr_user(py, obj, path)?;
                 return Err(ConstructError::Integer {
                     message: format!(
                         "BitsInteger value {} out of representable range (i128)",
@@ -301,11 +310,7 @@ impl super::Construct for BitsIntegerNode {
             (0i128, (1i128 << self.length) - 1)
         };
         if value < min || value > max {
-            let repr = obj
-                .repr()
-                .ok()
-                .and_then(|r| r.to_str().ok().map(String::from))
-                .unwrap_or_else(|| "<unknown>".to_string());
+            let repr = repr_user(py, obj, path)?;
             return Err(ConstructError::Integer {
                 message: format!(
                     "BitsInteger value {} out of range (min={}, max={}, length={}, signed={})",

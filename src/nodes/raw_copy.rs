@@ -20,9 +20,11 @@
 //! build 出的 raw bytes。用户需要 raw bytes 应走 parse 路径。
 
 use crate::context::Context;
+use crate::error::invariant;
 use crate::error::ConstructError;
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
+use crate::value_gate::{as_exact_dict, normalize, NormalizeError, NormalizeKind};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
@@ -110,11 +112,15 @@ impl Construct for RawCopyNode {
 
         // 构造 Python dict（直接 PyDict，无中间 Container 类型）
         let dict = PyDict::new_bound(py);
-        dict.set_item("data", PyBytes::new_bound(py, data_slice))?;
-        dict.set_item("value", value.bind(py))?;
-        dict.set_item("offset1", (offset1 as i64).into_py(py).bind(py))?;
-        dict.set_item("offset2", (offset2 as i64).into_py(py).bind(py))?;
-        dict.set_item("length", (length as i64).into_py(py).bind(py))?;
+        dict.set_item("data", PyBytes::new_bound(py, data_slice))
+            .map_err(invariant)?;
+        dict.set_item("value", value.bind(py)).map_err(invariant)?;
+        dict.set_item("offset1", (offset1 as i64).into_py(py).bind(py))
+            .map_err(invariant)?;
+        dict.set_item("offset2", (offset2 as i64).into_py(py).bind(py))
+            .map_err(invariant)?;
+        dict.set_item("length", (length as i64).into_py(py).bind(py))
+            .map_err(invariant)?;
         Ok(dict.into_any().unbind())
     }
 
@@ -126,39 +132,42 @@ impl Construct for RawCopyNode {
         ctx: &mut Context<'_>,
         path: &mut Path,
     ) -> Result<(), ConstructError> {
-        // Python 'data' in obj / 'value' in obj → 用 contains 检查 dict 键
-        // （RawCopy 字段值通常是 dict）。
-        let has_data = obj.contains("data").map_err(|e| ConstructError::Generic {
-            message: format!("RawCopy build: failed to check 'data' key: {}", e),
-            path: path.to_string(),
-        })?;
-        let has_value = obj.contains("value").map_err(|e| ConstructError::Generic {
-            message: format!("RawCopy build: failed to check 'value' key: {}", e),
-            path: path.to_string(),
-        })?;
-
-        if has_data {
-            // 含 data 键：直接 write(data)，不调 inner.build
-            let data_obj = obj.get_item("data").map_err(|e| ConstructError::Generic {
-                message: format!("RawCopy build: failed to get 'data' item: {}", e),
-                path: path.to_string(),
+        // BL-03a：obj 须为精确 dict（或经 normalize(Mapping) 拷贝为精确 dict），
+        // 键为 interned str；查找全为 C 级，不再触发用户的 __contains__/__getitem__。
+        let dict_obj: Py<PyAny> = match normalize(py, NormalizeKind::Mapping, obj, path) {
+            Ok(d) => d,
+            Err(NormalizeError::Classified(e)) => return Err(e),
+            Err(NormalizeError::Mismatch(_)) => {
+                return Err(ConstructError::Generic {
+                    message: "RawCopy build: value must be a dict with 'data' or 'value'"
+                        .to_string(),
+                    path: path.to_string(),
+                })
+            }
+        };
+        let d = as_exact_dict(dict_obj.bind(py))?;
+        let data_obj = d.get_item("data").map_err(invariant)?;
+        let has_value = d.get_item("value").map_err(invariant)?.is_some();
+        if let Some(data_obj) = data_obj {
+            let data = super::common::extract_bytes_like(py, &data_obj, path).map_err(|e| {
+                e.or_else(|_| ConstructError::Generic {
+                    message: "RawCopy build: 'data' value must be bytes-like".to_string(),
+                    path: path.to_string(),
+                })
             })?;
-            let data_bytes: &[u8] = data_obj.extract().map_err(|_| ConstructError::Generic {
-                message: "RawCopy build: 'data' value must be bytes-like".to_string(),
-                path: path.to_string(),
-            })?;
-            stream.write(data_bytes);
+            stream.write(&data);
             Ok(())
         } else if has_value {
-            // 含 value 键：inner.build(value)
-            // 注：neoconstruct build 不返回值，无法回流 raw bytes
-            let value = obj.get_item("value").map_err(|e| ConstructError::Generic {
-                message: format!("RawCopy build: failed to get 'value' item: {}", e),
-                path: path.to_string(),
-            })?;
+            // 含 value 键：inner.build(value)（注：neoconstruct build 不返回值）。
+            let value =
+                d.get_item("value")
+                    .map_err(invariant)?
+                    .ok_or_else(|| ConstructError::Generic {
+                        message: "RawCopy build: failed to get 'value' item".to_string(),
+                        path: path.to_string(),
+                    })?;
             self.inner.build(py, &value, stream, ctx, path)
         } else {
-            // 无 data 也无 value → RawCopyError（Generic）
             Err(ConstructError::Generic {
                 message: "RawCopy cannot build: both 'data' and 'value' keys are missing"
                     .to_string(),

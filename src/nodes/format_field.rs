@@ -19,9 +19,14 @@
 
 use super::{PyTraverseError, PyVisit};
 use crate::context::Context;
+use crate::error::invariant;
 use crate::error::ConstructError;
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
+use crate::value_gate::{
+    exact_float, exact_int, exact_int_as_u64, is_exact_int, normalize, normalize_int_obj,
+    repr_user, NormalizeError, NormalizeKind,
+};
 use pyo3::conversion::IntoPy;
 use pyo3::prelude::*;
 
@@ -480,27 +485,19 @@ impl super::Construct for FormatFieldNode {
             }
             // 64-bit: 直接 extract 为目标类型（pyo3 自带范围检查）
             PythonFormat::UnsignedInt64Big => {
-                let val: u64 = obj
-                    .extract::<u64>()
-                    .map_err(|_| make_build_error(desc, obj, path))?;
+                let val: u64 = extract_uint(obj, desc, path)?;
                 stream.write(&val.to_be_bytes());
             }
             PythonFormat::UnsignedInt64Little => {
-                let val: u64 = obj
-                    .extract::<u64>()
-                    .map_err(|_| make_build_error(desc, obj, path))?;
+                let val: u64 = extract_uint(obj, desc, path)?;
                 stream.write(&val.to_le_bytes());
             }
             PythonFormat::SignedInt64Big => {
-                let val: i64 = obj
-                    .extract::<i64>()
-                    .map_err(|_| make_build_error(desc, obj, path))?;
+                let val: i64 = extract_int(obj, desc, path)?;
                 stream.write(&val.to_be_bytes());
             }
             PythonFormat::SignedInt64Little => {
-                let val: i64 = obj
-                    .extract::<i64>()
-                    .map_err(|_| make_build_error(desc, obj, path))?;
+                let val: i64 = extract_int(obj, desc, path)?;
                 stream.write(&val.to_le_bytes());
             }
             // ---- Float 系列 build 分支 ----
@@ -587,15 +584,69 @@ fn read_array<const N: usize>(
 /// Python struct 内部格式串），如：
 /// `"大端无符号 8 位整数 error during building, given value 300"`
 fn make_build_error(desc: &str, obj: &Bound<'_, PyAny>, path: &Path) -> ConstructError {
-    let repr = obj
-        .repr()
-        .ok()
-        .and_then(|r| r.to_str().ok().map(String::from))
-        .unwrap_or_else(|| "<unknown>".to_string());
-    ConstructError::FormatField {
-        message: format!("{} error during building, given value {}", desc, repr),
-        path: path.to_string(),
+    // 用户 __repr__ 经 L7 边界（Repr）：Host/Control 原样、普通异常 → User，
+    // 不再 ok()/unwrap_or_default() 吞掉。
+    match repr_user(obj.py(), obj, path) {
+        Ok(repr) => ConstructError::FormatField {
+            message: format!("{} error during building, given value {}", desc, repr),
+            path: path.to_string(),
+        },
+        Err(e) => e,
     }
+}
+
+/// 整数提取（BL-03a 边界）：精确 `int` 直接 C 级；否则经 L7 ② `normalize(Int)`
+/// （`__index__` 在 Python 内执行）。类型不匹配（Mismatch）→ FormatFieldError
+/// （DataMismatch）；用户协议异常按 Host / Control / User 传播。
+fn extract_int<T>(obj: &Bound<'_, PyAny>, desc: &str, path: &Path) -> Result<T, ConstructError>
+where
+    T: TryFrom<i64>,
+{
+    let n = int_value(obj, path).map_err(|e| e.or_else(|_| make_build_error(desc, obj, path)))?;
+    n.try_into().map_err(|_| make_build_error(desc, obj, path))
+}
+
+/// u64 字段：精确 int（任意大小）直接 C 级 `extract::<u64>`；越界 → FormatFieldError
+/// （不钳位）；非精确 int-like → normalize(Int)。
+fn extract_uint(obj: &Bound<'_, PyAny>, desc: &str, path: &Path) -> Result<u64, ConstructError> {
+    let py = obj.py();
+    let err = || make_build_error(desc, obj, path);
+    if is_exact_int(obj) {
+        return exact_int_as_u64(obj).ok_or_else(err);
+    }
+    let n = normalize_int_obj(py, obj, path).map_err(|e| e.or_else(|_| err()))?;
+    exact_int_as_u64(n.bind(py)).ok_or_else(err)
+}
+
+/// 有符号 i64：精确 int 直接受检提取（越界 → 不钳位）；非精确 → normalize(Int)。
+/// “精确 int”与“i64 范围”分离：2**63 是精确 int，但不是可表示的 i64 → 走 mismatch。
+fn int_value(obj: &Bound<'_, PyAny>, path: &Path) -> Result<i64, NormalizeError> {
+    let py = obj.py();
+    let v: Py<PyAny> = if is_exact_int(obj) {
+        obj.clone().unbind()
+    } else {
+        normalize_int_obj(py, obj, path)?
+    };
+    // normalize 成功但结果不是可表示的 i64：按 Mismatch（DataMismatch）处理，不钳位。
+    exact_int(v.bind(py)).ok_or(NormalizeError::Mismatch(
+        "integer value out of i64 range".to_string(),
+    ))
+}
+
+/// 浮点：精确 float → f64；精确 int（i64 内）→ f64；精确大 int / 非精确 → normalize(Float)。
+/// 结果不是精确 float 属内部不变量（Invariant），不用 NaN 哨兵。
+fn float_value(obj: &Bound<'_, PyAny>, path: &Path) -> Result<f64, NormalizeError> {
+    if let Some(f) = exact_float(obj) {
+        return Ok(f);
+    }
+    if let Some(i) = exact_int(obj) {
+        return Ok(i as f64);
+    }
+    let py = obj.py();
+    let v = normalize(py, NormalizeKind::Float, obj, path)?;
+    exact_float(v.bind(py)).ok_or(NormalizeError::Classified(invariant(
+        pyo3::exceptions::PyTypeError::new_err("to_float returned a non-float"),
+    )))
 }
 
 /// 对 8/16/32 位整数：extract 为 i64，再 `try_into` 显式收窄到目标类型。
@@ -606,11 +657,7 @@ fn build_small_int<T>(obj: &Bound<'_, PyAny>, desc: &str, path: &Path) -> Result
 where
     T: TryFrom<i64>,
 {
-    let val: i64 = obj
-        .extract::<i64>()
-        .map_err(|_| make_build_error(desc, obj, path))?;
-    val.try_into()
-        .map_err(|_| make_build_error(desc, obj, path))
+    extract_int(obj, desc, path)
 }
 
 // ---- Float build 辅助函数 ----
@@ -621,40 +668,24 @@ where
 /// 大于此值的 finite float 手动返回 FormatFieldError。
 const F16_MAX_ABS: f64 = 65504.0;
 
-/// 从 Python 对象提取 f64，带 int fallback（Float16/Float64 build 用）。
-///
-/// Python `struct.pack` 接受 int（自动转 float），mashumaro `v: float`
-/// 注解运行时不强制。Rust 顺序：
-/// 1. `extract::<f64>()`（Python float）
-/// 2. `i64 as f64`（Python int，f64 精度足以容纳所有 i64）
-/// 3. `u64 as f64`（Python int，覆盖 > i64::MAX 范围）
-///
-/// 全部失败 → FormatFieldError（对齐 Python struct.error）。
+/// Float16/Float64 build：精确 float / 精确 int，否则 normalize(Float)。
 fn extract_float_with_int_fallback(
     obj: &Bound<'_, PyAny>,
     desc: &str,
     path: &Path,
 ) -> Result<f64, ConstructError> {
-    obj.extract::<f64>()
-        .or_else(|_| obj.extract::<i64>().map(|i| i as f64))
-        .or_else(|_| obj.extract::<u64>().map(|u| u as f64))
-        .map_err(|_| make_build_error(desc, obj, path))
+    float_value(obj, path).map_err(|e| e.or_else(|_| make_build_error(desc, obj, path)))
 }
 
-/// 从 Python 对象提取 f32，带 int fallback（Float32 build 用）。
-///
-/// 与 [`extract_float_with_int_fallback`] 平行，但首选项是 `f32`。
-/// Python float 超出 f32 范围时（如 `1e40`）`extract::<f32>` 触发 pyo3
-/// OverflowError → FormatFieldError（对齐 `struct.pack('>f', 1e40)` OverflowError）。
+/// Float32 build：同上，收窄到 f32。
 fn extract_f32_with_int_fallback(
     obj: &Bound<'_, PyAny>,
     desc: &str,
     path: &Path,
 ) -> Result<f32, ConstructError> {
-    obj.extract::<f32>()
-        .or_else(|_| obj.extract::<i64>().map(|i| i as f32))
-        .or_else(|_| obj.extract::<u64>().map(|u| u as f32))
-        .map_err(|_| make_build_error(desc, obj, path))
+    float_value(obj, path)
+        .map(|f| f as f32)
+        .map_err(|e| e.or_else(|_| make_build_error(desc, obj, path)))
 }
 
 // ---------------------------------------------------------------------------

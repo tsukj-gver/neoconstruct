@@ -34,6 +34,23 @@ from ._errors import CompilationError
 # 类对象 identity 一致（FR-DESC-15 / AC-DESC-15）。_internals 不依赖本包
 # 其它模块，因此不会引入导入环。
 from ._internals import EnumInteger, EnumIntegerString
+from ._hashalgo import HashAlgo
+
+# BL-03b：声明期输入归一化（L3 职责，设计 §2.3）。int 型参数经 operator.index、
+# bytes 型参数经 bytes()、集合复制为精确 dict/frozenset/list、callable 校验，
+# 全部在构造器内由 Python 完成；失败直接在构造器抛出（用户协议异常原样
+# 传播，类型不支持抛 TypeError）。Rust 编译器因此只会看到精确内置或
+# 表达式/opaque 对象，不再对参数对象执行隐式协议。
+from ._normalize import (
+    Mismatch,
+    enum_value,
+    safe_repr,
+    to_bytes,
+    to_float,
+    to_int,
+    to_mapping,
+    to_sequence,
+)
 
 # 从 Rust 扩展导入描述符类与单例。
 # 扩展未构建时静默跳过（允许纯 Python 开发模式）。
@@ -66,24 +83,27 @@ try:
 except ImportError:  # pragma: no cover - 仅在扩展未构建时触发
     pass
 
-# Bytes 作为 BytesDescriptor 的别名导出。
-# 用户通过 Bytes(4) 创建 BytesDescriptor 实例（Rust 侧 #[new] 支持）。
+# BytesDescriptor（Rust pyclass）。公开构造器 ``Bytes(length)`` 是本模块的
+# Python 门面（见下方“Bytes / BytesInteger 构造器门面”），对 length 做声明期
+# 归一化后再构造 pyclass 实例。
 try:
-    from ._neoconstruct_core import BytesDescriptor as Bytes
+    from ._neoconstruct_core import BytesDescriptor
 except ImportError:  # pragma: no cover
-    pass
+    BytesDescriptor = None
 
 
-# BytesInteger 作为 BytesIntegerDescriptor 的别名导出。
-# 用户通过 BytesInteger(3, signed=True) 创建 BytesIntegerDescriptor 实例。
+# BytesIntegerDescriptor（Rust pyclass）；公开构造器 ``BytesInteger(length, ...)``
+# 同样是本模块的 Python 门面。
 try:
     from ._neoconstruct_core import (
         BytesIntegerDescriptor,
-        # 同时暴露 BytesInteger 别名（Python construct 兼容名）。
     )
-    BytesInteger = BytesIntegerDescriptor
-    # Float 单例（FormatFieldDescriptor pyclass 实例）
+except ImportError:  # pragma: no cover - 仅在扩展未构建时触发
+    BytesIntegerDescriptor = None
+
+try:
     from ._neoconstruct_core import (
+        # Float 单例（FormatFieldDescriptor pyclass 实例）
         Float16b,
         Float16l,
         Float32b,
@@ -98,6 +118,197 @@ try:
     )
 except ImportError:  # pragma: no cover - 仅在扩展未构建时触发
     pass
+
+
+# ---------------------------------------------------------------------------
+# 声明期参数归一化 helper（BL-03b，L3 职责）
+#
+# 规则：
+# - 表达式对象（``_FieldDescriptor`` / ``_ExprRef``）原样透传给表达式编译管线；
+#   这里不能导入 _mixin（会形成导入环），按 MRO 上的 ``_ExprMixin`` 标记识别。
+# - ``to_int`` / ``to_bytes`` 抛 ``Mismatch``（类型不支持）→ 转为带参数名、
+#   期望契约、实际类型与建议的 ``TypeError``；用户协议抛出的其它异常
+#   （含 KeyboardInterrupt）不被捕获，原样穿出构造器。
+# ---------------------------------------------------------------------------
+
+
+def _is_expression(value):
+    """值是否是表达式节点（``neoconstruct._mixin._ExprMixin`` 的实例）。"""
+    for klass in type(value).__mro__:
+        if klass.__name__ == "_ExprMixin" and klass.__module__.endswith("._mixin"):
+            return True
+    return False
+
+
+def _type_label(value):
+    cls = type(value)
+    module = getattr(cls, "__module__", "") or ""
+    name = getattr(cls, "__qualname__", None) or getattr(cls, "__name__", "?")
+    return name if module in ("builtins", "") else "{}.{}".format(module, name)
+
+
+def _brief(value):
+    """诊断用简短 repr（仅用于错误消息；repr 失败时退化为类型名）。"""
+    try:
+        text = safe_repr(value)
+    except Exception:  # noqa: BLE001 - 仅格式化拒绝消息，不改任何控制流
+        return "<{}>".format(_type_label(value))
+    return text if len(text) <= 60 else text[:57] + "..."
+
+
+def _reject(owner, name, contract, value, exc, advice):
+    raise TypeError(
+        "{}: parameter '{}' expects {}, got {} ({}). {}".format(
+            owner, name, contract, _type_label(value), _brief(value), advice or exc.reason
+        )
+    ) from None
+
+
+def _int_param(value, name, owner, advice=None):
+    """int 型参数 → 精确 int；表达式对象原样透传。"""
+    if _is_expression(value):
+        return value
+    try:
+        return to_int(value)
+    except Mismatch as exc:
+        _reject(
+            owner, name, "an int (or an int-like object with __index__)", value, exc,
+            advice or "Convert explicitly with int(x).",
+        )
+
+
+def _opt_int_param(value, name, owner):
+    """int 型参数，``None`` 表示“未设置”。"""
+    if value is None:
+        return None
+    return _int_param(value, name, owner)
+
+
+def _bytes_param(value, name, owner, allow_none=False):
+    """bytes 型参数 → 精确 bytes（bytes/bytearray/memoryview/`__bytes__`/buffer）。"""
+    if allow_none and value is None:
+        return None
+    if _is_expression(value):
+        return value
+    try:
+        return to_bytes(value)
+    except Mismatch as exc:
+        _reject(
+            owner, name,
+            "a bytes-like object (bytes/bytearray/memoryview/__bytes__)", value, exc,
+            "Pass bytes, e.g. b'\\x00'.",
+        )
+
+
+def _callable_param(value, name, owner):
+    """callable 参数校验：只检查 ``callable()``，不调用。"""
+    if not callable(value):
+        _reject(
+            owner, name, "a callable", value,
+            Mismatch(value, "Callable", "object is not callable"),
+            "Pass a function or callable instance.",
+        )
+    return value
+
+
+def _lookup_key(value):
+    """查找表键/值归一化：Enum 成员 → value，int-like → int，str 子类 → str；
+    其它 opaque 对象原样保留（Mapping 的 key/value 允许任意 hashable）。"""
+    try:
+        return enum_value(value)
+    except Mismatch:
+        return value
+
+
+def _frozenset_param(value, name, owner):
+    """集合型参数 → 精确 frozenset（元素按键规则归一化）。"""
+    try:
+        items = to_sequence(value)
+    except Mismatch as exc:
+        _reject(
+            owner, name, "an iterable of values (list/tuple/set)", value, exc,
+            "Pass a list, tuple, set or frozenset.",
+        )
+    return frozenset(_lookup_key(item) for item in items)
+
+
+# ---------------------------------------------------------------------------
+# Bytes / BytesInteger 构造器门面
+#
+# ``BytesDescriptor`` / ``BytesIntegerDescriptor`` 是 Rust pyclass；公开构造器
+# ``Bytes(length)`` / ``BytesInteger(length, signed, swapped)`` 在这里对 ``length``
+# 做声明期归一化（operator.index），再把精确 int / 表达式对象交给 pyclass。
+# 这样 ``Bytes(EvilIndex())`` 的 ``__index__`` 在构造器内由 Python 调用，异常
+# 原样穿出，编译器不再接触非精确参数对象（设计 §2.2 / M2）。
+# ---------------------------------------------------------------------------
+
+
+def _const_value(value):
+    """``Const`` 期望值的声明期归一化（R2 MF-1）。
+
+    Enum 成员 → ``.value``；int-like → 精确 int；bytes-like（含 ``__bytes__`` /
+    buffer）→ 精确 bytes；float-like → 精确 float；str 子类 → 精确 str；
+    精确内置标量/容器与用户自定义 opaque 对象原样保留。无法归一的**内置**
+    类型（complex / set / frozenset / range …）→ ``TypeError``。
+    """
+    import enum
+
+    while isinstance(value, enum.Enum):
+        value = value.value
+    cls = type(value)
+    if cls in (int, float, str, bytes, bool, type(None), list, tuple, dict):
+        return value
+    if issubclass(cls, str):
+        return str(value)
+    try:
+        if issubclass(cls, (int, bytes, bytearray)) or cls is memoryview:
+            return to_int(value) if issubclass(cls, int) else to_bytes(value)
+        if _defines_protocol(cls, "__index__"):
+            return to_int(value)
+        if _defines_protocol(cls, "__bytes__") or _defines_protocol(cls, "__buffer__"):
+            return to_bytes(value)
+        if _defines_protocol(cls, "__float__"):
+            return to_float(value)
+    except Mismatch as exc:
+        _reject("Const", "value", "a str/int/bytes/float scalar, Enum member or opaque object",
+                value, exc, "Convert explicitly, e.g. Const(int(x), subcon).")
+    if cls.__module__ == "builtins" and cls is not object:
+        _reject("Const", "value", "a str/int/bytes/float scalar, Enum member or opaque object",
+                value, Mismatch(value, "Const", "unsupported builtin type"),
+                "Use a scalar value or a custom object compared by identity/equality.")
+    return value
+
+
+def _defines_protocol(cls, name):
+    for klass in cls.__mro__:
+        if name in klass.__dict__:
+            return True
+    return False
+
+
+def Bytes(length):
+    """创建 ``Bytes(length)`` 描述符（``BytesDescriptor`` 实例）。
+
+    :param length: 读取的字节数：精确 int、int-like（``__index__``，如
+        ``IntEnum`` / numpy 标量）或字段表达式（``FieldRef`` / ``ExprRef``）。
+        int-like 值在构造器内经 ``operator.index`` 归一化；类型不支持抛
+        ``TypeError``；``__index__`` 自身抛出的异常原样传播。
+    :return: ``BytesDescriptor`` 实例。
+    """
+    return BytesDescriptor(_int_param(length, "length", "Bytes"))
+
+
+def BytesInteger(length, signed=False, swapped=False):
+    """创建 ``BytesInteger(length, signed=False, swapped=False)`` 描述符。
+
+    :param length: 字节长度（归一化规则同 :func:`Bytes`）。
+    :param signed: 是否有符号（二补码）。
+    :param swapped: 是否小端。
+    :return: ``BytesIntegerDescriptor`` 实例。
+    """
+    return BytesIntegerDescriptor(
+        _int_param(length, "length", "BytesInteger"), signed, swapped
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -138,7 +349,7 @@ class BitsIntegerDescriptor:
         :param signed: 是否有符号。
         :param swapped: 是否做字节序反序。
         """
-        self.length = length
+        self.length = _int_param(length, "length", "BitsInteger")
         self.signed = signed
         self.swapped = swapped
 
@@ -303,13 +514,16 @@ class PaddingDescriptor:
         :param pattern: 填充模式（默认 ``b"\\x00"``）。Python construct 接受 bytes，
                         这里取首字节作为 int pattern。
         """
-        self.length = length
+        self.length = _int_param(length, "length", "Padding")
         # pattern 在 Python construct 中是 bytes；这里取首字节作为 int 保留。
-        if isinstance(pattern, (bytes, bytearray)):
-            self.pattern = pattern[0] if len(pattern) > 0 else 0
+        # BL-03b：bytes-like（含 __bytes__/buffer）→ bytes 后取首字节；其它
+        # （int / int-like）→ to_int 精确 int。Rust 侧只读取精确 int。
+        try:
+            data = to_bytes(pattern)
+        except Mismatch:
+            self.pattern = _int_param(pattern, "pattern", "Padding")
         else:
-            # 已经是 int 或其他形式（直接保留，Rust 侧 extract<u8> 校验）
-            self.pattern = pattern
+            self.pattern = data[0] if len(data) > 0 else 0
 
     @property
     def _expr_params(self):
@@ -520,7 +734,7 @@ class ArrayDescriptor:
         :param subcon: 元素子构造器。
         :param discard: 是否丢弃解析结果。
         """
-        self.count = count
+        self.count = _int_param(count, "count", "Array")
         self.subcon = subcon
         self.discard = discard
 
@@ -1220,7 +1434,7 @@ class CStringDescriptor:
         :param require: 是否在 EOF 时报错。
         """
         self.encoding = encoding
-        self.term = term
+        self.term = _bytes_param(term, "term", "CString", allow_none=True)
         self.include = include
         self.consume = consume
         self.require = require
@@ -1340,7 +1554,7 @@ class PaddedStringDescriptor:
         :param length: 总长度（int 或表达式）。
         :param encoding: 编码字符串。
         """
-        self.length = length
+        self.length = _int_param(length, "length", "PaddedString")
         self.encoding = encoding
 
     @property
@@ -1483,7 +1697,7 @@ class NullTerminatedDescriptor:
         :param require: 是否在 EOF 时报错。
         """
         self.subcon = subcon
-        self.term = term
+        self.term = _bytes_param(term, "term", "NullTerminated")
         self.include = include
         self.consume = consume
         self.require = require
@@ -1553,7 +1767,7 @@ class NullStrippedDescriptor:
         :param pad: pad 字节串。
         """
         self.subcon = subcon
-        self.pad = pad
+        self.pad = _bytes_param(pad, "pad", "NullStripped")
 
     # 类级别常量：NullStripped 自身无表达式参数。
     _expr_params = {}
@@ -1880,8 +2094,8 @@ class SeekDescriptor:
         :param at: 定位偏移。
         :param whence: 0/1/2（默认 0）。
         """
-        self.at = at
-        self.whence = whence
+        self.at = _int_param(at, "at", "Seek")
+        self.whence = _int_param(whence, "whence", "Seek")
 
     @property
     def _expr_params(self):
@@ -1960,7 +2174,7 @@ class PointerDescriptor:
         :param stream: 换流（不支持，必须 None）。
         :param relativeOffset: 是否相对当前位置。
         """
-        self.offset = offset
+        self.offset = _int_param(offset, "offset", "Pointer")
         self.subcon = subcon
         self.stream = stream
         self.relativeOffset = relativeOffset
@@ -2158,9 +2372,10 @@ class ConstDescriptor:
         :param value: 期望值。
         :param subcon: 子构造器。None 时根据 value 推断（bytes → Bytes(len)）。
         """
+        value = _const_value(value)
         if subcon is None:
             # value 是 bytes 但 subcon 缺省 → Bytes(len(value))
-            if isinstance(value, (bytes, bytearray)):
+            if isinstance(value, bytes):
                 subcon = Bytes(len(value))
             else:
                 # value 非 bytes 且 subcon 缺省 → 编译期错误
@@ -2412,7 +2627,7 @@ class ProbeDescriptor:
         :param lookahead: 可选 peek 字节数（int）。
         """
         self.into = into
-        self.lookahead = lookahead
+        self.lookahead = _opt_int_param(lookahead, "lookahead", "Probe")
 
     def __repr__(self):
         return "Probe(into={!r}, lookahead={!r})".format(self.into, self.lookahead)
@@ -2488,9 +2703,9 @@ class AlignedDescriptor:
         :param subcon: 子构造器。
         :param pattern: 1-byte bytes（默认 b"\\x00"）。
         """
-        self.modulus = modulus
+        self.modulus = _int_param(modulus, "modulus", "Aligned")
         self.subcon = subcon
-        self.pattern = pattern
+        self.pattern = _bytes_param(pattern, "pattern", "Aligned")
 
     @property
     def _expr_params(self):
@@ -2743,6 +2958,9 @@ class ChecksumDescriptor:
         :param end: StreamRange 结束偏移。
         """
         self.checksumfield = checksumfield
+        # BL-03b：hashfunc 必须是 HashAlgo 成员或 callable（不调用）。
+        if not isinstance(hashfunc, HashAlgo):
+            _callable_param(hashfunc, "hashfunc", "Checksum")
         self.hashfunc = hashfunc
         self.bytesfunc = bytesfunc
         self.start = start
@@ -3059,10 +3277,16 @@ class EnumDescriptor:
                     mapping[name] = int(val)
             elif isinstance(m, dict):
                 mapping.update(m)
+        # BL-03b：值归一化为精确 int（IntEnum / int-like 经 __index__），表为精确
+        # dict。decmapping 键因此是精确 int，Rust 侧可直接 C 级查找。
         # 构造 decmapping（int → EnumIntegerString）+ encmapping（str → int）
         # 预构造 EnumIntegerString 避免 parse 时调 factory
-        self.decmapping = {v: EnumIntegerString.new(v, k) for k, v in mapping.items()}
-        self.encmapping = {k: v for k, v in mapping.items()}
+        self.encmapping = {
+            k: _int_param(v, "mapping[{!r}]".format(k), "Enum") for k, v in mapping.items()
+        }
+        self.decmapping = {
+            v: EnumIntegerString.new(v, k) for k, v in self.encmapping.items()
+        }
 
     def __repr__(self):
         return "Enum(subcon={!r}, mapping={!r})".format(
@@ -3116,8 +3340,11 @@ class FlagsEnumDescriptor:
         for m in merge:
             if isinstance(m, dict):
                 flags.update(m)
-        self.flags = flags
-        self.encmapping = {k: v for k, v in flags.items()}
+        # BL-03b：值归一化为精确 int，表为精确 dict。
+        self.flags = {
+            k: _int_param(v, "flags[{!r}]".format(k), "FlagsEnum") for k, v in flags.items()
+        }
+        self.encmapping = dict(self.flags)
 
     def __repr__(self):
         return "FlagsEnum(subcon={!r}, flags={!r})".format(self.subcon, self.flags)
@@ -3168,9 +3395,18 @@ class MappingDescriptor:
         :param mapping: dict（key 是 raw value，value 是 mapped object）。
         """
         self.subcon = subcon
-        self.decmapping = dict(mapping)
+        # BL-03b：复制为精确 dict（dict 子类 / Mapping 协议 → dict()），
+        # 查找键归一化（Enum 成员 → value、int-like → int、str 子类 → str）。
+        try:
+            mapping = to_mapping(mapping)
+        except Mismatch as exc:
+            _reject(
+                "Mapping", "mapping", "a dict (or a Mapping)", mapping, exc,
+                "Pass a dict, e.g. {0: 'a'}.",
+            )
+        self.decmapping = {_lookup_key(k): v for k, v in mapping.items()}
         # encmapping 反向（mapped object → raw value）
-        self.encmapping = {v: k for k, v in mapping.items()}
+        self.encmapping = {v: _lookup_key(k) for k, v in mapping.items()}
 
     def __repr__(self):
         return "Mapping(subcon={!r}, decmapping={!r})".format(
@@ -3217,8 +3453,9 @@ class OneOfDescriptor:
     def __init__(self, subcon, valids):
         """初始化 OneOf 描述符。"""
         self.subcon = subcon
-        # 编译期 compile.rs 会再转一次 frozenset；这里保留原值便于调试。
-        self.valids = valids
+        # BL-03b：编译期统一物化为精确 frozenset（元素归一化），compile.rs
+        # 直接复用；原值不再保留（Rust 侧只接受精确集合）。
+        self.valids = _frozenset_param(valids, "valids", "OneOf")
 
     def __repr__(self):
         return "OneOf(subcon={!r}, valids={!r})".format(self.subcon, self.valids)
@@ -3259,7 +3496,7 @@ class NoneOfDescriptor:
     def __init__(self, subcon, invalids):
         """初始化 NoneOf 描述符。"""
         self.subcon = subcon
-        self.invalids = invalids
+        self.invalids = _frozenset_param(invalids, "invalids", "NoneOf")
 
     def __repr__(self):
         return "NoneOf(subcon={!r}, invalids={!r})".format(self.subcon, self.invalids)
@@ -3336,8 +3573,14 @@ class UnionDescriptor:
     _expr_params = {}
 
     def __init__(self, parsefrom, *subcons, **subconskw):
-        """初始化 Union 描述符。"""
-        self.parsefrom = parsefrom
+        """初始化 Union 描述符。
+
+        BL-03b：``parsefrom`` 为 None / str / 表达式时原样保留；否则按 int 归一化。
+        """
+        if isinstance(parsefrom, (str, type(None))) or _is_expression(parsefrom):
+            self.parsefrom = parsefrom
+        else:
+            self.parsefrom = _int_param(parsefrom, "parsefrom", "Union")
         # 合并位置 + 关键字（关键字 subcon 用 Renamed 包装标记）
         merged = list(subcons)
         for name, sc in subconskw.items():
@@ -3438,8 +3681,18 @@ class ProcessXorDescriptor:
     __slots__ = ("padfunc", "subcon")
 
     def __init__(self, padfunc, subcon):
-        """初始化 ProcessXor 描述符。"""
-        self.padfunc = padfunc
+        """初始化 ProcessXor 描述符。
+
+        BL-03b：int / int-like pad → 精确 int；bytes-like pad → 精确 bytes；
+        表达式对象原样透传。
+        """
+        if _is_expression(padfunc):
+            self.padfunc = padfunc
+        else:
+            try:
+                self.padfunc = to_bytes(padfunc)
+            except Mismatch:
+                self.padfunc = _int_param(padfunc, "padfunc", "ProcessXor")
         self.subcon = subcon
 
     @property
@@ -3498,8 +3751,8 @@ class ProcessRotateLeftDescriptor:
 
     def __init__(self, amount, group, subcon):
         """初始化 ProcessRotateLeft 描述符。"""
-        self.amount = amount
-        self.group = group
+        self.amount = _int_param(amount, "amount", "ProcessRotateLeft")
+        self.group = _int_param(group, "group", "ProcessRotateLeft")
         self.subcon = subcon
 
     @property

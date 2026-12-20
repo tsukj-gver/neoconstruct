@@ -18,6 +18,7 @@
 //! | callable + StreamRange | Python callable | StreamRange | 1 次 |
 //! | callable + ContextBytes（Python 原版等价） | Python callable | ContextBytes | 0 次额外 |
 
+use crate::call_user::{call_user_with, CallSite};
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::expr::{eval_expr_int, ExprProgram};
@@ -189,12 +190,16 @@ impl Construct for ChecksumNode {
         // 1. 读 checksum 字段
         let hash1 = self.checksumfield.parse(py, stream, ctx, path)?;
         let hash1_bound = hash1.bind(py);
-        let hash1_bytes: &[u8] = hash1_bound
-            .extract()
-            .map_err(|_| ConstructError::Checksum {
-                message: "checksumfield.parse result is not bytes-like".to_string(),
-                path: path.to_string(),
-            })?;
+        // BL-03a：checksumfield 结果须为精确 bytes-like 或经 normalize(Bytes)。
+        let hash1_bytes: Vec<u8> = super::common::extract_bytes_like(py, hash1_bound, path)
+            .map_err(|e| {
+                e.or_else(|_| ConstructError::Checksum {
+                    message: "checksumfield.parse result is not bytes-like".to_string(),
+                    path: path.to_string(),
+                })
+            })?
+            .into_owned();
+        let hash1_bytes: &[u8] = &hash1_bytes;
 
         // 2. 取被哈希字节 + 计算摘要
         // 使用 owned Vec<u8> 避免 bytes_obj 借用生命周期问题。
@@ -228,12 +233,19 @@ impl Construct for ChecksumNode {
                                 message: format!("bytes field '{}' missing in context", field_name),
                                 path: path.to_string(),
                             })?;
-                        let borrow: &[u8] =
-                            bytes_obj.extract().map_err(|_| ConstructError::Checksum {
-                                message: format!("bytes field '{}' is not bytes-like", field_name),
-                                path: path.to_string(),
-                            })?;
-                        borrow.to_vec()
+                        let borrow: Vec<u8> =
+                            super::common::extract_bytes_like(py, &bytes_obj, path)
+                                .map_err(|e| {
+                                    e.or_else(|_| ConstructError::Checksum {
+                                        message: format!(
+                                            "bytes field '{}' is not bytes-like",
+                                            field_name
+                                        ),
+                                        path: path.to_string(),
+                                    })
+                                })?
+                                .into_owned();
+                        borrow
                     }
                 };
                 compute_builtin_hash(*builtin, &data_owned)
@@ -266,30 +278,43 @@ impl Construct for ChecksumNode {
                                 path: path.to_string(),
                             })?;
                         // 借用 PyBytes → 转 owned Py<PyBytes>
-                        let borrow: &[u8] =
-                            bytes_obj.extract().map_err(|_| ConstructError::Checksum {
-                                message: format!("bytes field '{}' is not bytes-like", field_name),
-                                path: path.to_string(),
-                            })?;
-                        PyBytes::new_bound(py, borrow).into()
+                        let borrow: Vec<u8> =
+                            super::common::extract_bytes_like(py, &bytes_obj, path)
+                                .map_err(|e| {
+                                    e.or_else(|_| ConstructError::Checksum {
+                                        message: format!(
+                                            "bytes field '{}' is not bytes-like",
+                                            field_name
+                                        ),
+                                        path: path.to_string(),
+                                    })
+                                })?
+                                .into_owned();
+                        PyBytes::new_bound(py, &borrow).into()
                     }
                 };
-                // FFI 回调 Python hashfunc
-                let result =
-                    callable
-                        .call1(py, (bytes_py,))
-                        .map_err(|e| ConstructError::Checksum {
-                            message: format!("Python hashfunc raised: {}", e),
-                            path: path.to_string(),
-                        })?;
-                let result_bytes: &[u8] =
-                    result
-                        .bind(py)
-                        .extract()
-                        .map_err(|_| ConstructError::Checksum {
-                            message: "Python hashfunc returned non-bytes".to_string(),
-                            path: path.to_string(),
-                        })?;
+                // FFI 回调 Python hashfunc（经 L7 唯一边界：Host/Control 保真，
+                // 普通异常包装为 ChecksumError 但类别 User、不参与候选重试）。
+                let result = call_user_with(
+                    py,
+                    CallSite::Hashfunc,
+                    path,
+                    || callable.call1(py, (bytes_py,)),
+                    |e, p| ConstructError::Checksum {
+                        message: format!("Python hashfunc raised: {}", e),
+                        path: p.to_string(),
+                    },
+                )?;
+                let result_bytes: Vec<u8> =
+                    super::common::extract_bytes_like(py, result.bind(py), path)
+                        .map_err(|e| {
+                            e.or_else(|_| ConstructError::Checksum {
+                                message: "Python hashfunc returned non-bytes".to_string(),
+                                path: path.to_string(),
+                            })
+                        })?
+                        .into_owned();
+                let result_bytes: &[u8] = &result_bytes;
                 result_bytes.to_vec()
             }
         };
@@ -376,12 +401,19 @@ impl Construct for ChecksumNode {
                                 message: format!("bytes field '{}' missing in context", field_name),
                                 path: path.to_string(),
                             })?;
-                        let borrow: &[u8] =
-                            bytes_obj.extract().map_err(|_| ConstructError::Checksum {
-                                message: format!("bytes field '{}' is not bytes-like", field_name),
-                                path: path.to_string(),
-                            })?;
-                        borrow.to_vec()
+                        let borrow: Vec<u8> =
+                            super::common::extract_bytes_like(py, &bytes_obj, path)
+                                .map_err(|e| {
+                                    e.or_else(|_| ConstructError::Checksum {
+                                        message: format!(
+                                            "bytes field '{}' is not bytes-like",
+                                            field_name
+                                        ),
+                                        path: path.to_string(),
+                                    })
+                                })?
+                                .into_owned();
+                        borrow
                     }
                 };
                 compute_builtin_hash(*builtin, &data_slice)
@@ -421,29 +453,41 @@ impl Construct for ChecksumNode {
                                 message: format!("bytes field '{}' missing in context", field_name),
                                 path: path.to_string(),
                             })?;
-                        let borrow: &[u8] =
-                            bytes_obj.extract().map_err(|_| ConstructError::Checksum {
-                                message: format!("bytes field '{}' is not bytes-like", field_name),
-                                path: path.to_string(),
-                            })?;
-                        PyBytes::new_bound(py, borrow).into()
+                        let borrow: Vec<u8> =
+                            super::common::extract_bytes_like(py, &bytes_obj, path)
+                                .map_err(|e| {
+                                    e.or_else(|_| ConstructError::Checksum {
+                                        message: format!(
+                                            "bytes field '{}' is not bytes-like",
+                                            field_name
+                                        ),
+                                        path: path.to_string(),
+                                    })
+                                })?
+                                .into_owned();
+                        PyBytes::new_bound(py, &borrow).into()
                     }
                 };
-                let result =
-                    callable
-                        .call1(py, (bytes_py,))
-                        .map_err(|e| ConstructError::Checksum {
-                            message: format!("Python hashfunc raised: {}", e),
-                            path: path.to_string(),
-                        })?;
-                let result_bytes: &[u8] =
-                    result
-                        .bind(py)
-                        .extract()
-                        .map_err(|_| ConstructError::Checksum {
-                            message: "Python hashfunc returned non-bytes".to_string(),
-                            path: path.to_string(),
-                        })?;
+                let result = call_user_with(
+                    py,
+                    CallSite::Hashfunc,
+                    path,
+                    || callable.call1(py, (bytes_py,)),
+                    |e, p| ConstructError::Checksum {
+                        message: format!("Python hashfunc raised: {}", e),
+                        path: p.to_string(),
+                    },
+                )?;
+                let result_bytes: Vec<u8> =
+                    super::common::extract_bytes_like(py, result.bind(py), path)
+                        .map_err(|e| {
+                            e.or_else(|_| ConstructError::Checksum {
+                                message: "Python hashfunc returned non-bytes".to_string(),
+                                path: path.to_string(),
+                            })
+                        })?
+                        .into_owned();
+                let result_bytes: &[u8] = &result_bytes;
                 result_bytes.to_vec()
             }
         };

@@ -4,6 +4,7 @@
 //! 编译后由 maturin 安装为 `neoconstruct._neoconstruct_core` 扩展模块，
 //! Python 侧通过 `from ._neoconstruct_core import *` 导入。
 
+pub mod call_user;
 pub mod compile;
 pub mod context;
 pub mod descriptors;
@@ -15,6 +16,7 @@ pub mod nodes;
 pub mod path;
 pub mod schema;
 pub mod stream;
+pub mod value_gate;
 
 use descriptors::{
     BytesDescriptor, BytesIntegerDescriptor, FormatFieldDescriptor, GreedyBytesDescriptor,
@@ -25,6 +27,9 @@ use schema::CompiledSchema;
 
 // 表达式系统核心类型，re-export 供 crate 内其他模块直接使用。
 pub use expr::{eval_expr_any, eval_expr_bool, eval_expr_int, ExprOp, ExprProgram};
+// L7 用户回调边界与错误分类学（DEC-06/09）：节点经此调用用户代码、按类别决策容错。
+pub use call_user::{call_user_with, CallSite, ErrorCategory};
+pub use value_gate::NormalizeKind;
 
 /// 返回 neoconstruct Rust 内核的版本号字符串。
 ///
@@ -40,6 +45,15 @@ pub use expr::{eval_expr_any, eval_expr_bool, eval_expr_int, ExprOp, ExprProgram
 #[pyfunction]
 fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
+}
+
+/// 导出 L7 全部回调点标识（与 `neoconstruct._errors.CALL_SITES` 对账；taxonomy 门禁使用）。
+#[pyfunction]
+fn call_sites() -> Vec<&'static str> {
+    call_user::CallSite::all()
+        .iter()
+        .map(|s| s.as_str())
+        .collect()
 }
 
 /// 注册 Python 扩展模块 `neoconstruct._neoconstruct_core`。
@@ -61,6 +75,7 @@ fn _neoconstruct_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
 
     m.add_function(wrap_pyfunction!(version, m)?)?;
+    m.add_function(wrap_pyfunction!(call_sites, m)?)?;
     m.add("__version__", version())?;
 
     // FFI 入口

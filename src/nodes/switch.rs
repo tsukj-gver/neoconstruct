@@ -27,7 +27,7 @@ use crate::expr::{eval_expr_int, ExprProgram};
 use crate::nodes::struct_node::FieldName;
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
-use pyo3::ffi;
+use crate::value_gate::{exact_eq, exact_int, is_exact_lookup_key, lookup_key_or_none};
 use pyo3::prelude::*;
 
 use super::{Construct, Node, PyTraverseError, PyVisit};
@@ -86,15 +86,28 @@ impl SwitchCase {
     ///
     /// - `key_py`：Python 侧 key（int / str / bytes 等）
     /// - `subcon`：该 key 对应的子节点
-    pub fn new(py: Python<'_>, key_py: Py<PyAny>, subcon: Node) -> Self {
+    pub fn new(py: Python<'_>, key_py: Py<PyAny>, subcon: Node) -> Result<Self, ConstructError> {
         // 尝试 extract i64（int key 才有快速路径）；失败则 key_int = None。
         // Python bool 也是 int（True == 1, False == 0），extract::<i64>() 成功。
-        let key_int = key_py.bind(py).extract::<i64>().ok();
-        Self {
+        // case key 是用户对象：定义了 __index__ 时 extract 会执行用户代码 → 经 L7
+        // 边界（ValueExtract），Host / Control / User 原样传播（编译期）。
+        // case key 是声明期参数（L3 已归一化为精确内置标量）：非精确 → CompilationError
+        // （Program 类，不执行任何协议）；精确 int 走快速路径，其余精确标量走 PyObject 比较。
+        if !is_exact_lookup_key(key_py.bind(py)) {
+            return Err(ConstructError::Compilation {
+                message: format!(
+                    "Switch case key must be an exact built-in scalar (int/str/bytes/float/bool/None); \
+                     got instance of {}",
+                    key_py.bind(py).get_type().name().map(|n| n.to_string()).unwrap_or_default()
+                ),
+            });
+        }
+        let key_int: Option<i64> = exact_int(key_py.bind(py));
+        Ok(Self {
             key_py,
             key_int,
             subcon: Box::new(subcon),
-        }
+        })
     }
 
     /// 返回 Python 侧 key 引用。
@@ -238,42 +251,41 @@ impl SwitchNode {
 
     /// PyObject 慢路径：PyObject `__eq__` 匹配 cases。
     ///
-    /// 需要 py token（调 `PyObject_RichCompare`）。
-    fn match_sub_py<'a>(&'a self, key_py: &Py<PyAny>, py: Python<'_>) -> &'a Node {
+    /// 需要 py token（用户 `__eq__` 经 L7 边界，可能失败）。
+    fn match_sub_py<'a>(
+        &'a self,
+        key_py: &Py<PyAny>,
+        py: Python<'_>,
+        path: &Path,
+    ) -> Result<&'a Node, ConstructError> {
         for case in &self.cases {
-            if py_eq(key_py, &case.key_py, py) {
-                return &case.subcon;
+            if py_eq(key_py, &case.key_py, py, path)? {
+                return Ok(&case.subcon);
             }
         }
-        &self.default
+        Ok(&self.default)
     }
 }
 
 // ---------------------------------------------------------------------------
-// py_eq：PyObject __eq__ 容错比较
+// py_eq：PyObject __eq__ 比较（经 L7 边界）
 // ---------------------------------------------------------------------------
 
-/// PyObject `__eq__` 比较（CPython `PyObject_RichCompare` 包装）。
+/// PyObject `__eq__` 比较（经 L7 边界 `EqualityCompare`：用户 `__eq__` 可执行任意代码）。
 ///
-/// 返回 `true` 当且仅当 `a == b`（Py_EQ）且结果非异常。
-/// 异常（如自定义 `__eq__` 抛错）按 Python 语义视为不匹配（返回 false），
-/// 与 Python `dict.get` 的 `__hash__ + __eq__` 一致。
-fn py_eq(a: &Py<PyAny>, b: &Py<PyAny>, _py: Python<'_>) -> bool {
-    // SAFETY: 持有 GIL（py token），a/b 是有效 PyObject。
-    let result = unsafe { ffi::PyObject_RichCompare(a.as_ptr(), b.as_ptr(), ffi::Py_EQ) };
-    if result.is_null() {
-        // 比较抛异常：清除异常，按不匹配处理（Python dict.get 语义）。
-        unsafe {
-            ffi::PyErr_Clear();
-        }
-        return false;
-    }
-    // SAFETY: result 非 null，是 PyObject_RichCompare 返回的新引用（owned）。
-    let is_true = unsafe { ffi::PyObject_IsTrue(result) } == 1;
-    unsafe {
-        ffi::Py_DecRef(result);
-    }
-    is_true
+/// 历史实现对 `__eq__` 异常 `PyErr_Clear` 并视为不匹配——会把 KeyboardInterrupt /
+/// ExplicitError 子类 / 用户 `__eq__` 的真实错误一并吞掉。现按 DEC-06 经 L7 分类：
+/// 普通异常 → User，BaseException → Host，控制流 → Control，原样传播。
+fn py_eq(
+    a: &Py<PyAny>,
+    b: &Py<PyAny>,
+    py: Python<'_>,
+    path: &Path,
+) -> Result<bool, ConstructError> {
+    // case key 为精确内置；字段值先归一化（normalize(EnumValue)），两侧精确后 C 级比较。
+    Ok(lookup_key_or_none(py, a.bind(py), path)?
+        .and_then(|k| exact_eq(py, k.bind(py), b.bind(py)))
+        .unwrap_or(false))
 }
 
 // ---------------------------------------------------------------------------
@@ -330,7 +342,7 @@ impl Construct for SwitchNode {
         let (key_int, key_py) = self.eval_key(ctx, py)?;
         let sub = match (key_int, key_py.as_ref()) {
             (Some(k), _) => self.match_sub_int(k),
-            (None, Some(kp)) => self.match_sub_py(kp, py),
+            (None, Some(kp)) => self.match_sub_py(kp, py, path)?,
             // eval_key 的返回保证二者恰一为 Some，不会到达此分支
             (None, None) => &self.default,
         };
@@ -348,7 +360,7 @@ impl Construct for SwitchNode {
         let (key_int, key_py) = self.eval_key(ctx, py)?;
         let sub = match (key_int, key_py.as_ref()) {
             (Some(k), _) => self.match_sub_int(k),
-            (None, Some(kp)) => self.match_sub_py(kp, py),
+            (None, Some(kp)) => self.match_sub_py(kp, py, path)?,
             (None, None) => &self.default,
         };
         sub.build(py, obj, stream, ctx, path)
@@ -381,6 +393,7 @@ impl Construct for SwitchNode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::call_user::ErrorCategory;
     use crate::expr::{ExprOp, ExprProgram};
     use crate::nodes::format_field::{FormatFieldNode, PythonFormat};
     use crate::nodes::pass::PassNode;
@@ -412,12 +425,12 @@ mod tests {
 
     /// 构造一个 SwitchCase（Python int key + FormatField subcon）。
     fn int_case(py: Python<'_>, key: i64, subcon: Node) -> SwitchCase {
-        SwitchCase::new(py, key.into_py(py), subcon)
+        SwitchCase::new(py, key.into_py(py), subcon).expect("case")
     }
 
     /// 构造一个 SwitchCase（Python str key + FormatField subcon）。
     fn str_case(py: Python<'_>, key: &str, subcon: Node) -> SwitchCase {
-        SwitchCase::new(py, key.into_py(py), subcon)
+        SwitchCase::new(py, key.into_py(py), subcon).expect("case")
     }
 
     // ======================================================================
@@ -767,48 +780,61 @@ mod tests {
     }
 
     // ======================================================================
-    // 慢路径 __eq__ 抛异常 → py_eq 捕获 → 视为不匹配
+    // 慢路径比较（BL-03a）：Rust 不对非精确对象派发 __eq__；字段值经 normalize
     // ======================================================================
 
     #[test]
-    fn parse_field_ref_eq_raises_treated_as_no_match() {
-        // cases 中含一个 __eq__ 抛异常的 key（用自定义类）
-        // py_eq 捕获 PyErr → 返回 false → 继续 / default
+    fn parse_field_ref_non_exact_values_never_dispatch_user_eq() {
         with_py(|py| {
-            // 构造一个 BadEq 类，__eq__ 抛 RuntimeError
-            let bad_class = py
-                .eval_bound(
-                    "type('BadEq', (), {'__eq__': lambda self, o: (_ for _ in ()).throw(RuntimeError('boom'))})",
-                    None,
-                    None,
-                ).expect("create BadEq class");
-            let bad_obj = bad_class.call0().expect("instantiate BadEq");
-            // case key 是 BadEq 实例（extract::<i64>() 失败 → key_int = None）
-            let case = SwitchCase::new(
-                py,
-                bad_obj.clone().unbind(),
-                fmt_node(PythonFormat::UnsignedInt8Big),
-            );
-            let node = SwitchNode::new(
-                SwitchKey::FieldRef(FieldName::new(py, "tag")),
-                vec![case],
-                Node::Pass(PassNode::new()),
-            );
+            let mk = |src: &str| {
+                py.eval_bound(src, None, None)
+                    .expect("create class")
+                    .call0()
+                    .expect("instantiate")
+                    .unbind()
+            };
+            let make_node = |key: Py<PyAny>| {
+                // case key 须为精确内置标量（声明期已归一化）；非精确在编译期拒绝。
+                let case = SwitchCase::new(py, key, fmt_node(PythonFormat::UnsignedInt8Big))
+                    .expect("exact case key");
+                SwitchNode::new(
+                    SwitchKey::FieldRef(FieldName::new(py, "tag")),
+                    vec![case],
+                    Node::Pass(PassNode::new()),
+                )
+            };
             let mut stream = ParseStream::new(&[]);
             let mut ctx = Context::new_root(py).expect("ctx");
-            // tag 字段值是任意 str（与 BadEq 比较 → 抛异常 → py_eq 返回 false）
             use pyo3::types::PyString;
-            let tag_val = PyString::new_bound(py, "anything");
-            ctx.set_field("tag", &tag_val).expect("set tag");
             let mut path = Path::new();
-            let r = node
-                .parse(py, &mut stream, &mut ctx, &mut path)
-                .expect("parse");
-            // __eq__ 抛异常 → 视为不匹配 → 走 default (Pass)
-            assert!(
-                r.bind(py).is_none(),
-                "BadEq __eq__ raises → no match → default"
+
+            // 非精确 case key（定义了会抛错的 __eq__/__index__）：编译期 CompilationError，
+            // 不执行任何协议。
+            let bad_obj = mk(
+                "type('BadEq', (), {'__eq__': lambda self, o: (_ for _ in ()).throw(RuntimeError('boom'))})",
             );
+            let err = SwitchCase::new(py, bad_obj, fmt_node(PythonFormat::UnsignedInt8Big))
+                .expect_err("non-exact case key rejected at compile time");
+            assert!(
+                matches!(err, ConstructError::Compilation { .. }),
+                "{:?}",
+                err
+            );
+
+            // 字段值是定义了 __index__ 的自定义对象：经 normalize(EnumValue)（Python 内
+            // operator.index），其 __index__ 抛 KeyboardInterrupt → Host 直通，不被吞。
+            let kbi_val = mk(
+                "type('KbiIdx', (), {'__index__': lambda self: (_ for _ in ()).throw(KeyboardInterrupt())})",
+            );
+            let case_key: Py<PyAny> = PyString::new_bound(py, "anything").into_any().unbind();
+            let node = make_node(case_key);
+            ctx.set_field("tag", &kbi_val.bind(py).clone())
+                .expect("set tag");
+            let err = node
+                .parse(py, &mut stream, &mut ctx, &mut path)
+                .expect_err("KBI propagates");
+            assert!(matches!(err, ConstructError::Host(_)));
+            assert_eq!(err.category(), ErrorCategory::Host);
         });
     }
 
@@ -822,6 +848,39 @@ mod tests {
             let node = SwitchNode::new(SwitchKey::ConstInt(1), vec![], Node::Pass(PassNode::new()));
             let s = format!("{:?}", node);
             assert!(s.contains("SwitchNode"), "got: {}", s);
+        });
+    }
+}
+
+#[cfg(test)]
+mod case_key_tests {
+    use super::*;
+
+    #[test]
+    fn case_key_non_exact_is_compilation_error_without_running_protocol() {
+        pyo3::prepare_freethreaded_python();
+        Python::with_gil(|py| {
+            // 定义会抛错的 __index__/__eq__：不得被调用。
+            let key = py
+                .eval_bound(
+                    "type('Evil', (), {'__index__': lambda s: (_ for _ in ()).throw(KeyboardInterrupt()), '__eq__': lambda s, o: (_ for _ in ()).throw(KeyboardInterrupt())})()",
+                    None,
+                    None,
+                )
+                .unwrap()
+                .unbind();
+            let err = SwitchCase::new(py, key, Node::Pass(crate::nodes::pass::PassNode::new()))
+                .expect_err("non-exact key must be rejected");
+            assert!(
+                matches!(err, ConstructError::Compilation { .. }),
+                "{:?}",
+                err
+            );
+            // 精确 int 仍走快速路径。
+            let k: Py<PyAny> = py.eval_bound("1", None, None).unwrap().unbind();
+            let case =
+                SwitchCase::new(py, k, Node::Pass(crate::nodes::pass::PassNode::new())).unwrap();
+            assert_eq!(case.key_int, Some(1));
         });
     }
 }

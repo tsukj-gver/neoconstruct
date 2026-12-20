@@ -6,6 +6,7 @@
 //! 三层 macro 嵌套；neoconstruct 独立实现：
 //! 内联"固定长度读取 + rstrip pad + decode"，不依赖 FixedSized / NullStripped。
 
+use crate::call_user::expr_err;
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::expr::eval_expr_int;
@@ -98,13 +99,8 @@ impl PaddedStringNode {
         match &self.length {
             BytesLength::Const(n) => Ok(*n),
             BytesLength::Expr(prog) => {
-                let n = eval_expr_int(prog, ctx, py).map_err(|e| ConstructError::Generic {
-                    message: format!(
-                        "PaddedString length expression evaluation failed: {}",
-                        e.full_message()
-                    ),
-                    path: path.to_string(),
-                })?;
+                // Expr* 为 Program 类：保留变体，仅重建 path（DEC-09）。
+                let n = eval_expr_int(prog, ctx, py).map_err(expr_err("length"))?;
                 if n < 0 {
                     return Err(ConstructError::FieldLength {
                         message: format!(

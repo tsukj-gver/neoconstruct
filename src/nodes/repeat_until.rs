@@ -382,7 +382,13 @@ impl super::Construct for RepeatUntilNode {
         // build 路径统一调 collect_obj_to_vec 收集 obj 到 Vec。
         // 注：必须物化到 Vec——循环需要按元素迭代求值 terminator；Element 槽位
         // 写入的是各元素的 owned clone（不依赖 items Vec 的生命周期）。
-        let items = super::common::collect_obj_to_vec(obj, "RepeatUntil", path)?;
+        // 精确 list/tuple 直接收集；其它经 L7 normalize(Sequence)（BL-03a）。
+        let items = super::common::collect_obj_to_vec(obj, "RepeatUntil", path).map_err(|e| {
+            e.or_else(|_| ConstructError::Generic {
+                message: "RepeatUntil build expects a list/tuple (sequence) value".to_string(),
+                path: path.to_string(),
+            })
+        })?;
 
         // 保存外层 _index（嵌套数组支持）。
         let old_index = ctx.index();

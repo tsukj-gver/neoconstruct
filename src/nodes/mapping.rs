@@ -11,16 +11,17 @@
 //!
 //! Python `decmapping[obj]` / `encmapping[obj]` 对**不可哈希的 key**（如 list/dict）
 //! 抛 TypeError，core.py L2129-2131 捕获后转为 MappingError。neoconstruct 的
-//! `PyDict::get_item` 内部走 `PyObject_Hash`，对不可哈希对象抛 TypeError，
-//! 本节点用 `map_err(ConstructError::from)` 捕获并转为 Generic（From<PyErr> 路径），
-//! 再在 mapping 错误检查中识别 — 实际 neoconstruct 用 `ConstructError::Mapping`
-//! 直接包装 TypeError，对齐 Python 语义。
+//! `PyDict::get_item` 内部走 `PyObject_Hash`，对不可哈希对象抛 TypeError。
+//! 查找经 L7 `call_user_with`（CallSite::MappingRead）：普通异常（含该 TypeError）
+//! 包装为 `MappingError` 但类别为 User（带 `__cause__`/`call_site`，不参与候选
+//! 重试，DEC-09）；BaseException / Explicit / Cancel 子类保真传播。
 
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::nodes::Node;
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
+use crate::value_gate::{dict_lookup, lookup_key, repr_user};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -90,23 +91,24 @@ impl Construct for MappingNode {
     ) -> Result<Py<PyAny>, ConstructError> {
         let obj = self.inner.parse(py, stream, ctx, path)?;
         // 捕获 TypeError（不可哈希 key）→ MappingError，对齐 Python core.py L2129。
-        let val_opt = self
-            .decmapping
-            .bind(py)
-            .get_item(obj.bind(py))
-            .map_err(|e| ConstructError::Mapping {
-                message: format!("parsing failed, decmapping lookup raised: {}", e),
+        // 经 L7 边界（MappingLookup：用户 __hash__/__eq__）：Host/Control 保真。
+        // 键归一化（精确内置 / normalize(EnumValue)）后 C 级查精确表（BL-03a）。
+        let key = lookup_key(py, obj.bind(py), path).map_err(|e| {
+            e.or_else(|e| ConstructError::Mapping {
+                message: format!(
+                    "parsing failed, decmapping lookup raised: {}",
+                    e.mismatch_reason()
+                ),
                 path: path.to_string(),
-            })?;
+            })
+        })?;
+        let val_opt = dict_lookup(py, &self.decmapping, key.bind(py))?;
         match val_opt {
-            Some(v) => Ok(v.unbind()),
+            Some(v) => Ok(v),
             None => Err(ConstructError::Mapping {
                 message: format!(
                     "parsing failed, no decoding mapping for {}",
-                    obj.bind(py)
-                        .repr()
-                        .map(|r| r.to_string())
-                        .unwrap_or_default()
+                    repr_user(py, obj.bind(py), path)?
                 ),
                 path: path.to_string(),
             }),
@@ -121,21 +123,23 @@ impl Construct for MappingNode {
         ctx: &mut Context<'_>,
         path: &mut Path,
     ) -> Result<(), ConstructError> {
-        // 同 parse 路径，捕获 TypeError → MappingError。
-        let val_opt =
-            self.encmapping
-                .bind(py)
-                .get_item(obj)
-                .map_err(|e| ConstructError::Mapping {
-                    message: format!("building failed, encmapping lookup raised: {}", e),
-                    path: path.to_string(),
-                })?;
+        // 同 parse 路径，捕获 TypeError → MappingError（经 L7 边界）。
+        let key = lookup_key(py, obj, path).map_err(|e| {
+            e.or_else(|e| ConstructError::Mapping {
+                message: format!(
+                    "building failed, encmapping lookup raised: {}",
+                    e.mismatch_reason()
+                ),
+                path: path.to_string(),
+            })
+        })?;
+        let val_opt = dict_lookup(py, &self.encmapping, key.bind(py))?;
         match val_opt {
-            Some(v) => self.inner.build(py, &v, stream, ctx, path),
+            Some(v) => self.inner.build(py, v.bind(py), stream, ctx, path),
             None => Err(ConstructError::Mapping {
                 message: format!(
                     "building failed, no encoding mapping for {}",
-                    obj.repr().map(|r| r.to_string()).unwrap_or_default()
+                    repr_user(py, obj, path)?
                 ),
                 path: path.to_string(),
             }),

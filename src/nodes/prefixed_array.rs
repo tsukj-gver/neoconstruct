@@ -35,6 +35,7 @@ use crate::context::Context;
 use crate::error::ConstructError;
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
+use crate::value_gate::{exact_int, normalize_int_or_none};
 use pyo3::prelude::*;
 use pyo3::types::PyList;
 
@@ -123,10 +124,10 @@ impl super::Construct for PrefixedArrayNode {
         let count_obj = self.countfield.parse(py, stream, ctx, path)?;
 
         // 2. extract 为 i64。非整数返回 Range 错误。
-        let count_i64: i64 = count_obj
-            .bind(py)
-            .extract()
-            .map_err(|_| ConstructError::Range {
+        // BL-03a：countfield 结果须为精确 int 或经 normalize(Int)；Mismatch/越界 → Range。
+        let count_i64: i64 = normalize_int_or_none(py, count_obj.bind(py), path)?
+            .and_then(|v| exact_int(v.bind(py)))
+            .ok_or_else(|| ConstructError::Range {
                 message: "PrefixedArray countfield did not produce an integer".to_string(),
                 path: path.to_string(),
             })?;
@@ -184,7 +185,13 @@ impl super::Construct for PrefixedArrayNode {
         path: &mut Path,
     ) -> Result<(), ConstructError> {
         // build 路径统一调 collect_obj_to_vec 收集 obj 到 Vec。
-        let items = super::common::collect_obj_to_vec(obj, "PrefixedArray", path)?;
+        // 精确 list/tuple 直接收集；其它经 L7 normalize(Sequence)（BL-03a）。
+        let items = super::common::collect_obj_to_vec(obj, "PrefixedArray", path).map_err(|e| {
+            e.or_else(|_| ConstructError::Generic {
+                message: "PrefixedArray build expects a list/tuple (sequence) value".to_string(),
+                path: path.to_string(),
+            })
+        })?;
 
         let count = items.len();
 

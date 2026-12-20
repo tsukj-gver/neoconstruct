@@ -30,12 +30,82 @@ Python 异常                    Rust ConstructError 变体
 
 .. note::
 
-    Rust 侧在模块初始化时缓存本模块的异常类引用（指针级），``From<ConstructError>
+    Rust 侧在模块初始化时缓存本模块的异常类引用，``From<ConstructError>
     for PyErr`` 按变体精确映射——用户可通过 ``except StreamError`` 等精确捕获，
     错误消息统一为 path 非 None 时的 ``"Error in path {path}\\n{message}"``。
-    用户在回调中主动 raise 的语义异常（ExplicitError / CancelParsing）跨内核
-    边界类型保真（分类不降级为 Generic）。
+
+    用户回调边界（DEC-06/09）：所有用户 Python 回调（Adapter ``_decode`` /
+    ``_encode``、``__post_init__``、Checksum hashfunc、NamedTuple factory、
+    EnumInteger、Hex/HexDump、属性读取、Probe print 等）经内核唯一
+    ``call_user`` 边界，异常按下表处理：
+
+    - ``ExplicitError`` / ``CancelParsing`` 及其**用户子类**按 ``isinstance``
+      识别并保真：原始异常对象（含子类类型与 traceback）原样重新抛出；
+    - ``KeyboardInterrupt`` / ``SystemExit`` 等非 ``Exception`` 的 ``BaseException``
+      原样传播，不包装、不吞、不参与候选重试；
+    - 其他普通 ``Exception`` 包装为构造错误（如 ``GenericConstructError``），
+      保留 ``path``、``call_site``（回调点标识）属性，原始异常保留为
+      ``__cause__``；
+    - ``SelectError`` 携带 ``candidates`` 候选错误链。
+
+    值契约（BL-03b，输入类型契约）：隐式 Python 协议（``__index__`` /
+    ``__float__`` / ``__buffer__`` / ``__iter__`` / ``__getitem__`` / ``__repr__``）
+    **不属于**回调清单，内核不对非精确内置对象执行协议。声明期参数在描述符
+    构造器内由 Python 归一化（``neoconstruct._normalize``），失败直接在构造器
+    抛出；运行期非精确值经唯一 ``value_normalize`` 门交给同一模块。归一化的
+    异常分类与回调相同（BaseException→Host 原样、Explicit/Cancel 子类→Control
+    保真、其它→User 带 ``call_site="value_normalize"``/path/``__cause__``）；
+    “类型不支持”（``_normalize.Mismatch``）不是异常路径，而是节点自己的
+    DataMismatch（``Select``/``Peek`` 可重试）。``call_site`` 取值见下方
+    ``CALL_SITES`` 表。
 """
+
+# ---------------------------------------------------------------------------
+# call_site 名称表（与内核 ``CallSite::as_str`` 一一对应；设计 §3.2/§4）
+#
+# 两类分区：
+# - CALLBACK_CALL_SITES：A 类显式用户回调（Adapter / __post_init__ / hashfunc /
+#   factory / Probe / Hex 显示 / 属性读取 / 实例创建）。
+# - VALUE_CALL_SITES：B 类隐式协议的唯一入口——内核 normalize 门调用包内
+#   ``neoconstruct._normalize``；不再按协议细分站点。
+# LEGACY_CALL_SITES 是 BL-03a（Rust 边界收缩）落地前的过渡站点名，内核当前
+# 仍可能发出；BL-03a 完成后应从内核移除，届时本集合清空。
+# ---------------------------------------------------------------------------
+
+CALLBACK_CALL_SITES = frozenset(
+    {
+        "adapter_decode",
+        "adapter_encode",
+        "post_init",
+        "hashfunc",
+        "namedtuple_factory",
+        "enum_integer",
+        "hex_display",
+        "attribute_read",
+        "probe_print",
+        "instance_create",
+    }
+)
+
+VALUE_CALL_SITES = frozenset({"value_normalize"})
+
+LEGACY_CALL_SITES = frozenset(
+    {
+        "value_extract",
+        "iterable_read",
+        "mapping_read",
+        "set_membership",
+        "equality_compare",
+        "truthiness",
+        "repr",
+    }
+)
+
+#: 目标规范下内核可能发出的全部 call_site。
+CALL_SITES = CALLBACK_CALL_SITES | VALUE_CALL_SITES
+
+#: 过渡期（含 BL-03a 尚未移除的旧站点）内核可能发出的全部 call_site。
+CALL_SITES_WITH_LEGACY = CALL_SITES | LEGACY_CALL_SITES
 
 
 class ConstructError(Exception):
@@ -228,7 +298,23 @@ class SelectError(ConstructError):
     ``ConstructError::Select``。
 
     Select 构造器遍历全部 subcons 后无成功者时触发。
+
+    :param candidates: 候选错误链——按尝试顺序排列的 ``ConstructError`` 实例列表，
+        每个候选附 ``category`` 属性（``"data_mismatch"``）。只有 DataMismatch
+        类候选失败会被记入链；``ExplicitError`` / ``CancelParsing``（含子类）、
+        ``KeyboardInterrupt`` / ``SystemExit``、回调普通异常不会被 Select 吞掉，
+        而是直接传播，不产生 ``SelectError``。
+
+    .. note::
+
+        与 Python construct 的有意差异：Python ``Select`` 捕获全部
+        ``ConstructError``（含 ``CancelParsing``）；neoconstruct 只重试
+        DataMismatch 类候选失败（DEC-09）。
     """
+
+    def __init__(self, message: str = "", path: str = None, candidates=None):
+        self.candidates = list(candidates) if candidates is not None else []
+        super().__init__(message, path)
 
 
 # ---------------------------------------------------------------------------
@@ -292,10 +378,14 @@ class CancelParsing(ConstructError):
     - 用户在 ``__post_init__`` 内 ``raise CancelParsing()`` → 同上
     - schema.rs ``_parse_raw`` 顶层 catch（对齐 Python core.py L416-419）
 
-    neoconstruct 已知差异：
+    neoconstruct 已知差异（相对 Python construct；DEC-06/09）：
 
-    - CancelParsing 在 Peek 内层抛出会被 Peek 吞掉返回 None（与 Python 同样行为）
-    - CancelParsing 在 Select 内层抛出会被 Select 当作 subcon 失败继续尝试下一个
+    - ``CancelParsing`` 及其**子类**在 Adapter 回调 / ``__post_init__`` / hashfunc
+      等任何用户回调路径抛出时，按 ``isinstance`` 语义识别：parse 顶层返回 None，
+      build 顶层原样传播（不转 None）。
+    - ``Select`` / ``Peek`` / ``GreedyRange`` 不再吞掉 ``CancelParsing`` /
+      ``ExplicitError``：它们属于 Control 类错误，与 Program / Host / User 类
+      一样原样传播；这些容错节点只对 DataMismatch 类候选失败重试 / 返回空。
 
     neoconstruct 表达式系统不接 lambda，用户无法在 Computed 表达式
     中 raise CancelParsing——**仅 Python 层用户代码可触发**。

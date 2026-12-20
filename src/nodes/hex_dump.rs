@@ -7,6 +7,7 @@
 //! HexDump 与 HexNode 同模式，仅显示类不同（仅 bytes/dict 两种）。
 //! int 类型不包装（透传 PyLong）。
 
+use crate::call_user::{call_user_with, CallSite};
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::nodes::hex::HexDumpDisplayClasses;
@@ -75,21 +76,30 @@ impl Construct for HexDumpNode {
         // HexDump 仅包装 bytes/dict，其他类型透传（int 透传）。
         if bound.is_instance_of::<PyBytes>() {
             let cls_bound = self.display_classes.bytes_cls.bind(py);
-            let new_obj = cls_bound
-                .call1((bound,))
-                .map_err(|e| ConstructError::Generic {
+            // 经 L7 边界（HexDisplay）：Host/Control 保真。
+            let new_obj = call_user_with(
+                py,
+                CallSite::HexDisplay,
+                path,
+                || cls_bound.call1((bound,)),
+                |e, p| ConstructError::Generic {
                     message: format!("HexDumpDisplayedBytes() failed: {}", e),
-                    path: path.to_string(),
-                })?;
+                    path: p.to_string(),
+                },
+            )?;
             Ok(new_obj.unbind())
         } else if bound.is_instance_of::<PyDict>() {
             let cls_bound = self.display_classes.dict.bind(py);
-            let new_obj = cls_bound
-                .call1((bound,))
-                .map_err(|e| ConstructError::Generic {
+            let new_obj = call_user_with(
+                py,
+                CallSite::HexDisplay,
+                path,
+                || cls_bound.call1((bound,)),
+                |e, p| ConstructError::Generic {
                     message: format!("HexDumpDisplayedDict() failed: {}", e),
-                    path: path.to_string(),
-                })?;
+                    path: p.to_string(),
+                },
+            )?;
             Ok(new_obj.unbind())
         } else {
             // 未知类型或 int 透传

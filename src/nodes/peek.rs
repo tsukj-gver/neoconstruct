@@ -8,12 +8,14 @@
 //! （不消费字节）。Python 用 try/except/finally 实现此语义；neoconstruct 用
 //! `ParseStream::seek` + Result 匹配（Stream 抽象纯 Rust 内部）。
 //!
-//! ## ExplicitError 处理
+//! ## 容错策略（DEC-09）
 //!
-//! Python `Peek` 在 inner.parse 抛 `ExplicitError` 时**不吞掉**（向上传播）。
-//! neoconstruct 以 `ConstructError::Explicit` 变体表达该错误，[`is_explicit_error`]
-//! 真实分类（`matches!(e, ConstructError::Explicit { .. })`），Explicit 错误向上传播。
+//! inner.parse 失败按 [`ConstructError::category`] 决策：
+//! - **DataMismatch**（唯一允许返回空的类别）→ seek 回入口位置，返回 `None`；
+//! - **Program / Control / Host / User** → 原样传播（`ExplicitError` /
+//!   `CancelParsing` 子类、`KeyboardInterrupt` / `SystemExit`、回调普通异常不吞）。
 
+use crate::call_user::ErrorCategory;
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::path::Path;
@@ -31,14 +33,9 @@ use crate::nodes::Node;
 ///
 /// - parse：记录 fallback = stream.tell()；调用 inner.parse；
 ///   无论成功/失败都 seek 回 fallback。成功 → 返回 inner 结果；
-///   失败且非 explicit → 返回 Py_None（吞掉错误）；失败且 explicit → 向上传播
+///   失败且为 DataMismatch → 返回 Py_None；其他类别 → 向上传播
 /// - build：no-op（对齐 Python `return obj`，但 neoconstruct build 不返回值）
 /// - sizeof：返回 0
-///
-/// # ExplicitError 处理
-///
-/// [`is_explicit_error`] 真实分类：`ConstructError::Explicit` 变体
-/// 不被 Peek 吞掉，直接向上传播（对齐 Python `except ExplicitError: raise`）。
 #[derive(Debug)]
 pub struct PeekNode {
     /// 被预读的子树根。
@@ -59,12 +56,9 @@ impl PeekNode {
     }
 }
 
-/// 判断错误是否为"ExplicitError 等价物"（不被 Peek 吞掉）。
-///
-/// `ConstructError::Explicit` 变体已引入，本函数返回 `true` 表示该错误属于
-/// Explicit 类，Peek 不吞掉、直接传播。
-fn is_explicit_error(e: &ConstructError) -> bool {
-    matches!(e, ConstructError::Explicit { .. })
+/// 判断错误是否允许被 Peek 吞掉返回 `None`（仅 DataMismatch，DEC-09）。
+fn is_retryable_mismatch(e: &ConstructError) -> bool {
+    e.category() == ErrorCategory::DataMismatch
 }
 
 impl PeekNode {
@@ -96,11 +90,13 @@ impl Construct for PeekNode {
             Err(e) => {
                 // seek 失败优先上报（即使原错误被吞）
                 seek_outcome?;
-                if is_explicit_error(&e) {
-                    return Err(e);
+                if is_retryable_mismatch(&e) {
+                    // 唯一允许返回空的类别：吞掉，返回 None
+                    // （对齐 Python `except ConstructError: pass`，但仅限 DataMismatch）。
+                    return Ok(py.None());
                 }
-                // 非 explicit：吞掉，返回 None（对齐 Python `except ConstructError: pass`）
-                Ok(py.None())
+                // Program / Control / Host / User：原样传播。
+                Err(e)
             }
         }
     }
@@ -314,36 +310,46 @@ mod tests {
     }
 
     // ======================================================================
-    // is_explicit_error（真实分类）
+    // is_retryable_mismatch（DEC-09 分类）
     // ======================================================================
 
     #[test]
-    fn is_explicit_error_detects_explicit_variant() {
-        // ConstructError::Explicit 不被 Peek 吞掉。
-        let explicit = ConstructError::Explicit {
-            message: "user-raised".to_string(),
-            path: "root".to_string(),
-        };
-        assert!(is_explicit_error(&explicit));
+    fn is_retryable_mismatch_only_data_mismatch() {
+        with_py(|_py| {
+            // 控制流（Explicit）不被 Peek 吞掉：原始异常保存在变体中原样重抛。
+            let explicit = ConstructError::Explicit {
+                message: "user-raised".to_string(),
+                path: "root".to_string(),
+                original: pyo3::exceptions::PyValueError::new_err("user-raised"),
+            };
+            assert!(!is_retryable_mismatch(&explicit));
+            assert_eq!(explicit.category(), ErrorCategory::Control);
 
-        // 其他错误仍被吞掉。
-        let stream_err = ConstructError::Stream {
-            message: "test".to_string(),
-            path: "root".to_string(),
-        };
-        assert!(!is_explicit_error(&stream_err));
+            // 宿主异常（KeyboardInterrupt 等）不被 Peek 吞掉。
+            let host = ConstructError::Host(pyo3::exceptions::PyKeyboardInterrupt::new_err(()));
+            assert!(!is_retryable_mismatch(&host));
+            assert_eq!(host.category(), ErrorCategory::Host);
 
-        let generic_err = ConstructError::Generic {
-            message: "test".to_string(),
-            path: "root".to_string(),
-        };
-        assert!(!is_explicit_error(&generic_err));
+            // 数据不匹配错误仍被吞掉（返回 None）。
+            let stream_err = ConstructError::Stream {
+                message: "test".to_string(),
+                path: "root".to_string(),
+            };
+            assert!(is_retryable_mismatch(&stream_err));
 
-        let select_err = ConstructError::Select {
-            message: "test".to_string(),
-            path: "root".to_string(),
-        };
-        assert!(!is_explicit_error(&select_err));
+            let generic_err = ConstructError::Generic {
+                message: "test".to_string(),
+                path: "root".to_string(),
+            };
+            assert!(is_retryable_mismatch(&generic_err));
+
+            let select_err = ConstructError::Select {
+                message: "test".to_string(),
+                path: "root".to_string(),
+                candidates: Vec::new(),
+            };
+            assert!(is_retryable_mismatch(&select_err));
+        });
     }
 
     // ======================================================================

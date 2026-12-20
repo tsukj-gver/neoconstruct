@@ -32,6 +32,10 @@ use crate::context::Context;
 use crate::error::ConstructError;
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
+use crate::value_gate::{
+    exact_int_as_i128, exact_int_as_i64, exact_int_as_u128, exact_int_as_u64, normalize_int_obj,
+    repr_user, NormalizeError,
+};
 use pyo3::conversion::IntoPy;
 use pyo3::prelude::*;
 
@@ -211,14 +215,28 @@ impl super::Construct for BytesIntegerNode {
         if self.length <= U64_PATH_MAX {
             // ---- u64 fast-path：extract i64/u64 → 字节序转换 → write ----
             let (val_u64, is_negative_signed) = if self.signed {
-                let val: i64 = obj.extract::<i64>().map_err(|_| {
-                    make_int_error("value is not an integer or out of i64 range", obj, path)
-                })?;
+                let val: i64 = {
+                    let v = int_value(obj, path).map_err(|e| {
+                        e.or_else(|_| {
+                            make_int_error("value is not an integer or out of i64 range", obj, path)
+                        })
+                    })?;
+                    exact_int_as_i64(v.bind(py)).ok_or_else(|| {
+                        make_int_error("value is not an integer or out of i64 range", obj, path)
+                    })?
+                };
                 (val as u64, val < 0)
             } else {
-                let val: u64 = obj.extract::<u64>().map_err(|_| {
-                    make_int_error("value is not an integer or out of u64 range", obj, path)
-                })?;
+                let val: u64 = {
+                    let v = int_value(obj, path).map_err(|e| {
+                        e.or_else(|_| {
+                            make_int_error("value is not an integer or out of u64 range", obj, path)
+                        })
+                    })?;
+                    exact_int_as_u64(v.bind(py)).ok_or_else(|| {
+                        make_int_error("value is not an integer or out of u64 range", obj, path)
+                    })?
+                };
                 (val, false)
             };
             // 范围检查（与 Python integer2bytes 一致：超范围报 IntegerError）
@@ -242,14 +260,36 @@ impl super::Construct for BytesIntegerNode {
         } else if self.length <= U128_PATH_MAX {
             // ---- u128 fast-path：extract i128/u128 → 字节序转换 → write ----
             let (val_u128, is_negative_signed) = if self.signed {
-                let val: i128 = obj.extract::<i128>().map_err(|_| {
-                    make_int_error("value is not an integer or out of i128 range", obj, path)
-                })?;
+                let val: i128 = {
+                    let v = int_value(obj, path).map_err(|e| {
+                        e.or_else(|_| {
+                            make_int_error(
+                                "value is not an integer or out of i128 range",
+                                obj,
+                                path,
+                            )
+                        })
+                    })?;
+                    exact_int_as_i128(v.bind(py)).ok_or_else(|| {
+                        make_int_error("value is not an integer or out of i128 range", obj, path)
+                    })?
+                };
                 (val as u128, val < 0)
             } else {
-                let val: u128 = obj.extract::<u128>().map_err(|_| {
-                    make_int_error("value is not an integer or out of u128 range", obj, path)
-                })?;
+                let val: u128 = {
+                    let v = int_value(obj, path).map_err(|e| {
+                        e.or_else(|_| {
+                            make_int_error(
+                                "value is not an integer or out of u128 range",
+                                obj,
+                                path,
+                            )
+                        })
+                    })?;
+                    exact_int_as_u128(v.bind(py)).ok_or_else(|| {
+                        make_int_error("value is not an integer or out of u128 range", obj, path)
+                    })?
+                };
                 (val, false)
             };
             // 范围检查（与 Python integer2bytes 一致：超范围报 IntegerError）
@@ -317,10 +357,7 @@ impl BytesIntegerNode {
                 return Err(make_int_error(
                     format!(
                         "value {} out of range for signed BytesInteger({})",
-                        obj.repr()
-                            .ok()
-                            .and_then(|r| r.to_str().ok().map(String::from))
-                            .unwrap_or_else(|| "<unknown>".to_string()),
+                        repr_user(obj.py(), obj, path)?,
                         self.length
                     ),
                     obj,
@@ -341,10 +378,7 @@ impl BytesIntegerNode {
                 return Err(make_int_error(
                     format!(
                         "value {} out of range for unsigned BytesInteger({})",
-                        obj.repr()
-                            .ok()
-                            .and_then(|r| r.to_str().ok().map(String::from))
-                            .unwrap_or_else(|| "<unknown>".to_string()),
+                        repr_user(obj.py(), obj, path)?,
                         self.length
                     ),
                     obj,
@@ -392,12 +426,7 @@ impl BytesIntegerNode {
                 let max_pos: i128 = half - 1;
                 let min_neg: i128 = -half;
                 if val_i128 < min_neg || val_i128 > max_pos {
-                    return Err(out_of_range_int_error(
-                        obj,
-                        self.length,
-                        /* signed */ true,
-                        path,
-                    ));
+                    out_of_range_int_error(obj, self.length, /* signed */ true, path)?;
                 }
             }
         } else {
@@ -409,12 +438,7 @@ impl BytesIntegerNode {
                 // bits ∈ [72, 120]，1u128 << bits = 2^bits ∈ [2^72, 2^120]，远小于 u128::MAX。
                 let max_unsigned: u128 = (1u128 << bits) - 1;
                 if val_u128 > max_unsigned {
-                    return Err(out_of_range_int_error(
-                        obj,
-                        self.length,
-                        /* signed */ false,
-                        path,
-                    ));
+                    out_of_range_int_error(obj, self.length, /* signed */ false, path)?;
                 }
             }
         }
@@ -514,6 +538,11 @@ fn build_bigint_to_bytes(
 
 /// 构造 `ConstructError::Integer`（与 Python 错误信息对齐）。
 ///
+/// 精确 int 直接用；否则 normalize(Int)（BL-03a：Rust 不调用 `__index__`）。
+fn int_value(obj: &Bound<'_, PyAny>, path: &Path) -> Result<Py<PyAny>, NormalizeError> {
+    normalize_int_obj(obj.py(), obj, path)
+}
+
 /// 接受 `&str` 或 `String`（用 `Into<String>`），便于 fast-path build 多处调用。
 fn make_int_error<M: Into<String>>(msg: M, obj: &Bound<'_, PyAny>, path: &Path) -> ConstructError {
     // 附带对象 repr 便于调试（obj 在错误路径才格式化，零成功路径开销）
@@ -533,20 +562,17 @@ fn out_of_range_int_error(
     length: usize,
     signed: bool,
     path: &Path,
-) -> ConstructError {
+) -> Result<(), ConstructError> {
     let kind = if signed { "signed" } else { "unsigned" };
-    let repr = obj
-        .repr()
-        .ok()
-        .and_then(|r| r.to_str().ok().map(String::from))
-        .unwrap_or_else(|| "<unknown>".to_string());
-    ConstructError::Integer {
+    // 用户 __repr__ 经 L7 边界（Repr）：Host/Control/普通异常原样分类传播。
+    let repr = repr_user(obj.py(), obj, path)?;
+    Err(ConstructError::Integer {
         message: format!(
             "value {} out of range for {} BytesInteger({})",
             repr, kind, length
         ),
         path: path.to_string(),
-    }
+    })
 }
 
 // ---------------------------------------------------------------------------

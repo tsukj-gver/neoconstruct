@@ -29,6 +29,7 @@
 //!
 //! `inner.sizeof(ctx)? * 8`——inner 报字节数，外层报 bit 数。
 
+use crate::call_user::preserve_non_mismatch;
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::path::Path;
@@ -96,15 +97,16 @@ impl Construct for BytewiseNode {
 
         // 未对齐慢路径——从 bit 流提取到临时字节缓冲。
         // inner 必须有定长 sizeof。
+        // Program/Control/Host/User 类错误原样保留；仅 DataMismatch 类 sizeof
+        // 失败转换为 BitField（DEC-09，类别不得被覆盖）。
         let size = self.inner.sizeof(ctx).map_err(|e| {
-            // 把 inner 的 sizeof 错误转换为 BitField。
-            ConstructError::BitField {
+            preserve_non_mismatch(e, |e| ConstructError::BitField {
                 message: format!(
                     "Bytewise requires a fixed-sized subcon (inner sizeof failed: {})",
                     e.full_message()
                 ),
                 path: path.to_string(),
-            }
+            })
         })?;
 
         // 从 bit 流读取 size*8 bit 到字节缓冲。
@@ -173,16 +175,15 @@ impl Construct for BytewiseNode {
         }
 
         // 未对齐慢路径——inner build 到临时 BuildStream，再逐 bit 写回主流。
-        let size = self
-            .inner
-            .sizeof(ctx)
-            .map_err(|e| ConstructError::BitField {
+        let size = self.inner.sizeof(ctx).map_err(|e| {
+            preserve_non_mismatch(e, |e| ConstructError::BitField {
                 message: format!(
                     "Bytewise requires a fixed-sized subcon (inner sizeof failed: {})",
                     e.full_message()
                 ),
                 path: path.to_string(),
-            })?;
+            })
+        })?;
 
         // inner build 到独立 stream（从 bit_pos==0 开始）。
         let mut sub_stream = BuildStream::with_capacity(size);

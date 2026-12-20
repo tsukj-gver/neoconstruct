@@ -24,13 +24,15 @@
 //! `EnumIntegerString(str)` 是 str 子类（带 `.intvalue`）。编译期从 Python 加载
 //! `EnumInteger` 类物化为 `Py<PyType>`，运行时通过 `cls.call1((obj,))` 构造。
 
+use crate::call_user::{call_user_with, CallSite};
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::nodes::Node;
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
+use crate::value_gate::{dict_lookup, lookup_key, normalize_int_or_none, repr_user};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyLong, PyType};
+use pyo3::types::{PyDict, PyType};
 
 use super::{Construct, PyTraverseError, PyVisit};
 
@@ -109,23 +111,32 @@ impl Construct for EnumNode {
     ) -> Result<Py<PyAny>, ConstructError> {
         let obj = self.inner.parse(py, stream, ctx, path)?;
         let obj_bound = obj.bind(py);
-        let label_opt = self
-            .decmapping
-            .bind(py)
-            .get_item(obj_bound)
-            .map_err(ConstructError::from)?;
+        // 查找键归一化（精确内置直接；否则 normalize(EnumValue)），再 C 级查精确表。
+        let key = lookup_key(py, obj_bound, path).map_err(|e| {
+            e.or_else(|e| ConstructError::Mapping {
+                message: format!(
+                    "parsing failed, decmapping lookup raised: {}",
+                    e.mismatch_reason()
+                ),
+                path: path.to_string(),
+            })
+        })?;
+        let label_opt = dict_lookup(py, &self.decmapping, key.bind(py))?;
         match label_opt {
-            Some(label) => Ok(label.unbind()),
+            Some(label) => Ok(label),
             None => {
                 // 无映射 fallback：构造 EnumInteger(obj)（int 子类，C API 类型构造）。
-                let fallback = self
-                    .enum_integer_cls
-                    .bind(py)
-                    .call1((obj_bound,))
-                    .map_err(|e| ConstructError::Generic {
+                // 经 L7 边界（EnumInteger）：Host/Control 保真，普通异常为 User。
+                let fallback = call_user_with(
+                    py,
+                    CallSite::EnumInteger,
+                    path,
+                    || self.enum_integer_cls.bind(py).call1((obj_bound,)),
+                    |e, p| ConstructError::Generic {
                         message: format!("EnumInteger() construction failed: {}", e),
-                        path: path.to_string(),
-                    })?;
+                        path: p.to_string(),
+                    },
+                )?;
                 Ok(fallback.unbind())
             }
         }
@@ -142,25 +153,32 @@ impl Construct for EnumNode {
         // 边界：Python bool 是 int 子类（True == 1, False == 0）。
         // is_instance_of::<PyLong> 对 bool 也返回 true，因此 bool 会走 int 直接用路径，
         // 与 Python construct L1986 `isinstance(obj, int): return obj` 一致。
-        let raw: Py<PyAny> = if obj.is_instance_of::<PyLong>() {
-            obj.clone().unbind()
-        } else {
-            // label → raw value（encmapping 查询）。
-            match self
-                .encmapping
-                .bind(py)
-                .get_item(obj)
-                .map_err(ConstructError::from)?
-            {
-                Some(v) => v.unbind(),
-                None => {
-                    return Err(ConstructError::Mapping {
+        // construct 语义：int-like（精确 int 或经 normalize(Int) 得到精确 int）直接作为
+        // raw value build；只有非 int-like（str 子类 / Enum 成员等）才按 label 经
+        // normalize(EnumValue) 查 encmapping。Rust 不对非精确对象派发 __index__。
+        let raw: Py<PyAny> = match normalize_int_or_none(py, obj, path)? {
+            Some(v) => v,
+            None => {
+                let key = lookup_key(py, obj, path).map_err(|e| {
+                    e.or_else(|e| ConstructError::Mapping {
                         message: format!(
-                            "building failed, no mapping for {}",
-                            obj.repr().map(|r| r.to_string()).unwrap_or_default()
+                            "building failed, encmapping lookup raised: {}",
+                            e.mismatch_reason()
                         ),
                         path: path.to_string(),
                     })
+                })?;
+                match dict_lookup(py, &self.encmapping, key.bind(py))? {
+                    Some(v) => v,
+                    None => {
+                        return Err(ConstructError::Mapping {
+                            message: format!(
+                                "building failed, no mapping for {}",
+                                repr_user(py, obj, path)?
+                            ),
+                            path: path.to_string(),
+                        })
+                    }
                 }
             }
         };

@@ -26,7 +26,11 @@ use pyo3::ffi;
 use pyo3::ffi::c_str;
 use pyo3::prelude::*;
 use pyo3::sync::GILOnceCell;
-use pyo3::types::{PyAny, PyString, PyTuple, PyType};
+use pyo3::types::{PyAny, PyList, PyString, PyTuple, PyType};
+
+// L7 唯一分类学与回调点标识（CallSite / ErrorCategory 定义在 call_user.rs，
+// error.rs 与 call_user.rs 互为同 crate 内的循环引用，Rust 允许）。
+use crate::call_user::{CallSite, ErrorCategory};
 
 /// neoconstruct 内部统一错误类型，携带结构化信息。
 ///
@@ -342,28 +346,42 @@ pub enum ConstructError {
     /// - Select 遍历 subcons 时，某 subcon 抛 Explicit → Select 直接传播（不尝试后续）
     /// - Peek 预读时，inner 抛 Explicit → Peek 直接传播（不返回 Py_None）
     ///
-    /// **已知差异**：当前 `From<PyErr> for ConstructError`
-    /// 统一转 `Generic`，无法保留 Python 侧的 `ExplicitError` 类型信息。
-    /// Rust 不主动构造 Explicit 变体（仅供 Select/Peek 识别用；
-    /// 用户路径的完整 parity 依赖 `From<PyErr>` 的后续改进）。
+    /// # 保真（DEC-06）
+    ///
+    /// 变体由 L7 [`crate::call_user`]（唯一用户回调边界）按 **isinstance/子类** 语义
+    /// 识别产生，`original` 保存用户抛出的原始 Python 异常（含 traceback 与用户子类
+    /// 类型）。[`From<ConstructError> for PyErr`] 对该变体原样重新抛出 `original`，
+    /// 因此 `except MyExplicitError`（用户子类）可精确捕获；`message`/`path` 仅供
+    /// Rust 侧诊断。Rust 不主动构造该变体。
     #[error("explicit error: {message} at {path}")]
     Explicit {
-        /// 错误详情。
+        /// 错误详情（用户异常的 `message` 属性，缺失时为 Display 文本）。
         message: String,
-        /// 错误发生的路径。
+        /// 错误发生的路径（用户异常携带的 path，缺失时为回调点 path）。
         path: String,
+        /// 用户抛出的原始 Python 异常（原样重新抛出，保真含子类与 traceback）。
+        original: PyErr,
     },
 
     /// Select 错误：所有 subcon 都未成功（对应 Python construct `SelectError`，core.py L109）。
     ///
     /// 触发场景：[`crate::nodes::select::SelectNode`] 的 `parse` / `build` 遍历全部
     /// subcons 后无成功者。
+    ///
+    /// # 候选错误链（DEC-09）
+    ///
+    /// `candidates` 按尝试顺序记录每个以 DataMismatch 失败的候选（序号、类别、
+    /// path、消息与原始错误）。Program/Control/Host/User 类错误不会被记入链——它们
+    /// 不会被 Select 吞掉，而是直接传播。Python 侧映射为 `SelectError.candidates`
+    /// （每个候选是对应的 Python 异常实例，附 `category` 属性）。
     #[error("select error: {message} at {path}")]
     Select {
-        /// 错误详情（如 "no subconstruct matched"）。
+        /// 错误详情（如 "no subconstruct matched" + 候选摘要）。
         message: String,
         /// 错误发生的路径。
         path: String,
+        /// 候选错误链（按尝试顺序）。
+        candidates: Vec<CandidateFailure>,
     },
 
     // --- 校验类错误（Const / Check / Checksum / Terminated / CancelParsing）---
@@ -428,10 +446,18 @@ pub enum ConstructError {
     ///
     /// CancelParsing 被顶层 catch（schema.rs），parse 返回 None；
     /// ExplicitError 不被顶层 catch，正常向上传播为 ConstructError。
+    ///
+    /// # 保真（DEC-06）
+    ///
+    /// 由 L7 [`crate::call_user`] 按 isinstance/子类识别产生；`original` 保存用户
+    /// 原始异常。build 顶层不转 None——经 [`From<ConstructError> for PyErr`] 原样
+    /// 重新抛出（含用户子类类型与 traceback）。
     #[error("cancel parsing at {path}")]
     CancelParsing {
         /// 错误发生的路径（顶层 catch 后丢弃，对齐 Python `pass`）。
         path: String,
+        /// 用户抛出的原始 Python 异常（原样重新抛出，保真含子类与 traceback）。
+        original: PyErr,
     },
 
     // --- Mapping / Validation / Union / Rotation / NamedTuple 错误 ---
@@ -503,6 +529,86 @@ pub enum ConstructError {
         /// 错误发生的路径。
         path: String,
     },
+
+    // --- L7 用户回调边界（DEC-06/09；见 crate::call_user）---
+    /// 宿主异常：用户回调抛出的非 `Exception` 派生 `BaseException`
+    /// （`KeyboardInterrupt` / `SystemExit` / `GeneratorExit` 等）。
+    ///
+    /// **原样直通**：不包装、不吞、不参与候选重试（Select/Peek/GreedyRange 一律
+    /// 传播）；[`From<ConstructError> for PyErr`] 直接返回 `original`，保留 traceback。
+    /// 该变体不属于 Python 侧任何 `ConstructError` 类别。
+    #[error("{0}")]
+    Host(
+        /// 用户抛出的原始 Python 异常（原样重新抛出）。
+        PyErr,
+    ),
+
+    /// 内部不变量破坏：节点对**精确内置对象 / 计划自建对象**的 C 级调用失败
+    /// （BL-03a：取代 `From<PyErr> for ConstructError` 的隐式折叠）。
+    ///
+    /// Program 类：不是候选不匹配，`Select` / `Peek` / `GreedyRange` 不得重试/吞掉。
+    /// 构造入口只有 [`crate::error::invariant`]；需要用户代码语义的路径必须显式经
+    /// L7 ① `call_user_with` 或 ② `normalize` 门。
+    #[error("internal invariant violated: {message}")]
+    Invariant {
+        /// 失败的 C 级调用与原始错误。
+        message: String,
+    },
+
+    /// 用户回调普通异常：用户回调中抛出的、既非 `BaseException` 直通类、也非
+    /// Explicit/Cancel 控制流类的 `Exception`（如 `ValueError`）。
+    ///
+    /// - `site`：回调点（[`CallSite`]），映射为 Python 侧 `call_site` 属性；
+    /// - `cause`：用户原始异常，映射为 Python 侧 `__cause__`（`raise X from cause`）；
+    /// - `error`：节点对该异常的结构化包装（决定 Python 异常类、消息与 path）。
+    ///
+    /// 类别恒为 [`ErrorCategory::User`]：**不参与候选重试**（DEC-09），即使包装
+    /// 错误本身是 DataMismatch 类变体（如 ChecksumError/MappingError）。
+    #[error("{error}")]
+    User {
+        /// 回调点。
+        site: CallSite,
+        /// 用户原始异常（保留为 `__cause__`）。
+        cause: PyErr,
+        /// 节点结构化包装错误（决定 Python 类/消息/path）。
+        error: Box<ConstructError>,
+    },
+}
+
+/// `Select` 候选错误链中的一项（DEC-09：序号、类别、path、消息与原始原因）。
+#[derive(Debug)]
+pub struct CandidateFailure {
+    /// 候选序号（0-based，按尝试顺序）。
+    pub index: usize,
+    /// 候选失败的错误类别（链中只会是 DataMismatch）。
+    pub category: ErrorCategory,
+    /// 候选失败的路径。
+    pub path: String,
+    /// 候选失败的原始错误（完整保留，含原因链）。
+    pub error: Box<ConstructError>,
+}
+
+impl std::fmt::Display for CandidateFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "[{}] {} at {}: {}",
+            self.index, self.category, self.path, self.error
+        )
+    }
+}
+
+/// 在 `root` 之后插入路径文本（见 [`ConstructError::push_path_text`]）。
+fn insert_after_root(path: &str, text: &str) -> String {
+    if path.is_empty() || path == "root" {
+        format!("root{}", text)
+    } else if let Some(suffix) = path.strip_prefix("root") {
+        // suffix 为 ""（"root"）或 ".x.y" / "[j]" / ".x[j].y" 等。
+        format!("root{}{}", text, suffix)
+    } else {
+        // 非标准根，退化为追加（仅防御性，正常路径不触发）。
+        format!("{}{}", path, text)
+    }
 }
 
 impl ConstructError {
@@ -550,7 +656,43 @@ impl ConstructError {
             | ConstructError::ExprStackUnderflow { .. }
             | ConstructError::StopField { .. }
             | ConstructError::CancelParsing { .. }
-            | ConstructError::BuildValueMissing { .. } => None,
+            | ConstructError::BuildValueMissing { .. }
+            | ConstructError::Host(_) => None,
+            ConstructError::Invariant { message } => Some(message),
+            // User 变体的消息/路径由节点结构化包装错误决定。
+            ConstructError::User { error, .. } => error.message(),
+        }
+    }
+
+    /// 无单一 `message` 字段的结构化变体的消息体（不含 path 后缀）。
+    ///
+    /// 供 Python 异常构造时拆分 message / path：`ExprType` 等变体的 `Display` 把
+    /// path 嵌在文本里，若直接作为 message 会让 Python 侧 `e.path` 为 None。
+    /// 其他变体直接返回 `message()` 的值。
+    pub fn message_without_path(&self) -> String {
+        match self {
+            ConstructError::ExprType {
+                field,
+                expected,
+                path: _,
+            } => format!(
+                "expression field {:?} has wrong type, expected {}",
+                field, expected
+            ),
+            ConstructError::ExprFieldMissing { field, path: _ } => {
+                format!("expression field {:?} missing in context", field)
+            }
+            ConstructError::ExprStackUnderflow { path: _ } => {
+                "expression stack underflow".to_string()
+            }
+            ConstructError::StopField { path: _ } => "stop field signal".to_string(),
+            ConstructError::BuildValueMissing { field, path: _ } => {
+                build_value_missing_message(field)
+            }
+            ConstructError::CancelParsing { .. } => "cancel parsing".to_string(),
+            ConstructError::Host(original) => original.to_string(),
+            ConstructError::User { error, .. } => error.message_without_path(),
+            other => other.message().unwrap_or("").to_string(),
         }
     }
 
@@ -586,14 +728,18 @@ impl ConstructError {
             | ConstructError::Check { path, .. }
             | ConstructError::Checksum { path, .. }
             | ConstructError::Terminated { path, .. }
-            | ConstructError::CancelParsing { path }
+            | ConstructError::CancelParsing { path, .. }
             // Mapping / Validation / Union / Rotation / NamedTuple。
             | ConstructError::Mapping { path, .. }
             | ConstructError::Validation { path, .. }
             | ConstructError::Union { path, .. }
             | ConstructError::Rotation { path, .. }
             | ConstructError::NamedTuple { path, .. } => Some(path),
-            ConstructError::Compilation { .. } | ConstructError::UnresolvedReference { .. } => None,
+            ConstructError::User { error, .. } => error.path(),
+            ConstructError::Compilation { .. }
+            | ConstructError::UnresolvedReference { .. }
+            | ConstructError::Host(_)
+            | ConstructError::Invariant { .. } => None,
         }
     }
 
@@ -616,7 +762,11 @@ impl ConstructError {
             | ConstructError::StopField { .. }
             // CancelParsing 也走 Display（无 message 字段，仅 path）。
             | ConstructError::CancelParsing { .. }
-            | ConstructError::BuildValueMissing { .. } => self.to_string(),
+            | ConstructError::BuildValueMissing { .. }
+            // Host 直通：Display 输出原始 Python 异常的类型与消息。
+            | ConstructError::Host(_) => self.to_string(),
+            // User 包装：完整消息由节点结构化包装错误给出。
+            ConstructError::User { error, .. } => error.full_message(),
             // 其他变体：按 path 拼接。此分支的变体均有 message 字段（message() 返回 Some）。
             _ => match self.path() {
                 Some(p) => format!("Error in path {}\n{}", p, self.message().unwrap_or("")),
@@ -664,6 +814,9 @@ impl ConstructError {
             ConstructError::Union { .. } => "Union",
             ConstructError::Rotation { .. } => "Rotation",
             ConstructError::NamedTuple { .. } => "NamedTuple",
+            ConstructError::Host(_) => "Host",
+            ConstructError::Invariant { .. } => "Invariant",
+            ConstructError::User { .. } => "User",
         }
     }
 
@@ -682,64 +835,49 @@ impl ConstructError {
     ///
     /// 仅在错误路径调用（成功路径零成本），开销可接受。
     pub fn push_path_segment(&mut self, segment: &str) {
-        // 编译期错误（Compilation / UnresolvedReference）无 path 字段，
-        // set_path 对其是 no-op。提前返回，跳过无用的 format! 路径计算。
-        if self.path().is_none() {
-            return;
-        }
-        let new_path = match self.path() {
-            Some(p) if p.is_empty() || p == "root" => format!("root.{}", segment),
-            Some(p) => {
-                if let Some(suffix) = p.strip_prefix("root") {
-                    // suffix 为 ""（"root"）或 ".x.y"（"root.x.y"）。
-                    format!("root.{}{}", segment, suffix)
-                } else {
-                    // 非标准根，退化为追加（仅防御性，正常路径不触发）。
-                    format!("{}.{}", p, segment)
-                }
-            }
-            None => format!("root.{}", segment),
-        };
-        self.set_path(new_path);
+        self.push_path_text(format!(".{}", segment));
     }
 
     /// 在错误路径中插入一个数组索引段（Array 系列 lazy path 模式）。
     ///
     /// 与 [`push_path_segment`](Self::push_path_segment) 平行，但插入 `[i]` 而非 `.field`。
     /// 用于 Array 系列节点（Array / GreedyRange / PrefixedArray / RepeatUntil）在
-    /// 子节点返回 `Err` 时重建索引路径段。
+    /// 子节点返回 `Err` 时重建索引路径段。规则见 [`push_path_text`]。
+    pub fn push_path_index(&mut self, i: usize) {
+        self.push_path_text(format!("[{}]", i));
+    }
+
+    /// 在 `root` 之后插入一段路径文本（`.field` 或 `[i]`），并同步直通异常原对象。
     ///
-    /// # 路径重建规则（INSERT-after-root，与 push_path_segment 一致）
+    /// # 路径重建规则（INSERT-after-root）
     ///
-    /// 把新段 `[i]` 插入到 `"root"` 之后、已有 suffix 之前，保证任意嵌套组合
-    /// （Struct↔Array）都能正确重建路径：
-    ///
-    /// - 错误路径为 `None` / `""` / `"root"`（叶节点基线）→ `"root[i]"`。
-    /// - 错误路径形如 `"root.x.y"`（内层 StructNode 已重建）→
-    ///   `"root[i].x.y"`（segment 插入 root 之后）。
-    /// - 错误路径形如 `"root[j]"`（内层 Array 已重建）→ `"root[i][j]"`。
+    /// - 错误路径为 `None` / `""` / `"root"`（叶节点基线）→ `"root{text}"`。
+    /// - 错误路径形如 `"root.x.y"` → `"root{text}.x.y"`；`"root[j]"` → `"root{text}[j]"`。
     /// - 编译期错误（无 path）→ 不变。
     ///
-    /// 仅在错误路径调用（成功路径零成本），开销可接受。
-    pub fn push_path_index(&mut self, i: usize) {
+    /// **直通异常（S2）**：`Host` / `Explicit` / `CancelParsing` 由 FFI 出口原样
+    /// 重新抛出，Rust 侧 path 不会出现在 Python 对象上；这里把重建结果同步到原
+    /// 异常实例的 `path` 属性（仅内核自动补齐的 path，带 `_neoconstruct_path_auto`
+    /// 标记；用户显式 path 不覆盖；对象身份/traceback 不变）。
+    fn push_path_text(&mut self, text: String) {
+        // 直通异常：以原对象上的（自动补齐的）path 为基准做同样的插入。
+        let passthrough = match self {
+            ConstructError::Host(original)
+            | ConstructError::Explicit { original, .. }
+            | ConstructError::CancelParsing { original, .. } => Some(original),
+            _ => None,
+        };
+        if let Some(original) = passthrough {
+            crate::call_user::sync_passthrough_path_with(original, |current| {
+                insert_after_root(current, &text)
+            });
+        }
         // 编译期错误（Compilation / UnresolvedReference）无 path 字段，
         // set_path 对其是 no-op。提前返回，跳过无用的 format! 路径计算。
         if self.path().is_none() {
             return;
         }
-        let new_path = match self.path() {
-            Some(p) if p.is_empty() || p == "root" => format!("root[{}]", i),
-            Some(p) => {
-                if let Some(suffix) = p.strip_prefix("root") {
-                    // suffix 为 ""（"root"）或 ".x.y" / "[j]" / ".x[j].y" 等。
-                    format!("root[{}]{}", i, suffix)
-                } else {
-                    // 非标准根，退化为追加（仅防御性，正常路径不触发）。
-                    format!("{}[{}]", p, i)
-                }
-            }
-            None => format!("root[{}]", i),
-        };
+        let new_path = insert_after_root(self.path().unwrap(), &text);
         self.set_path(new_path);
     }
 
@@ -777,14 +915,20 @@ impl ConstructError {
             | ConstructError::Check { path, .. }
             | ConstructError::Checksum { path, .. }
             | ConstructError::Terminated { path, .. }
-            | ConstructError::CancelParsing { path }
+            | ConstructError::CancelParsing { path, .. }
             // Mapping / Validation / Union / Rotation / NamedTuple。
             | ConstructError::Mapping { path, .. }
             | ConstructError::Validation { path, .. }
             | ConstructError::Union { path, .. }
             | ConstructError::Rotation { path, .. }
             | ConstructError::NamedTuple { path, .. } => *path = new_path,
-            ConstructError::Compilation { .. } | ConstructError::UnresolvedReference { .. } => {}
+            // User 包装：路径写入节点结构化包装错误。
+            ConstructError::User { error, .. } => error.set_path(new_path),
+            // 编译期错误与 Host 直通异常没有可写路径。
+            ConstructError::Compilation { .. }
+            | ConstructError::UnresolvedReference { .. }
+            | ConstructError::Host(_)
+            | ConstructError::Invariant { .. } => {}
         }
     }
 }
@@ -1091,6 +1235,10 @@ fn select_exception_class<'py>(
         ConstructError::Union { .. } => &classes.union_error,
         ConstructError::Rotation { .. } => &classes.rotation_error,
         ConstructError::NamedTuple { .. } => &classes.namedtuple_error,
+        // Host 直通异常在 From 入口已原样返回，不会到达这里；兜底映射到基类。
+        ConstructError::Host(_) | ConstructError::Invariant { .. } => &classes.construct_error_base,
+        // User 包装按节点结构化包装错误选择 Python 类。
+        ConstructError::User { error, .. } => return select_exception_class(error, classes, py),
     };
     // cls.bind(py) 返回 &Bound<'py, PyType>，借用 cls（借自 classes）。
     // 不调 clone()，避免 incref/decref 各一次。
@@ -1281,43 +1429,65 @@ impl From<ConstructError> for PyErr {
     fn from(err: ConstructError) -> Self {
         // 借用 err，避免在 with_gil 闭包外预格式化 message/path。
         // 闭包捕获 &err，借用其 message()/path() 返回的 &str（零拷贝）。
-        Python::with_gil(|py| match EXCEPTIONS.get(py) {
-            Some(classes) => {
-                // 直接借用 err.message() / err.path()，不调 to_string()。
-                // 对于无单一 message 字段的结构化变体（ExprType/ExprFieldMissing/
-                // ExprStackUnderflow/StopField），使用 Display（to_string）作为
-                // 完整消息，path=None（避免重复，path 已嵌入 Display 输出）。
-                // 此分支罕见（仅在表达式错误时），分配 String 可接受。
-                //
-                // 例外：BuildValueMissing 虽无单一 message 字段，但 path 是
-                // 结构化 API 承诺（错误携带 path 字段）——拆分出消息体与
-                // path 分别传入，保证 Python 侧 `e.path == "root.y"` 可用
-                // （与其他运行期变体的 path 契约一致）。
-                let formatted_str: String;
-                let bvm_str: String;
-                let (message, path): (&str, Option<&str>) = match &err {
-                    ConstructError::BuildValueMissing { field, path } => {
-                        bvm_str = build_value_missing_message(field);
-                        (bvm_str.as_str(), Some(path.as_str()))
-                    }
-                    other => match other.message() {
-                        Some(m) => (m, other.path()),
-                        None => {
-                            formatted_str = other.to_string();
-                            (formatted_str.as_str(), None)
-                        }
-                    },
-                };
+        Python::with_gil(|py| construct_error_to_pyerr(&err, py))
+    }
+}
 
-                // 借用类引用，无 incref。
-                let cls: &Bound<'_, PyType> = select_exception_class(&err, classes, py);
+/// [`ConstructError`] → [`PyErr`] 的唯一映射（L7 错误层出口）。
+///
+/// 1. **直通**：`Host` 与控制流变体（`Explicit` / `CancelParsing`）原样重新抛出
+///    用户原始异常（保留 traceback 与用户子类类型，DEC-06）。
+/// 2. **构造**：其余变体按 [`select_exception_class`] 映射到 Python 异常类
+///    （fast-path / 慢路径见上）。
+/// 3. **诊断**：[`attach_diagnostics`] 为 `User` 附加 `__cause__`/`call_site`，
+///    为 `Select` 附加 `candidates` 候选错误链。
+pub(crate) fn construct_error_to_pyerr(err: &ConstructError, py: Python<'_>) -> PyErr {
+    match err {
+        ConstructError::Host(original) => return original.clone_ref(py),
+        ConstructError::Explicit { original, .. }
+        | ConstructError::CancelParsing { original, .. } => return original.clone_ref(py),
+        _ => {}
+    }
 
-                // 尝试 fast-path。仅内置类生效；用户子类化 / fast-path 失败
-                // 时返回 None，落到下面的慢路径。
-                if let Some(pyerr) = try_fast_path_alloc(py, cls, classes, message, path) {
-                    return pyerr;
+    let pyerr = match EXCEPTIONS.get(py) {
+        Some(classes) => {
+            // 直接借用 err.message() / err.path()，不调 to_string()。
+            // 对于无单一 message 字段的结构化变体（ExprType/ExprFieldMissing/
+            // ExprStackUnderflow/StopField），使用 Display（to_string）作为
+            // 完整消息，path=None（避免重复，path 已嵌入 Display 输出）。
+            // 此分支罕见（仅在表达式错误时），分配 String 可接受。
+            //
+            // 例外：BuildValueMissing 虽无单一 message 字段，但 path 是
+            // 结构化 API 承诺（错误携带 path 字段）——拆分出消息体与
+            // path 分别传入，保证 Python 侧 `e.path == "root.y"` 可用
+            // （与其他运行期变体的 path 契约一致）。
+            let formatted_str: String;
+            let bvm_str: String;
+            let (message, path): (&str, Option<&str>) = match err {
+                ConstructError::BuildValueMissing { field, path } => {
+                    bvm_str = build_value_missing_message(field);
+                    (bvm_str.as_str(), Some(path.as_str()))
                 }
+                other => match other.message() {
+                    Some(m) => (m, other.path()),
+                    None => {
+                        // 无单一 message 字段的结构化变体：拆出不含 path 的消息体，
+                        // path 单独传入，保证 Python 侧 `e.path` 可用（Program 类
+                        // 错误在 Select 内传播时必须能定位）。
+                        formatted_str = other.message_without_path();
+                        (formatted_str.as_str(), other.path())
+                    }
+                },
+            };
 
+            // 借用类引用，无 incref。
+            let cls: &Bound<'_, PyType> = select_exception_class(err, classes, py);
+
+            // 尝试 fast-path。仅内置类生效；用户子类化 / fast-path 失败
+            // 时返回 None，落到下面的慢路径。
+            if let Some(pyerr) = try_fast_path_alloc(py, cls, classes, message, path) {
+                pyerr
+            } else {
                 // 慢路径（用户子类化 / fast-path 失败）：call1 实现。
                 match build_exception_instance(py, cls, message, path) {
                     Ok(instance) => PyErr::from_value_bound(instance),
@@ -1325,8 +1495,42 @@ impl From<ConstructError> for PyErr {
                     Err(_) => PyValueError::new_err(err.full_message()),
                 }
             }
-            None => PyValueError::new_err(err.full_message()),
-        })
+        }
+        None => PyValueError::new_err(err.full_message()),
+    };
+
+    attach_diagnostics(err, py, &pyerr);
+    pyerr
+}
+
+/// 为已构造的 Python 异常实例附加 L7 诊断信息（仅在错误路径触发）。
+///
+/// - `User`：`__cause__` = 用户原始异常（等价 `raise X from cause`，保留 traceback），
+///   `call_site` = 回调点标识；
+/// - `Select`：`candidates` = 按尝试顺序排列的候选异常实例列表，每个候选附
+///   `category` 属性（序号即列表下标）。
+///
+/// 属性写入失败（理论上不发生：`ConstructError` 实例均有 `__dict__`）时静默忽略，
+/// 不影响异常本身传播——错误路径不得 panic。
+fn attach_diagnostics(err: &ConstructError, py: Python<'_>, pyerr: &PyErr) {
+    match err {
+        ConstructError::User { site, cause, .. } => {
+            pyerr.set_cause(py, Some(cause.clone_ref(py)));
+            let value = pyerr.value_bound(py);
+            let _ = value.setattr("call_site", site.as_str());
+        }
+        ConstructError::Select { candidates, .. } => {
+            // 无候选（空 Select）时也写入空列表，保证 `e.candidates` 属性总是存在。
+            let list = PyList::empty_bound(py);
+            for failure in candidates {
+                let candidate_pyerr = construct_error_to_pyerr(&failure.error, py);
+                let candidate_value = candidate_pyerr.value_bound(py);
+                let _ = candidate_value.setattr("category", failure.category.as_str());
+                let _ = list.append(candidate_value);
+            }
+            let _ = pyerr.value_bound(py).setattr("candidates", list);
+        }
+        _ => {}
     }
 }
 
@@ -1343,24 +1547,68 @@ fn build_value_missing_message(field: &str) -> String {
     )
 }
 
-/// 用户语义异常分类：识别 Python 侧主动 raise 的特殊异常类。
+/// 用户控制流异常类别（`ExplicitError` / `CancelParsing`，含用户子类）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlKind {
+    /// `ExplicitError`（含用户子类）：显式终止信号，容错节点不得吞掉。
+    Explicit,
+    /// `CancelParsing`（含用户子类）：parse 顶层转 `None`，build 传播。
+    CancelParsing,
+}
+
+impl std::fmt::Display for ControlKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            ControlKind::Explicit => "explicit error",
+            ControlKind::CancelParsing => "cancel parsing",
+        })
+    }
+}
+
+/// 按 **isinstance/子类** 语义识别用户控制流异常（唯一实现）。
 ///
-/// 识别清单（指针相等比较，与 [`ExceptionClasses::is_builtin_class`] 同模式）：
+/// 与历史实现的区别（DEC-06）：不再按精确类对象指针比较——用户子类
+/// `class MyExpl(ExplicitError)` 同样被识别为控制流并保真。返回 `None` 表示
+/// 不是控制流异常（或异常类缓存尚未初始化，如未安装包的单元测试环境）。
 ///
-/// - `ExplicitError` → [`ConstructError::Explicit`]：用户显式终止信号，
-///   Select/Peek 等容错链**透传不吞**（兑现 `_errors.py` docstring 承诺）。
-/// - `CancelParsing` → [`ConstructError::CancelParsing`]：用户主动取消，
-///   被 schema.rs 顶层 catch（parse 返回 None）。
-///
-/// 其余异常（用户回调中的 ValueError 等）返回 `None`，由调用方按 Generic
-/// 包装（携带上下文消息）。
-///
-/// 供 [`From<PyErr> for ConstructError`](impl-From%3CPyErr%3E-for-ConstructError)
-/// 与用户回调边界（如 `AdapterCallbackNode`）共用——两处的用户异常分类
-/// 必须一致，否则嵌入回调链中的语义异常会被吞掉。
-pub(crate) fn classify_user_pyerr(e: &PyErr, py: Python<'_>) -> Option<ConstructError> {
+/// 供 [`crate::call_user`]（唯一用户回调边界）与 [`From<PyErr> for ConstructError`]
+/// 共用——两处的用户异常分类必须一致，否则嵌入回调链中的语义异常会被吞掉。
+pub(crate) fn control_kind_of(e: &PyErr, py: Python<'_>) -> Option<ControlKind> {
     let classes = EXCEPTIONS.get(py)?;
-    let err_type_ptr = e.get_type_bound(py).as_ptr();
+    // PyErr_GivenExceptionMatches(err_type, cls) 在 err_type 为类时按 issubclass 判定，
+    // 等价于 Python `isinstance(exc, cls)`（含用户子类）。
+    if e.is_instance_bound(py, classes.explicit_error.bind(py)) {
+        return Some(ControlKind::Explicit);
+    }
+    if e.is_instance_bound(py, classes.cancel_parsing_error.bind(py)) {
+        return Some(ControlKind::CancelParsing);
+    }
+    None
+}
+
+/// 判断是否为非 `Exception` 派生的 `BaseException`（`KeyboardInterrupt` /
+/// `SystemExit` / `GeneratorExit` / 用户自定义 `BaseException` 子类）。
+///
+/// 这类异常属于 **Host** 类别：原样直通，不包装、不吞、不参与候选重试。
+pub(crate) fn is_host_exception(e: &PyErr, py: Python<'_>) -> bool {
+    // 判据：不是 Exception 的实例（KeyboardInterrupt / SystemExit / GeneratorExit /
+    // 用户 BaseException 子类）。Exception 类对象来自 CPython 静态 PyExc_Exception
+    // （单例，借用不 incref；项目非 abi3，CPython 内部符号可用，同 error.rs 既有用法）。
+    let exception_type = unsafe { Bound::from_borrowed_ptr(py, ffi::PyExc_Exception) };
+    !e.is_instance_bound(py, &exception_type)
+}
+
+/// 从用户原始异常构造控制流错误变体（保留 `original` 以便原样重新抛出）。
+///
+/// - `Explicit`：`message` 取用户异常的 `message` 属性（缺失则为空），
+///   `path` 优先取用户异常携带的 `path`，否则用回调点路径 `fallback_path`。
+/// - `CancelParsing`：`path` 为回调点路径（顶层 catch 后丢弃）。
+pub(crate) fn control_error(
+    kind: ControlKind,
+    e: PyErr,
+    fallback_path: &str,
+    py: Python<'_>,
+) -> ConstructError {
     let value = e.value_bound(py);
     // 提取异常实例的 message/path 属性（失败时回退空值——异常构造不走
     // fast-path 时属性仍由 __init__ 设置，正常路径均有）。
@@ -1371,47 +1619,32 @@ pub(crate) fn classify_user_pyerr(e: &PyErr, py: Python<'_>) -> Option<Construct
             .and_then(|p| p.extract::<String>().ok())
             .unwrap_or_default()
     };
-    if err_type_ptr == classes.explicit_error.as_ptr() {
-        return Some(ConstructError::Explicit {
+    match kind {
+        ControlKind::Explicit => ConstructError::Explicit {
             message: extract_str("message"),
-            path: extract_str("path"),
-        });
+            path: {
+                let p = extract_str("path");
+                if p.is_empty() {
+                    fallback_path.to_string()
+                } else {
+                    p
+                }
+            },
+            original: e,
+        },
+        ControlKind::CancelParsing => ConstructError::CancelParsing {
+            path: fallback_path.to_string(),
+            original: e,
+        },
     }
-    if err_type_ptr == classes.cancel_parsing_error.as_ptr() {
-        // CancelParsing 顶层 catch 后 path 会被丢弃（对齐 Python `pass`）。
-        return Some(ConstructError::CancelParsing {
-            path: extract_str("path"),
-        });
-    }
-    None
 }
 
-/// 将 pyo3 的 `PyErr` 转换为 [`ConstructError`]（含用户语义异常识别）。
-///
-/// 使 `dict.set_item(...)?` 等返回 `PyResult` 的 C API 调用能通过 `?` 直接传播，
-/// 无需在每个调用点写 `map_err` 闭包。错误上下文（字段名、路径）由上层
-/// `StructNode` 通过 [`ConstructError::push_path_segment`] 统一补充。
-///
-/// 对齐 pydantic-core 的 `ValResult: From<PyErr>`（model_fields.rs:363）。
-///
-/// # 用户语义异常识别
-///
-/// 用户从 Python 代码 `raise ExplicitError` / `raise CancelParsing` 时，
-/// pyo3 把 PyErr 传给 Rust。本实现通过 [`classify_user_pyerr`] 识别这两个
-/// 用户语义异常类（指针相等比较），保持类型语义跨 FFI 不丢失；
-/// 否则 fallback 到 `Generic`。
-impl From<PyErr> for ConstructError {
-    fn from(e: PyErr) -> Self {
-        Python::with_gil(|py| {
-            if let Some(classified) = classify_user_pyerr(&e, py) {
-                return classified;
-            }
-            // 默认 fallback（原逻辑）
-            ConstructError::Generic {
-                message: e.to_string(),
-                path: String::new(),
-            }
-        })
+/// 内部不变量破坏 → Program 类错误（BL-03a：`From<PyErr> for ConstructError` 的
+/// 显式替代）。仅用于节点对**精确内置 / 计划自建对象**的 C 级调用失败；若该调用
+/// 可能执行用户代码，必须改走 L7 ① `call_user_with` 或 ② `normalize` 门。
+pub fn invariant(e: PyErr) -> ConstructError {
+    ConstructError::Invariant {
+        message: e.to_string(),
     }
 }
 
@@ -2044,35 +2277,6 @@ mod tests {
     // ======================================================================
     // From<PyErr> for ConstructError（set_item 裸 ? 直接传播）
     // ======================================================================
-
-    #[test]
-    fn from_pyerr_produces_generic_with_empty_path() {
-        ensure_python();
-        Python::with_gil(|_py| {
-            let pyerr = PyValueError::new_err("something went wrong");
-            let err: ConstructError = pyerr.into();
-            match err {
-                ConstructError::Generic { message, path } => {
-                    assert!(message.contains("something went wrong"));
-                    assert!(path.is_empty(), "From<PyErr> path should start empty");
-                }
-                other => panic!("expected Generic, got {:?}", other),
-            }
-        });
-    }
-
-    #[test]
-    fn from_pyerr_then_push_path_segment_full_chain() {
-        // 模拟 set_item 失败：From<PyErr> → path=""，然后 StructNode push_path_segment。
-        ensure_python();
-        Python::with_gil(|_py| {
-            let pyerr = PyValueError::new_err("dict error");
-            let mut err: ConstructError = pyerr.into();
-            assert_eq!(err.path(), Some(""));
-            err.push_path_segment("myfield");
-            assert_eq!(err.path(), Some("root.myfield"));
-        });
-    }
 
     // ======================================================================
     // 错误路径 fast-path 测试

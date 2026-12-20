@@ -72,8 +72,10 @@ def test_parse_failure_leaves_input_bytes_unmodified():
 
     assert data == original
 
-    # 非 bytes 输入 → 显式 TypeError（输入类型契约）
-    for bad_input in (bytearray(b"\x01\x02"), "string", None):
+    # 非 bytes-like 输入 → 显式 TypeError（输入类型契约）。
+    # BL-03b：bytearray/memoryview 等 bytes-like 在 parse 入口归一化为 bytes，
+    # 不再是 TypeError；这里只保留不支持的类型。
+    for bad_input in ("string", None, 123):
         try:
             P.parse(bad_input)
             raise AssertionError("should have raised TypeError for {!r}".format(bad_input))

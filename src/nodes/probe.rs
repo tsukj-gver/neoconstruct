@@ -17,11 +17,13 @@
 //! Parity 影响：Probe(lambda ctx: complex_expr) 不支持（所有"动态值"位置不接
 //! callable）。Probe(some_field) 完全支持，且支持任意类型字段。
 
+use crate::call_user::{call_user_with, CallSite};
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::nodes::struct_node::FieldName;
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
+use crate::value_gate::repr_user;
 use pyo3::prelude::*;
 
 use super::{Construct, PyTraverseError, PyVisit};
@@ -108,10 +110,7 @@ impl ProbeNode {
         path: &Path,
     ) -> Result<(), ConstructError> {
         let sep = "===============================================================";
-        let _ = py
-            .import_bound("builtins")
-            .and_then(|b| b.getattr("print"))
-            .and_then(|print| print.call1((sep,)));
+        probe_print(py, sep, path)?;
 
         let path_str = match &self.path_label {
             // 编译期注入的宿主字段名：打印限定 path（root.<field>），使探针
@@ -119,10 +118,7 @@ impl ProbeNode {
             Some(label) => format!("Probe, path is {}.{}", path, label),
             None => format!("Probe, path is {}", path),
         };
-        let _ = py
-            .import_bound("builtins")
-            .and_then(|b| b.getattr("print"))
-            .and_then(|print| print.call1((path_str,)));
+        probe_print(py, &path_str, path)?;
 
         // 可选 stream peek（lookahead 字节数）
         if let Some(n) = self.lookahead {
@@ -143,10 +139,7 @@ impl ProbeNode {
                     let _ = s.seek(fallback, path);
                     format!("Stream peek: {}", hex)
                 };
-                let _ = py
-                    .import_bound("builtins")
-                    .and_then(|b| b.getattr("print"))
-                    .and_then(|print| print.call1((peek_str,)));
+                probe_print(py, &peek_str, path)?;
             }
         }
 
@@ -154,34 +147,47 @@ impl ProbeNode {
         let ctx_str: String = if let Some(name) = &self.into {
             // 求值字段名 → repr
             match ctx.get_field(name.rust_name()) {
-                Ok(Some(v)) => {
-                    let r = v.repr().map(|r| r.to_string_lossy().into_owned());
-                    r.unwrap_or_else(|_| "<unrepr>".to_string())
-                }
+                Ok(Some(v)) => repr_user(py, &v, path)?,
                 _ => format!("<field {} missing>", name.rust_name()),
             }
         } else {
             // 打印整个 context
             match ctx.fields() {
-                Some(d) => {
-                    let r = d.repr().map(|r| r.to_string_lossy().into_owned());
-                    r.unwrap_or_else(|_| "{}".to_string())
-                }
+                // 用户对象 __repr__ 经 L7 边界（Repr）。
+                Some(d) => repr_user(py, d.as_any(), path)?,
                 None => "<no context>".to_string(),
             }
         };
-        let _ = py
-            .import_bound("builtins")
-            .and_then(|b| b.getattr("print"))
-            .and_then(|print| print.call1((ctx_str,)));
+        probe_print(py, &ctx_str, path)?;
 
-        let _ = py
-            .import_bound("builtins")
-            .and_then(|b| b.getattr("print"))
-            .and_then(|print| print.call1((sep,)));
+        probe_print(py, sep, path)?;
 
         Ok(())
     }
+}
+
+/// Probe 的 `print` 输出（经 L7 边界 `ProbePrint`）。
+///
+/// 历史实现用 `let _ =` 丢弃 print 的全部错误——会把 `KeyboardInterrupt`
+/// （例如输出流被用户对象替换并在 write 时中断）一并吞掉。现按 DEC-06 分类：
+/// BaseException 直通、控制流保真、普通异常为 User 传播（与 Python construct
+/// Probe 一样，打印失败即 parse/build 失败）。
+fn probe_print(py: Python<'_>, text: &str, path: &Path) -> Result<(), ConstructError> {
+    call_user_with(
+        py,
+        CallSite::ProbePrint,
+        path,
+        || {
+            py.import_bound("builtins")?
+                .getattr("print")?
+                .call1((text,))
+                .map(|_| ())
+        },
+        |e, p| ConstructError::Generic {
+            message: format!("Probe print failed: {}", e),
+            path: p.to_string(),
+        },
+    )
 }
 
 impl ProbeNode {

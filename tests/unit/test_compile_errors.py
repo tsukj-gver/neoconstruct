@@ -4,7 +4,7 @@
     - 拼写错误：``Bytes(cout)`` → CompilationError
     - 前向引用：``data`` 在 ``later`` 之前声明但引用 ``later`` → CompilationError
     - WO 字段引用：表达式引用 WO 字段 → CompilationError
-    - 不支持的运算符（浮点常量）：``Bytes(2.5)`` → CompilationError
+    - 不支持的常量类型（浮点常量）：``Bytes(2.5)`` → 构造器 TypeError（BL-03b）
 """
 
 import pytest
@@ -80,16 +80,13 @@ class TestCompileErrors:
                 data: bytes = field(Bytes(data))  # type: ignore[name-defined]  # noqa: F821
 
     def test_float_constant_in_bytes_raises(self):
-        """浮点常量：``Bytes(2.5)`` → CompilationError（VM 栈为 i64）。
+        """浮点常量：``Bytes(2.5)`` → 构造器 TypeError（BL-03b 声明期归一化）。
 
-        ``Bytes(2.5)`` 传入 float，在编译期表达式翻译时被拒绝。
+        ``length`` 契约是 int / int-like（``__index__``）或表达式；float 无
+        ``__index__``，在 ``Bytes(2.5)`` 调用处被拒绝，不再进入编译期。
         """
-        with pytest.raises(CompilationError):
-
-            @dataclass
-            class Bad(StructMixin):  # noqa: F841
-                count: int = field(Int8ub)
-                data: bytes = field(Bytes(2.5))  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            Bytes(2.5)  # type: ignore[arg-type]
 
     def test_float_constant_in_arithmetic_raises(self):
         """浮点常量在算术表达式中：``Bytes(count + 1.5)`` → CompilationError。"""

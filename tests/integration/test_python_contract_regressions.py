@@ -218,9 +218,10 @@ def test_compiled_schema_instance_type_module():
 
 
 def test_public_descriptor_aliases_resolve_to_canonical_classes():
-    """构造器别名与公开类型名指向同一 pyclass。"""
-    assert neoconstruct.Bytes is BytesDescriptor
-    assert neoconstruct.BytesInteger is BytesIntegerDescriptor
+    """构造器别名产出公开 pyclass 类型（BL-03b 起 Bytes/BytesInteger 是带声明期
+    归一化的 Python 门面函数，实例类型仍是规范 pyclass）。"""
+    assert callable(neoconstruct.Bytes) and type(Bytes(4)) is BytesDescriptor
+    assert callable(neoconstruct.BytesInteger) and type(BytesInteger(3)) is BytesIntegerDescriptor
     assert neoconstruct.FormatFieldDescriptor is type(Int8ub)
     assert neoconstruct.GreedyBytesDescriptor is type(GreedyBytes)
 

@@ -25,6 +25,7 @@
 //! 后处理开销，不属于"中间表示层"（中间表示层指 Rust 端临时数据类型
 //! 再转换，非用户 Python 回调）。
 
+use crate::call_user::{call_user_with, CallSite};
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::path::Path;
@@ -133,18 +134,18 @@ impl Construct for AdapterCallbackNode {
         let args = PyTuple::new_bound(py, [inner_value.bind(py), ctx_view.bind(py), &path_py]);
 
         // Rust→Python 回调：_decode 是 bound method，含 self（adapter 实例）。
-        // 用户语义异常（ExplicitError / CancelParsing）先分类保真（透传/顶层
-        // 捕获），其余异常包装为 Generic（携带回调名与 path 上下文）。
-        let result = self.decode.call_bound(py, args, None).map_err(|e| {
-            crate::error::classify_user_pyerr(&e, py).unwrap_or(ConstructError::Generic {
-                message: format!(
-                    "Adapter _decode callback failed: {} (path: {})",
-                    e, path_str
-                ),
-                path: path_str,
-            })
-        })?;
-        Ok(result)
+        // 经 L7 唯一边界 call_user（DEC-06）：Explicit/Cancel 子类保真、
+        // BaseException 直通、普通异常包装为 User（Generic，附 __cause__/call_site）。
+        call_user_with(
+            py,
+            CallSite::AdapterDecode,
+            path,
+            || self.decode.call_bound(py, args, None),
+            |e, p| ConstructError::Generic {
+                message: format!("Adapter _decode callback failed: {} (path: {})", e, p),
+                path: p.to_string(),
+            },
+        )
     }
 
     fn build(
@@ -164,16 +165,16 @@ impl Construct for AdapterCallbackNode {
         };
         let args = PyTuple::new_bound(py, [obj, ctx_view.bind(py), &path_py]);
 
-        let encoded = self.encode.call_bound(py, args, None).map_err(|e| {
-            // 用户语义异常先分类保真（与 _decode 回调同判据），其余包装 Generic。
-            crate::error::classify_user_pyerr(&e, py).unwrap_or(ConstructError::Generic {
-                message: format!(
-                    "Adapter _encode callback failed: {} (path: {})",
-                    e, path_str
-                ),
-                path: path_str,
-            })
-        })?;
+        let encoded = call_user_with(
+            py,
+            CallSite::AdapterEncode,
+            path,
+            || self.encode.call_bound(py, args, None),
+            |e, p| ConstructError::Generic {
+                message: format!("Adapter _encode callback failed: {} (path: {})", e, p),
+                path: p.to_string(),
+            },
+        )?;
 
         // 把 _encode 结果交给 subcon.build（encoded 是 owned Py<PyAny>，需 bind）
         self.subcon.build(py, encoded.bind(py), stream, ctx, path)
@@ -191,6 +192,7 @@ impl Construct for AdapterCallbackNode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::call_user::ErrorCategory;
     use crate::nodes::format_field::{FormatFieldNode, PythonFormat};
 
     fn ensure_python() {
@@ -339,12 +341,14 @@ class HexAdapter:
     }
 
     // ======================================================================
-    // 错误路径 — _decode/_encode 抛 Python 异常 → ConstructError::Generic
+    // 错误路径 — _decode 抛普通 Python 异常 → User（Generic 包装 + cause）
     // ======================================================================
 
     #[test]
     fn parse_decode_raises_python_exception_returns_generic_error() {
-        // _decode 抛 Python 异常 → 跨 FFI 转 ConstructError::Generic
+        // _decode 抛普通异常 → 跨 FFI 经 L7 call_user 分类为 ConstructError::User：
+        // 包装错误为 Generic（Python 侧 GenericConstructError），原始异常保留为 cause。
+        // （历史断言直接匹配 Generic 变体——即旧 bug：cause 丢失；按 DEC-06 更新。）
         with_py(|py| {
             let code = r#"
 class FailingAdapter:
@@ -373,16 +377,63 @@ class FailingAdapter:
             let err = node
                 .parse(py, &mut stream, &mut ctx, &mut path)
                 .expect_err("should fail");
-            match err {
-                ConstructError::Generic { message, .. } => {
-                    assert!(
-                        message.contains("_decode") || message.contains("decode failed"),
-                        "got: {}",
-                        message
-                    );
+            match &err {
+                ConstructError::User { site, cause, error } => {
+                    assert_eq!(*site, CallSite::AdapterDecode);
+                    assert!(cause.is_instance_of::<pyo3::exceptions::PyValueError>(py));
+                    match &**error {
+                        ConstructError::Generic { message, .. } => {
+                            assert!(
+                                message.contains("_decode") || message.contains("decode failed"),
+                                "got: {}",
+                                message
+                            );
+                        }
+                        other => panic!("expected Generic wrapper, got {:?}", other),
+                    }
                 }
-                other => panic!("expected Generic, got {:?}", other),
+                other => panic!("expected User, got {:?}", other),
             }
+            assert_eq!(err.category(), ErrorCategory::User);
+        });
+    }
+
+    /// _decode 抛 KeyboardInterrupt → Host 直通（不包装为 Generic）。
+    #[test]
+    fn parse_decode_raises_base_exception_propagates_as_host() {
+        with_py(|py| {
+            let code = r#"
+class InterruptingAdapter:
+    def _decode(self, obj, context, path):
+        raise KeyboardInterrupt()
+    def _encode(self, obj, context, path):
+        return obj
+"#;
+            let globals = pyo3::types::PyDict::new_bound(py);
+            py.run_bound(code, Some(&globals), None).expect("def");
+            let adapter = globals
+                .get_item("InterruptingAdapter")
+                .unwrap()
+                .unwrap()
+                .call((), None)
+                .expect("instantiate");
+            let decode = adapter.getattr("_decode").unwrap();
+            let encode = adapter.getattr("_encode").unwrap();
+            let subcon = Node::FormatField(FormatFieldNode::new(PythonFormat::UnsignedInt8Big));
+            let node = AdapterCallbackNode::new(subcon, decode.into(), encode.into());
+            let mut stream = ParseStream::new(&[0x10]);
+            let mut ctx = Context::placeholder(py);
+            let mut path = Path::new();
+            let err = node
+                .parse(py, &mut stream, &mut ctx, &mut path)
+                .expect_err("should fail");
+            match &err {
+                ConstructError::Host(original) => {
+                    assert!(original.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py));
+                }
+                other => panic!("expected Host, got {:?}", other),
+            }
+            assert_eq!(err.category(), ErrorCategory::Host);
         });
     }
 

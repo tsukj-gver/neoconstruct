@@ -18,7 +18,9 @@
 //! neoconstruct 只传 tuplefields 命名的字段（按 tuplefields getattr），**忽略**额外字段
 //! （更宽松，与 Python 不对齐）。
 
+use crate::call_user::{call_user_with, CallSite};
 use crate::context::Context;
+use crate::error::invariant;
 use crate::error::ConstructError;
 use crate::nodes::Node;
 use crate::path::Path;
@@ -125,23 +127,32 @@ impl Construct for NamedTupleNode {
                 // 只取 tuplefields 名字（忽略额外字段，更宽松）。
                 let kwargs = PyDict::new_bound(py);
                 for name in &self.field_names {
-                    let val = obj.bind(py).getattr(name.bind(py)).map_err(|e| {
-                        ConstructError::NamedTuple {
+                    // 经 L7 边界（AttributeRead）：Host/Control 保真。
+                    let val = call_user_with(
+                        py,
+                        CallSite::AttributeRead,
+                        path,
+                        || obj.bind(py).getattr(name.bind(py)),
+                        |e, p| ConstructError::NamedTuple {
                             message: format!(
                                 "NamedTuple Struct getattr failed for {}: {}",
                                 name, e
                             ),
-                            path: path.to_string(),
-                        }
-                    })?;
-                    kwargs.set_item(name.bind(py), val)?;
+                            path: p.to_string(),
+                        },
+                    )?;
+                    kwargs.set_item(name.bind(py), val).map_err(invariant)?;
                 }
-                factory_bound
-                    .call((), Some(&kwargs))
-                    .map_err(|e| ConstructError::NamedTuple {
+                call_user_with(
+                    py,
+                    CallSite::NamedTupleFactory,
+                    path,
+                    || factory_bound.call((), Some(&kwargs)),
+                    |e, p| ConstructError::NamedTuple {
                         message: format!("namedtuple factory call failed: {}", e),
-                        path: path.to_string(),
-                    })?
+                        path: p.to_string(),
+                    },
+                )?
             }
             NamedTupleMode::Sequence => {
                 // Sequence/Array/GreedyRange 返回 list：factory(*list)
@@ -161,12 +172,16 @@ impl Construct for NamedTupleNode {
                         })?;
                 // 构造 args tuple（PyType::call 接受位置参数）。
                 let args_tuple = pyo3::types::PyTuple::new_bound(py, list.iter());
-                factory_bound
-                    .call(args_tuple, None)
-                    .map_err(|e| ConstructError::NamedTuple {
+                call_user_with(
+                    py,
+                    CallSite::NamedTupleFactory,
+                    path,
+                    || factory_bound.call(args_tuple, None),
+                    |e, p| ConstructError::NamedTuple {
                         message: format!("namedtuple factory call failed: {}", e),
-                        path: path.to_string(),
-                    })?
+                        path: p.to_string(),
+                    },
+                )?
             }
         };
         Ok(named.unbind())
@@ -192,16 +207,14 @@ impl Construct for NamedTupleNode {
                 obj.clone().unbind()
             }
             NamedTupleMode::Sequence => {
-                // namedtuple 实例 → list(instance) → inner.build(list)
-                // namedtuple 是 tuple 子类，list(nt) 转 list
-                let iter_bound = obj.iter().map_err(|e| ConstructError::NamedTuple {
-                    message: format!("NamedTuple build: obj not iterable: {}", e),
-                    path: path.to_string(),
-                })?;
-                let mut collected: Vec<Py<PyAny>> = Vec::new();
-                for item in iter_bound {
-                    collected.push(item?.unbind());
-                }
+                // BL-03a：精确 list/tuple 直接收集；其它经 normalize(Sequence)（__iter__ 在 Python 内）。
+                let collected = super::common::collect_obj_to_vec(obj, "NamedTuple", path)
+                    .map_err(|e| {
+                        e.or_else(|_| ConstructError::NamedTuple {
+                            message: "NamedTuple build: obj not iterable".to_string(),
+                            path: path.to_string(),
+                        })
+                    })?;
                 let seq = PyList::new_bound(py, &collected);
                 seq.into_py(py)
             }

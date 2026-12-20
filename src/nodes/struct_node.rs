@@ -35,7 +35,9 @@
 //!
 //! build 方向不变：有表达式时 `new_root` 创建独立 dict 作为表达式求值的临时存储。
 
+use crate::call_user::{call_user_with, CallSite};
 use crate::context::Context;
+use crate::error::invariant;
 use crate::error::ConstructError;
 use crate::expr::ExprProgram;
 use crate::instance::{
@@ -559,6 +561,41 @@ impl StructNode {
     }
 }
 
+/// build 方向读取实例属性（经 L7 `call_user`，回调点 `AttributeRead`）。
+///
+/// - 成功 → `Some(value)`（值可为 `None`，由调用方按值来源决定缺省补值）；
+/// - Python `AttributeError`（含用户 property 抛出的 AttributeError）≡ 缺值 → `None`；
+/// - 其余普通异常 → [`ConstructError::User`]（Generic，带 `__cause__`/`call_site`/path）；
+/// - `KeyboardInterrupt` / `SystemExit` 等 BaseException → Host 直通；
+/// - `ExplicitError` / `CancelParsing` 子类 → Control 保真。
+fn read_instance_attr<'py>(
+    py: Python<'py>,
+    obj: &Bound<'py, PyAny>,
+    name: &Py<PyString>,
+    path: &Path,
+) -> Result<Option<Bound<'py, PyAny>>, ConstructError> {
+    let name_bound = name.bind(py);
+    match call_user_with(
+        py,
+        CallSite::AttributeRead,
+        path,
+        || obj.getattr(name_bound),
+        |e, p| ConstructError::Generic {
+            message: format!("reading attribute '{}' failed for build: {}", name_bound, e),
+            path: p.to_string(),
+        },
+    ) {
+        Ok(v) => Ok(Some(v)),
+        // 用户 property / __getattribute__ 抛出的 AttributeError ≡ 缺值（统一语义）。
+        Err(ConstructError::User { cause, .. })
+            if cause.is_instance_of::<pyo3::exceptions::PyAttributeError>(py) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 impl Construct for StructNode {
     fn parse<'py>(
         &self,
@@ -581,10 +618,17 @@ impl Construct for StructNode {
                 ),
             })?;
         // 错误路径：实例创建失败时无 dict 需清理，Rust RAII 保证安全。
-        let instance = create_class(cls.bind(py)).map_err(|e| ConstructError::Generic {
-            message: format!("failed to create instance via tp_new: {}", e),
-            path: path.to_string(),
-        })?;
+        // 实例创建可能执行用户代码（__new__ / __init_subclass__），经 L7 边界。
+        let instance = call_user_with(
+            py,
+            CallSite::InstanceCreate,
+            path,
+            || create_class(cls.bind(py)),
+            |e, p| ConstructError::Generic {
+                message: format!("failed to create instance via tp_new: {}", e),
+                path: p.to_string(),
+            },
+        )?;
 
         // 步骤 2：获取实例的 __dict__（借用实例自带的空 dict，非新建）。
         // 直接调 PyObject_GenericGetDict，绕过 pyo3
@@ -598,24 +642,28 @@ impl Construct for StructNode {
             Ok(d) => d,
             Err(_) => {
                 // Fallback：保留 getattr 路径（slots class / __dict__ override /
-                // GenericGetDict 抛 Python 异常等异常场景）。
-                instance
-                    .getattr(self.dict_attr_name.bind(py))
-                    .map_err(|e| ConstructError::Generic {
+                // GenericGetDict 抛 Python 异常等异常场景）。用户类可重写
+                // __getattribute__，经 L7 边界（AttributeRead）。
+                call_user_with(
+                    py,
+                    CallSite::AttributeRead,
+                    path,
+                    || instance.getattr(self.dict_attr_name.bind(py)),
+                    |e, p| ConstructError::Generic {
                         message: format!(
                             "failed to get __dict__ from instance: {}. \
                              该类可能使用了 __slots__ 或 @dataclass(slots=True)，\
                              不支持 slots dataclass。",
                             e
                         ),
-                        path: path.to_string(),
-                    })?
-                    .downcast_into::<PyDict>()
-                    .map_err(|_| ConstructError::Generic {
-                        message: "instance __dict__ is not a dict (possible __slots__ class)"
-                            .into(),
-                        path: path.to_string(),
-                    })?
+                        path: p.to_string(),
+                    },
+                )?
+                .downcast_into::<PyDict>()
+                .map_err(|_| ConstructError::Generic {
+                    message: "instance __dict__ is not a dict (possible __slots__ class)".into(),
+                    path: path.to_string(),
+                })?
             }
         };
 
@@ -648,7 +696,8 @@ impl Construct for StructNode {
                             value.bind(py),
                             field.name.cached_hash(),
                             py,
-                        )?;
+                        )
+                        .map_err(invariant)?;
                     }
                     FieldMode::Wo => {
                         // WO：仅消费字节，不写入 dict/context。
@@ -681,7 +730,8 @@ impl Construct for StructNode {
                             field.name.py_name().bind(py),
                             value.bind(py),
                             field.name.cached_hash(),
-                        )?;
+                        )
+                        .map_err(invariant)?;
                     }
                     FieldMode::Wo => {
                         drop(value);
@@ -691,17 +741,20 @@ impl Construct for StructNode {
         }
 
         // 步骤 4：可选 __post_init__（在 dict 填充之后）。
+        // 经 L7 唯一边界（DEC-06）：Explicit/Cancel 子类保真（Explicit 向上传播、
+        // CancelParsing 由 schema.rs 顶层捕获返回 None）、BaseException 直通、
+        // 普通异常包装为 User（Generic，带 __cause__/call_site 与当前 path）。
         if self.has_post_init {
-            instance.call_method0("__post_init__").map_err(|e| {
-                // 用户语义异常先分类保真：ExplicitError 向上传播（不被降级为
-                // Generic），CancelParsing 由 schema.rs 顶层捕获、parse 返回
-                // None。其余异常（普通 ValueError 等）仍包装为 Generic，
-                // 携带上下文消息与当前 path（与 Adapter 回调同判据）。
-                crate::error::classify_user_pyerr(&e, py).unwrap_or(ConstructError::Generic {
+            call_user_with(
+                py,
+                CallSite::PostInit,
+                path,
+                || instance.call_method0("__post_init__"),
+                |e, p| ConstructError::Generic {
                     message: format!("__post_init__ raised: {}", e),
-                    path: path.to_string(),
-                })
-            })?;
+                    path: p.to_string(),
+                },
+            )?;
         }
 
         // 步骤 5：返回实例（无需 force_setattr——dict 本就是实例的 __dict__）。
@@ -727,85 +780,40 @@ impl Construct for StructNode {
                 ValueKind::Instance { .. } => {
                     // 值必须来自实例：getattr → None 或 AttributeError ≡ 缺值
                     // （错误时机＝build，报 BuildValueMissing 含字段+path）；
-                    // 其余 getattr 错误包装为 Generic（与 Const/Default 同判据，
-                    // 错误判据单源收敛）。
-                    let v = match obj.getattr(field.name.py_name().bind(py)) {
-                        Ok(v) => v,
-                        Err(e) if e.is_instance_of::<pyo3::exceptions::PyAttributeError>(py) => {
-                            py.None().into_bound(py)
-                        }
-                        Err(e) => {
-                            return Err(ConstructError::Generic {
-                                message: format!(
-                                    "reading attribute '{}' failed for build: {}",
-                                    field.name.rust_name(),
-                                    e
-                                ),
+                    // 其余 getattr 错误经 L7 call_user（AttributeRead）分类传播
+                    // （Host/Control 保真，普通异常为 User 带 __cause__）。
+                    // 属性不存在（AttributeError）或值为 None 均为缺值。
+                    let v = match read_instance_attr(py, obj, field.name.py_name(), path)? {
+                        Some(v) if !v.is_none() => v,
+                        _ => {
+                            let mut err = ConstructError::BuildValueMissing {
+                                field: field.name.rust_name().to_string(),
                                 path: path.to_string(),
-                            });
+                            };
+                            err.push_path_segment(field.name.rust_name());
+                            return Err(err);
                         }
                     };
-                    if v.is_none() {
-                        let mut err = ConstructError::BuildValueMissing {
-                            field: field.name.rust_name().to_string(),
-                            path: path.to_string(),
-                        };
-                        err.push_path_segment(field.name.rust_name());
-                        return Err(err);
-                    }
                     v
                 }
                 ValueKind::Const(c) => {
                     // RW/RO 均取实例属性（校验留给节点）；None → 就地补编译期常量。
                     // 属性不存在 ≡ 缺省（RO 面 init=False 的从零实例无该属性）
                     // → 同样补常量（resolve 缺省补值语义对属性缺失的统一）。
-                    let v = match obj.getattr(field.name.py_name().bind(py)) {
-                        Ok(v) => v,
-                        Err(e) if e.is_instance_of::<pyo3::exceptions::PyAttributeError>(py) => {
-                            c.bind(py).to_owned().into_any()
-                        }
-                        Err(e) => {
-                            return Err(ConstructError::Generic {
-                                message: format!(
-                                    "reading attribute '{}' failed for build: {}",
-                                    field.name.rust_name(),
-                                    e
-                                ),
-                                path: path.to_string(),
-                            })
-                        }
-                    };
-                    if v.is_none() {
-                        c.bind(py).to_owned().into_any()
-                    } else {
-                        v
+                    match read_instance_attr(py, obj, field.name.py_name(), path)? {
+                        Some(v) if !v.is_none() => v,
+                        _ => c.bind(py).to_owned().into_any(),
                     }
                 }
                 ValueKind::Default(p) => {
                     // None → 求值；非 None → 用显式值。属性不存在 ≡ 缺省
                     // （RO 面 init=False 的从零实例无该属性）→ 求值表达式。
-                    let v = match obj.getattr(field.name.py_name().bind(py)) {
-                        Ok(v) => v,
-                        Err(e) if e.is_instance_of::<pyo3::exceptions::PyAttributeError>(py) => {
+                    match read_instance_attr(py, obj, field.name.py_name(), path)? {
+                        Some(v) if !v.is_none() => v,
+                        _ => {
                             let n = crate::expr::eval_expr_int(p, ctx, py)?;
                             n.into_py(py).into_bound(py)
                         }
-                        Err(e) => {
-                            return Err(ConstructError::Generic {
-                                message: format!(
-                                    "reading attribute '{}' failed for build: {}",
-                                    field.name.rust_name(),
-                                    e
-                                ),
-                                path: path.to_string(),
-                            })
-                        }
-                    };
-                    if v.is_none() {
-                        let n = crate::expr::eval_expr_int(p, ctx, py)?;
-                        n.into_py(py).into_bound(py)
-                    } else {
-                        v
                     }
                 }
                 ValueKind::Rebuild(p) => {
@@ -831,21 +839,9 @@ impl Construct for StructNode {
                     //   给节点 build，分支自治——Pass 分支不写字节；实值分支收到
                     //   None 由分支节点自然报错（防"改了条件没给值"的静默不一致）。
                     //   ctx 写透传值（含 None），与 parse 对称。
-                    match obj.getattr(field.name.py_name().bind(py)) {
-                        Ok(v) => v,
-                        Err(e) if e.is_instance_of::<pyo3::exceptions::PyAttributeError>(py) => {
-                            py.None().into_bound(py)
-                        }
-                        Err(e) => {
-                            return Err(ConstructError::Generic {
-                                message: format!(
-                                    "reading attribute '{}' failed for build: {}",
-                                    field.name.rust_name(),
-                                    e
-                                ),
-                                path: path.to_string(),
-                            });
-                        }
+                    match read_instance_attr(py, obj, field.name.py_name(), path)? {
+                        Some(v) => v,
+                        None => py.None().into_bound(py),
                     }
                 }
                 ValueKind::Index => ctx.index().into_py(py).into_bound(py),
@@ -853,7 +849,8 @@ impl Construct for StructNode {
             // ctx 写有效值（供后续表达式引用）。仅 RW/RO 写入——WO 字段
             // 编译期已禁止表达式引用（_check_wo_reference），不写 ctx。
             if self.has_expressions && !matches!(field.mode, FieldMode::Wo) {
-                ctx.set_field_at(idx, field.name.py_name(), &value, py)?;
+                ctx.set_field_at(idx, field.name.py_name(), &value, py)
+                    .map_err(invariant)?;
             }
             // 成功路径不 push/pop；子节点 Err 时重建路径。
             match field.node.build(py, &value, stream, ctx, path) {
@@ -1680,14 +1677,22 @@ mod tests {
                 .parse(py, &mut stream, &mut ctx, &mut path)
                 .expect_err("slots class should fail");
             match err {
-                ConstructError::Generic { message, .. } => {
+                // 经 L7 边界：slots 类的 AttributeError 是用户协议普通异常 → User
+                // （Generic 包装，带 __cause__/call_site=attribute_read）。
+                ConstructError::User { error, .. }
+                    if matches!(*error, ConstructError::Generic { .. }) =>
+                {
+                    let message = error.message().unwrap_or("");
                     assert!(
                         message.contains("__dict__") || message.contains("slots"),
                         "error should mention __dict__/slots: {}",
                         message
                     );
                 }
-                other => panic!("expected Generic error for slots class, got {:?}", other),
+                other => panic!(
+                    "expected User(Generic) error for slots class, got {:?}",
+                    other
+                ),
             }
         });
     }
@@ -2907,14 +2912,22 @@ mod tests {
                 .parse(py, &mut stream, &mut ctx, &mut path)
                 .expect_err("slots class should fail");
             match err {
-                ConstructError::Generic { message, .. } => {
+                // 经 L7 边界：slots 类的 AttributeError 是用户协议普通异常 → User
+                // （Generic 包装，带 __cause__/call_site=attribute_read）。
+                ConstructError::User { error, .. }
+                    if matches!(*error, ConstructError::Generic { .. }) =>
+                {
+                    let message = error.message().unwrap_or("");
                     assert!(
                         message.contains("__dict__") || message.contains("slots"),
                         "error should mention __dict__/slots: {}",
                         message
                     );
                 }
-                other => panic!("expected Generic error for slots class, got {:?}", other),
+                other => panic!(
+                    "expected User(Generic) error for slots class, got {:?}",
+                    other
+                ),
             }
         });
     }

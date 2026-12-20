@@ -312,14 +312,15 @@ const VM_STACK_SLOTS: usize = 32;
 /// - [`ConstructError::ExprDivByZero`]：`FloorDiv` / `Mod` 除数为 0
 /// - [`ConstructError::ExprOverflow`]：算术/移位结果超出 i64 范围（含移位量 ≥ 64）
 /// - [`ConstructError::ExprStackUnderflow`]：栈下溢（指令序列不合法，编译期保证不会发生）
-/// - [`ConstructError::Generic`]：传入空程序，或 `max_stack` 超过 [`VM_STACK_SLOTS`]（编译期保证不发生）
+/// - [`ConstructError::ExprContext`]：传入空程序，或 `max_stack` 超过 [`VM_STACK_SLOTS`]（编译期保证不发生）；
+///   负移位量（`Shl`/`Shr` 的移位数 < 0）。以上均为 Program 类（DEC-09：不参与候选重试）
 pub fn eval_expr_int(
     program: &ExprProgram,
     ctx: &Context<'_>,
     py: Python<'_>,
 ) -> Result<i64, ConstructError> {
     if program.is_empty() {
-        return Err(ConstructError::Generic {
+        return Err(ConstructError::ExprContext {
             message: "eval_expr_int: empty expression program".to_string(),
             path: String::new(),
         });
@@ -328,7 +329,7 @@ pub fn eval_expr_int(
     // 防御性检查：max_stack 超过栈缓冲区大小则返回错误。
     // 理论上不会触发（构造表达式栈深极小），但避免 release 模式越界写入（UB）。
     if program.max_stack() > VM_STACK_SLOTS {
-        return Err(ConstructError::Generic {
+        return Err(ConstructError::ExprContext {
             message: format!(
                 "expression max_stack {} exceeds VM_STACK_SLOTS {}",
                 program.max_stack(),
@@ -435,7 +436,7 @@ pub fn eval_expr_int(
             ExprOp::Shl => {
                 let (a, b) = pop2_fixed(&stack_buf, &mut stack_len)?;
                 if b < 0 {
-                    return Err(ConstructError::Generic {
+                    return Err(ConstructError::ExprContext {
                         message: format!("negative shift count: {}", b),
                         path: String::new(),
                     });
@@ -463,7 +464,7 @@ pub fn eval_expr_int(
             ExprOp::Shr => {
                 let (a, b) = pop2_fixed(&stack_buf, &mut stack_len)?;
                 if b < 0 {
-                    return Err(ConstructError::Generic {
+                    return Err(ConstructError::ExprContext {
                         message: format!("negative shift count: {}", b),
                         path: String::new(),
                     });
@@ -574,14 +575,14 @@ pub fn eval_expr_any(
     py: Python<'_>,
 ) -> Result<Py<PyAny>, ConstructError> {
     if program.is_empty() {
-        return Err(ConstructError::Generic {
+        return Err(ConstructError::ExprContext {
             message: "eval_expr_any: empty expression program".to_string(),
             path: String::new(),
         });
     }
 
     if program.max_stack() > VM_STACK_SLOTS {
-        return Err(ConstructError::Generic {
+        return Err(ConstructError::ExprContext {
             message: format!(
                 "expression max_stack {} exceeds VM_STACK_SLOTS {}",
                 program.max_stack(),
@@ -1328,10 +1329,11 @@ mod tests {
             let result = eval_expr_int(&prog, &ctx, py);
             assert!(result.is_err());
             match result {
-                Err(ConstructError::Generic { message, .. }) => {
+                // DEC-09：负移位是 Program 类（ExprContext），不再是 Generic（DataMismatch）。
+                Err(ConstructError::ExprContext { message, .. }) => {
                     assert!(message.contains("negative shift count"), "got: {}", message);
                 }
-                other => panic!("expected Generic error, got {:?}", other),
+                other => panic!("expected ExprContext error, got {:?}", other),
             }
         });
     }
@@ -1346,10 +1348,11 @@ mod tests {
             let result = eval_expr_int(&prog, &ctx, py);
             assert!(result.is_err());
             match result {
-                Err(ConstructError::Generic { message, .. }) => {
+                // DEC-09：负移位是 Program 类（ExprContext），不再是 Generic（DataMismatch）。
+                Err(ConstructError::ExprContext { message, .. }) => {
                     assert!(message.contains("negative shift count"), "got: {}", message);
                 }
-                other => panic!("expected Generic error, got {:?}", other),
+                other => panic!("expected ExprContext error, got {:?}", other),
             }
         });
     }
@@ -1366,8 +1369,8 @@ mod tests {
             let result = eval_expr_int(&prog, &ctx, py);
             assert!(result.is_err());
             match result {
-                Err(ConstructError::Generic { .. }) => {}
-                other => panic!("expected Generic, got {:?}", other),
+                Err(ConstructError::ExprContext { .. }) => {}
+                other => panic!("expected ExprContext, got {:?}", other),
             }
         });
     }

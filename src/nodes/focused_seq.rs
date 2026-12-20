@@ -19,6 +19,7 @@
 //! 字段遍历 + set_field_at）~100 行，远小于复用 StructNode 引入的耦合复杂度。
 
 use crate::context::Context;
+use crate::error::invariant;
 use crate::error::ConstructError;
 use crate::nodes::struct_node::FieldName;
 use crate::path::Path;
@@ -187,7 +188,7 @@ impl Construct for FocusedSeqNode {
         // 1. context nesting（Python L3237: Container(_ = context, ...)）。
         // 子节点表达式按外层 Struct 字段索引编译：父环境已初始化时继承其槽位
         // 快照（此时 init_expr_values 为 no-op，命名字段只写 dict 不覆盖外层槽位）。
-        let mut child_ctx = Context::new_child_inherit_expr(ctx, py)?;
+        let mut child_ctx = Context::new_child_inherit_expr(ctx, py).map_err(invariant)?;
         if self.has_expressions {
             child_ctx.init_expr_values(self.fields.len());
         }
@@ -198,7 +199,9 @@ impl Construct for FocusedSeqNode {
             let parseret = field.node.parse(py, stream, &mut child_ctx, path)?;
             if let Some(name) = &field.name {
                 // 命名字段写入 child ctx（与 StructNode 同模式）
-                child_ctx.set_field_at(idx, name.py_name(), parseret.bind(py), py)?;
+                child_ctx
+                    .set_field_at(idx, name.py_name(), parseret.bind(py), py)
+                    .map_err(invariant)?;
             }
             if idx == self.focus_idx {
                 finalret = Some(parseret);
@@ -222,7 +225,7 @@ impl Construct for FocusedSeqNode {
         path: &mut Path,
     ) -> Result<(), ConstructError> {
         // 与 parse 同：继承外层表达式环境（父未初始化时退回本层独立环境）。
-        let mut child_ctx = Context::new_child_inherit_expr(ctx, py)?;
+        let mut child_ctx = Context::new_child_inherit_expr(ctx, py).map_err(invariant)?;
         if self.has_expressions {
             child_ctx.init_expr_values(self.fields.len());
         }
@@ -230,7 +233,9 @@ impl Construct for FocusedSeqNode {
         // 预置 focus 字段值（Python L3252: context[parsebuildfrom] = obj）。
         let focus_field = &self.fields[self.focus_idx];
         if let Some(name) = &focus_field.name {
-            child_ctx.set_field_at(self.focus_idx, name.py_name(), obj, py)?;
+            child_ctx
+                .set_field_at(self.focus_idx, name.py_name(), obj, py)
+                .map_err(invariant)?;
         }
 
         for (idx, field) in self.fields.iter().enumerate() {

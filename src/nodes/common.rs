@@ -17,55 +17,38 @@
 
 use std::borrow::Cow;
 
-use crate::error::ConstructError;
 use crate::path::Path;
-use pyo3::buffer::PyBuffer;
+use crate::value_gate::{exact_bytes, exact_seq, normalize, NormalizeError, NormalizeKind};
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyByteArray, PyBytes, PyList, PyTuple};
+use pyo3::types::PyAny;
 
-/// 从 list / tuple / 任意 iterable 收集元素到 `Vec<Py<PyAny>>`。
+/// 从 list / tuple / 任意 iterable 收集元素到 `Vec<Py<PyAny>>`（BL-03a 边界）。
 ///
-/// # 快路径
-///
-/// - `PyList` / `PyTuple`：直接 `iter().map(|b| b.unbind()).collect()`（零额外开销）。
-/// - 其他类型：尝试 `obj.iter()` 兜底（性能差，仅在用户传非 list/tuple 时触发）。
-///
-/// # 参数
-///
-/// - `obj`：待收集的 Python 对象（用户传入的 list/tuple/generator 等）。
-/// - `node_name`：调用方节点名（如 `"Array"` / `"GreedyRange"` / ...），
-///   用于错误消息中定位。
-/// - `path`：错误追踪路径栈。
+/// - 精确 `list` / `tuple`：直接收集（C 级，零协议调用）；
+/// - 其它对象：Rust **不迭代**，交 L7 ② `normalize` 门（`to_sequence`：一次
+///   `list(v)`，`__iter__` / `__next__` 在 Python 内执行）。
 ///
 /// # 错误
 ///
-/// - [`ConstructError::Generic`]：`obj` 不是 iterable 或迭代中抛异常，
-///   message 含 `node_name` + 实际类型名 + 原始错误。
+/// - [`NormalizeError::Mismatch`]（归一化器的 `Mismatch` 哨兵：类型不是序列）由调用方
+///   `or_else` 映射为自身 DataMismatch 错误；
+/// - [`NormalizeError::Classified`]：用户迭代代码抛出的异常（Host / Control / User）。
 pub fn collect_obj_to_vec(
     obj: &Bound<'_, PyAny>,
-    node_name: &str,
-    path: &mut Path,
-) -> Result<Vec<Py<PyAny>>, ConstructError> {
-    if let Ok(list) = obj.downcast::<PyList>() {
-        Ok(list.iter().map(|b| b.unbind()).collect())
-    } else if let Ok(tuple) = obj.downcast::<PyTuple>() {
-        Ok(tuple.iter().map(|b| b.unbind()).collect())
-    } else {
-        let type_name = obj_type_name(obj);
-        let iter = obj.iter().map_err(|e| ConstructError::Generic {
-            message: format!(
-                "{} build expects list/tuple, got {} (iter error: {})",
-                node_name, type_name, e
-            ),
-            path: path.to_string(),
-        })?;
-        iter.map(|b| b.map(|bound| bound.unbind()))
-            .collect::<PyResult<Vec<_>>>()
-            .map_err(|e| ConstructError::Generic {
-                message: format!("{} build iterable error: {}", node_name, e),
-                path: path.to_string(),
-            })
+    _node_name: &str,
+    path: &Path,
+) -> Result<Vec<Py<PyAny>>, NormalizeError> {
+    if let Some(items) = exact_seq(obj) {
+        return Ok(items);
     }
+    let py = obj.py();
+    let normalized = normalize(py, NormalizeKind::Sequence, obj, path)?;
+    // normalize(Sequence) 的结果必须是精确 list/tuple，否则是内部不变量破坏。
+    exact_seq(normalized.bind(py)).ok_or_else(|| {
+        NormalizeError::Classified(crate::error::invariant(
+            pyo3::exceptions::PyTypeError::new_err("to_sequence returned a non-list/tuple"),
+        ))
+    })
 }
 
 /// 取 Python 对象的类型名（用于错误消息）。
@@ -121,34 +104,24 @@ pub fn capped_result_capacity(
 // bytes-like 值提取（bytes / bytearray / memoryview）
 // ---------------------------------------------------------------------------
 
-/// 提取 bytes-like 对象的字节内容为 [`Cow`] 切片。
+/// 提取 bytes-like 对象的字节内容（BL-03a 边界）。
 ///
-/// 接受三种形态（语义等同 `bytes`）：
-///
-/// - `bytes`：`PyBytes::as_bytes` 零拷贝借用；
-/// - `bytearray`：经 `to_vec` 取一次拷贝（pyo3 未提供安全的借用切片 API，
-///   而 build 侧随后写入 `BuildStream` 本就需要一次拷贝，无额外净开销）；
-/// - `memoryview` 等 buffer 协议对象：经 `PyBuffer::to_vec` 取一次拷贝
-///   （非 u8 格式 / 非连续缓冲由 PyBuffer 拒绝，落入 Err）。
-///
-/// 其他类型返回 `Err(类型名)`，由调用方包装为构造错误。
-pub fn extract_bytes_like<'a, 'py>(
-    py: Python<'py>,
-    obj: &'a Bound<'py, PyAny>,
-) -> Result<Cow<'a, [u8]>, String> {
-    if let Ok(py_bytes) = obj.downcast::<PyBytes>() {
-        return Ok(Cow::Borrowed(py_bytes.as_bytes()));
+/// - 精确 `bytes` / `bytearray` / `memoryview`：C 级直接读取；
+/// - 其它对象：Rust **不取 buffer**，交 L7 ② `normalize` 门（`to_bytes`）。
+pub fn extract_bytes_like<'a>(
+    py: Python<'_>,
+    obj: &'a Bound<'a, PyAny>,
+    path: &Path,
+) -> Result<Cow<'a, [u8]>, NormalizeError> {
+    if let Some(data) = exact_bytes(obj) {
+        return Ok(data);
     }
-    if let Ok(py_bytearray) = obj.downcast::<PyByteArray>() {
-        return Ok(Cow::Owned(py_bytearray.to_vec()));
-    }
-    if let Ok(buffer) = PyBuffer::<u8>::get_bound(obj) {
-        return buffer
-            .to_vec(py)
-            .map(Cow::Owned)
-            .map_err(|_| obj_type_name(obj));
-    }
-    Err(obj_type_name(obj))
+    let normalized = normalize(py, NormalizeKind::Bytes, obj, path)?;
+    Ok(Cow::Owned(
+        exact_bytes(normalized.bind(py))
+            .unwrap_or_default()
+            .into_owned(),
+    ))
 }
 
 // `PyAny` import 保留用于未来 doc-link 与潜在扩展（如 type check 辅助）。
@@ -223,7 +196,7 @@ mod tests {
     fn extract_bytes_returns_borrowed_slice() {
         with_py(|py| {
             let obj = py.eval_bound("b'ab'", None, None).expect("eval");
-            match extract_bytes_like(py, &obj).expect("extract") {
+            match extract_bytes_like(py, &obj, &Path::new()).expect("extract") {
                 Cow::Borrowed(s) => assert_eq!(s, b"ab"),
                 Cow::Owned(_) => panic!("bytes 应走零拷贝借用"),
             }
@@ -236,7 +209,7 @@ mod tests {
             let obj = py
                 .eval_bound("bytearray(b'xyz')", None, None)
                 .expect("eval");
-            let data = extract_bytes_like(py, &obj).expect("extract");
+            let data = extract_bytes_like(py, &obj, &Path::new()).expect("extract");
             assert_eq!(data.as_ref(), b"xyz");
         });
     }
@@ -247,7 +220,7 @@ mod tests {
             let obj = py
                 .eval_bound("memoryview(b'pqrs')", None, None)
                 .expect("eval");
-            let data = extract_bytes_like(py, &obj).expect("extract");
+            let data = extract_bytes_like(py, &obj, &Path::new()).expect("extract");
             assert_eq!(data.as_ref(), b"pqrs");
         });
     }
@@ -257,8 +230,8 @@ mod tests {
         with_py(|py| {
             for expr in ["42", "'str'", "None", "[1, 2]"] {
                 let obj = py.eval_bound(expr, None, None).expect("eval");
-                let err = extract_bytes_like(py, &obj).expect_err("should reject");
-                assert!(!err.is_empty(), "错误应携带类型名");
+                let err = extract_bytes_like(py, &obj, &Path::new()).expect_err("should reject");
+                assert!(err.is_mismatch(), "got {:?}", err);
             }
         });
     }

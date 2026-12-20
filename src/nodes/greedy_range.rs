@@ -28,6 +28,7 @@
 //! - `ctx.set_index` 是栈字段写入（~1ns）。
 
 use super::{PyTraverseError, PyVisit};
+use crate::call_user::ErrorCategory;
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::path::Path;
@@ -150,15 +151,21 @@ impl super::Construct for GreedyRangeNode {
                     let _ = stream.seek(fallback, path);
                     break;
                 }
-                Err(e) => {
-                    // 其他错误：seek 回退 + 正常终止。
-                    // 对齐 Python L2609-2614 的 `except Exception` 路径
-                    // （ExplicitError 暂无等价变体，统一回退）。
+                Err(e) if e.category() == ErrorCategory::DataMismatch => {
+                    // 唯一可“正常终止”的类别：seek 回退 + 正常终止。
+                    // 对齐 Python L2609-2614 的 `except Exception` 路径，但仅限
+                    // DataMismatch（DEC-09）。
                     // **不调 push_path_index**——错误被丢弃（对齐 Python 语义），
                     // path 此时为 Root 态，seek 内部不读 path 内容仅传递。
-                    let _ = e;
                     let _ = stream.seek(fallback, path);
                     break;
+                }
+                // Program / Control / Host / User（含 ExplicitError / CancelParsing
+                // 子类、KeyboardInterrupt、回调普通异常）：不吞，原样传播。
+                Err(e) => {
+                    let _ = stream.seek(fallback, path);
+                    ctx.restore_index(old_index);
+                    return Err(e);
                 }
             }
         }
@@ -179,7 +186,13 @@ impl super::Construct for GreedyRangeNode {
         path: &mut Path,
     ) -> Result<(), ConstructError> {
         // build 路径统一调 collect_obj_to_vec 收集 obj 到 Vec。
-        let items = super::common::collect_obj_to_vec(obj, "GreedyRange", path)?;
+        // 精确 list/tuple 直接收集；其它经 L7 normalize(Sequence)（BL-03a）。
+        let items = super::common::collect_obj_to_vec(obj, "GreedyRange", path).map_err(|e| {
+            e.or_else(|_| ConstructError::Generic {
+                message: "GreedyRange build expects a list/tuple (sequence) value".to_string(),
+                path: path.to_string(),
+            })
+        })?;
 
         let old_index = ctx.index();
 

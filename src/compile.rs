@@ -30,6 +30,7 @@
 // 后续升级 pyo3 版本后若修复，可移除此属性。
 #![allow(clippy::useless_conversion)]
 
+use crate::call_user::{call_user_with, CallSite};
 use crate::descriptors::{
     BytesDescriptor, BytesIntegerDescriptor, FormatFieldDescriptor, GreedyBytesDescriptor,
 };
@@ -99,6 +100,10 @@ use crate::nodes::zigzag::ZigZagNode;
 use crate::nodes::{Construct, Node};
 use crate::schema::CompiledSchema;
 use crate::stream::Whence;
+use crate::value_gate::{
+    compile_bool, compile_bytes, compile_int, compile_str, compile_vec, exact_int, exact_str,
+    repr_user, type_dict_lookup,
+};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyInt, PyList, PyString, PyTuple, PyType};
 
@@ -302,10 +307,8 @@ pub fn compile_schema(
 ///
 /// `hasattr` 内部抛出异常时返回 [`ConstructError::Generic`]。
 fn check_has_slots(cls: &Bound<'_, PyType>) -> Result<bool, ConstructError> {
-    match cls.getattr("__slots__") {
-        Ok(slots) => Ok(!slots.is_none()),
-        Err(_) => Ok(false),
-    }
+    // BL-03a：沿 MRO 的 tp_dict 查找，不对用户类做 getattr（可能触发 __getattribute__）。
+    Ok(type_dict_lookup(cls, "__slots__").is_some_and(|v| !v.is_none()))
 }
 
 /// 检查类是否定义了 `__post_init__`（含 MRO 查找）。
@@ -313,7 +316,8 @@ fn check_has_slots(cls: &Bound<'_, PyType>) -> Result<bool, ConstructError> {
 /// 编译期检测，决定 StructNode.parse 是否在构造实例后调用
 /// `instance.__post_init__()`。
 fn check_has_post_init(cls: &Bound<'_, PyType>) -> bool {
-    cls.getattr("__post_init__").is_ok()
+    // BL-03a：只读类型命名空间（不派发描述符 / 不触发 __getattribute__）。
+    type_dict_lookup(cls, "__post_init__").is_some()
 }
 
 /// 将单个描述符转换为执行树节点。
@@ -350,7 +354,11 @@ fn build_node_from_descriptor(
         let length_obj = b_ref.length.bind(py);
 
         // 尝试 extract 为 usize（常量长度）
-        if let Ok(n) = length_obj.extract::<usize>() {
+        if let Some(n) = compile_int(length_obj)
+            .ok()
+            .filter(|v| *v >= 0)
+            .map(|v| v as usize)
+        {
             return Ok(Node::Bytes(BytesNode::new_const(n)));
         }
 
@@ -361,7 +369,7 @@ fn build_node_from_descriptor(
         //   parse/build 时 FieldLengthError("...negative...") 的旧行为；
         // - 其余越界值：编译期给出准确的 CompilationError。
         if length_obj.is_instance_of::<PyInt>() {
-            if let Ok(n) = length_obj.extract::<i64>() {
+            if let Ok(n) = compile_int(length_obj) {
                 if n < 0 {
                     let program = ExprProgram::new(vec![ExprOp::Const(n)]);
                     return Ok(Node::Bytes(BytesNode::new_expr(program)));
@@ -1177,11 +1185,8 @@ fn build_node_from_descriptor(
     }
 
     // 6. 全部失败 → Compilation error
-    let repr_str = desc
-        .repr()
-        .ok()
-        .and_then(|r| r.to_str().ok().map(String::from))
-        .unwrap_or_else(|| "<unknown>".to_string());
+    // 用户描述符 __repr__ 经 L7 边界（Repr）：Host/Control 原样、普通异常 → User.
+    let repr_str = repr_user(py, desc, &crate::path::Path::new())?;
     Err(ConstructError::Compilation {
         message: format!("未知的字段描述符类型: {}", repr_str),
     })
@@ -1229,9 +1234,8 @@ fn parse_encoding_attr(
                 e, field_index
             ),
         })?;
-    let encoding_str: String = encoding_obj
-        .extract()
-        .map_err(|_| ConstructError::Compilation {
+    let encoding_str: String =
+        compile_str(&encoding_obj).map_err(|_| ConstructError::Compilation {
             message: format!(
                 "String descriptor 'encoding' attribute must be a str (field index {})",
                 field_index
@@ -1277,14 +1281,12 @@ fn parse_term_attr(
     if term_obj.is_none() {
         return Ok(encoding.default_term());
     }
-    term_obj
-        .extract::<Vec<u8>>()
-        .map_err(|_| ConstructError::Compilation {
-            message: format!(
-                "String descriptor 'term' attribute must be bytes or None (field index {})",
-                field_index
-            ),
-        })
+    compile_bytes(&term_obj).map_err(|_| ConstructError::Compilation {
+        message: format!(
+            "String descriptor 'term' attribute must be bytes or None (field index {})",
+            field_index
+        ),
+    })
 }
 
 /// 从 Python 描述符对象读取 `pad` 字节串属性。
@@ -1299,14 +1301,12 @@ fn parse_pad_attr(desc: &Bound<'_, PyAny>, field_index: usize) -> Result<Vec<u8>
                 e, field_index
             ),
         })?;
-    pad_obj
-        .extract::<Vec<u8>>()
-        .map_err(|_| ConstructError::Compilation {
-            message: format!(
-                "String descriptor 'pad' attribute must be bytes (field index {})",
-                field_index
-            ),
-        })
+    compile_bytes(&pad_obj).map_err(|_| ConstructError::Compilation {
+        message: format!(
+            "String descriptor 'pad' attribute must be bytes (field index {})",
+            field_index
+        ),
+    })
 }
 
 /// 从 Python 描述符对象读取 bool 属性（带默认值）。
@@ -1317,14 +1317,12 @@ fn parse_bool_attr(
     field_index: usize,
 ) -> Result<bool, ConstructError> {
     match desc.getattr(name) {
-        Ok(v) => v
-            .extract::<bool>()
-            .map_err(|_| ConstructError::Compilation {
-                message: format!(
-                    "String descriptor '{}' attribute must be bool (field index {})",
-                    name, field_index
-                ),
-            }),
+        Ok(v) => compile_bool(&v).map_err(|_| ConstructError::Compilation {
+            message: format!(
+                "String descriptor '{}' attribute must be bool (field index {})",
+                name, field_index
+            ),
+        }),
         Err(_) => Ok(default),
     }
 }
@@ -1387,7 +1385,7 @@ fn build_padded_string_node(
             ),
         })?;
 
-    let length = if let Ok(n) = length_obj.extract::<i64>() {
+    let length = if let Ok(n) = compile_int(&length_obj) {
         // 常量路径（校验非负）。
         if n < 0 {
             return Err(ConstructError::Compilation {
@@ -1525,13 +1523,11 @@ fn build_null_terminated_node(
     let term: Vec<u8> = if term_obj.is_none() {
         vec![0u8]
     } else {
-        term_obj.extract::<Vec<u8>>().map_err(|_| {
-            ConstructError::Compilation {
-                message: format!(
-                    "NullTerminatedDescriptor 'term' attribute must be bytes or None (field index {})",
-                    field_index
-                ),
-            }
+        compile_bytes(&term_obj).map_err(|_| ConstructError::Compilation {
+            message: format!(
+                "NullTerminatedDescriptor 'term' attribute must be bytes or None (field index {})",
+                field_index
+            ),
         })?
     };
 
@@ -1612,7 +1608,7 @@ fn build_bits_integer_node(
 
     // 仅支持常量 length（Python int）。
     // 尝试 extract 为 i64。失败表示是表达式（FieldRef/ExprRef）或其他非 int 类型。
-    let length_i64: i64 = match length_obj.extract::<i64>() {
+    let length_i64: i64 = match compile_int(&length_obj) {
         Ok(v) => v,
         Err(_) => {
             // 检查是否是表达式（FieldRef/ExprRef/其他描述符）。即使是其他类型，
@@ -1649,37 +1645,35 @@ fn build_bits_integer_node(
         });
     }
 
-    let signed: bool = desc
+    let __v_signed = desc
         .getattr("signed")
         .map_err(|e| ConstructError::Compilation {
             message: format!(
                 "BitsIntegerDescriptor missing 'signed' attribute: {} (field index {}, path {})",
                 e, field_index, path
             ),
-        })?
-        .extract()
-        .map_err(|_| ConstructError::Compilation {
-            message: format!(
-                "BitsIntegerDescriptor 'signed' attribute must be bool (field index {}, path {})",
-                field_index, path
-            ),
         })?;
+    let signed: bool = compile_bool(&__v_signed).map_err(|_| ConstructError::Compilation {
+        message: format!(
+            "BitsIntegerDescriptor 'signed' attribute must be bool (field index {}, path {})",
+            field_index, path
+        ),
+    })?;
 
-    let swapped: bool = desc
+    let __v_swapped = desc
         .getattr("swapped")
         .map_err(|e| ConstructError::Compilation {
             message: format!(
                 "BitsIntegerDescriptor missing 'swapped' attribute: {} (field index {}, path {})",
                 e, field_index, path
             ),
-        })?
-        .extract()
-        .map_err(|_| ConstructError::Compilation {
-            message: format!(
-                "BitsIntegerDescriptor 'swapped' attribute must be bool (field index {}, path {})",
-                field_index, path
-            ),
         })?;
+    let swapped: bool = compile_bool(&__v_swapped).map_err(|_| ConstructError::Compilation {
+        message: format!(
+            "BitsIntegerDescriptor 'swapped' attribute must be bool (field index {}, path {})",
+            field_index, path
+        ),
+    })?;
 
     let _ = py; // py 保留供未来扩展使用（例如从 Python 对象提取表达式程序）
     Ok(BitsIntegerNode::new(length, signed, swapped))
@@ -1714,7 +1708,7 @@ fn build_padding_node(
         })?;
 
     // 仅支持常量 length（Python int）。
-    let length_i64: i64 = match length_obj.extract::<i64>() {
+    let length_i64: i64 = match compile_int(&length_obj) {
         Ok(v) => v,
         Err(_) => {
             return Err(ConstructError::Compilation {
@@ -1740,21 +1734,23 @@ fn build_padding_node(
     let length = length_i64 as usize;
 
     // 提取 pattern（Python 侧 PaddingDescriptor.pattern 已是 int 0-255）。
-    let pattern: u8 = desc
+    let __v_pattern = desc
         .getattr("pattern")
         .map_err(|e| ConstructError::Compilation {
             message: format!(
                 "PaddingDescriptor missing 'pattern' attribute: {} (field index {})",
                 e, field_index
             ),
-        })?
-        .extract()
-        .map_err(|_| ConstructError::Compilation {
-            message: format!(
-                "PaddingDescriptor 'pattern' attribute must be int (field index {})",
-                field_index
-            ),
         })?;
+    let pattern: u8 =
+        compile_int(&__v_pattern)
+            .map(|v| v as u8)
+            .map_err(|_| ConstructError::Compilation {
+                message: format!(
+                    "PaddingDescriptor 'pattern' attribute must be int (field index {})",
+                    field_index
+                ),
+            })?;
 
     let _ = py;
     if bitwise {
@@ -1820,7 +1816,7 @@ fn build_array_node(
         })?;
 
     let count =
-        if let Ok(n) = count_obj.extract::<i64>() {
+        if let Ok(n) = compile_int(&count_obj) {
             // 常量路径（零运行时开销）。
             if n < 0 {
                 return Err(ConstructError::Compilation {
@@ -1875,7 +1871,7 @@ fn build_array_node(
     // 3. discard 标志（默认 false）。
     let discard: bool = desc
         .getattr("discard")
-        .and_then(|d| d.extract())
+        .and_then(|d| compile_bool(&d))
         .unwrap_or(false);
 
     Ok(ArrayNode::new(inner_node, count, discard))
@@ -1921,7 +1917,7 @@ fn build_greedy_range_node(
     // 2. discard 标志（默认 false）。
     let discard: bool = desc
         .getattr("discard")
-        .and_then(|d| d.extract())
+        .and_then(|d| compile_bool(&d))
         .unwrap_or(false);
 
     Ok(GreedyRangeNode::new(inner_node, discard))
@@ -2021,7 +2017,7 @@ fn build_stop_if_node(
     //    bool 与 int 表达式：先用 is_true/is_none 检查 PyLong，避免把表达式误判为常量。
     //    实际上 Python 侧 IndexDescriptor/StopIfDescriptor 的 condfunc 是 bool 时
     //    一定是常量；FieldRef/ExprRef 不是 bool/int。
-    if let Ok(b) = cond_obj.extract::<bool>() {
+    if let Ok(b) = compile_bool(&cond_obj) {
         let cond = if b {
             StopIfCondition::Always
         } else {
@@ -2096,7 +2092,7 @@ fn classify_condfunc(
     descriptor_name: &str,
 ) -> Result<StopIfCondition, ConstructError> {
     // 1. 尝试常量分类：True → Always，False → Never。
-    if let Ok(b) = cond_obj.extract::<bool>() {
+    if let Ok(b) = compile_bool(cond_obj) {
         return Ok(if b {
             StopIfCondition::Always
         } else {
@@ -2227,10 +2223,10 @@ fn build_switch_node(
             ),
         })?;
 
-    let key = if let Ok(b) = key_obj.extract::<bool>() {
+    let key = if let Ok(b) = compile_bool(&key_obj) {
         // Python bool 也是 int（True == 1, False == 0）
         SwitchKey::ConstInt(if b { 1 } else { 0 })
-    } else if let Ok(k) = key_obj.extract::<i64>() {
+    } else if let Ok(k) = compile_int(&key_obj) {
         SwitchKey::ConstInt(k)
     } else {
         // 表达式路径：从 expr_programs[field_index] 取 "key"
@@ -2314,7 +2310,7 @@ fn build_switch_node(
             field_names,
             false,
         )?;
-        cases.push(SwitchCase::new(py, case_key.clone().unbind(), case_node));
+        cases.push(SwitchCase::new(py, case_key.clone().unbind(), case_node)?);
     }
 
     // 3. default subcon
@@ -2359,7 +2355,7 @@ fn build_focused_seq_node(
                 e, field_index
             ),
         })?;
-    let focus_name: String = pbf_obj.extract().map_err(|_| ConstructError::Compilation {
+    let focus_name: String = compile_str(&pbf_obj).map_err(|_| ConstructError::Compilation {
         message: format!(
             "FocusedSeqDescriptor 'parsebuildfrom' must be a string (field index {}). \
                  neoconstruct only supports string parsebuildfrom (e.g. 'num'). Lambda \
@@ -2405,7 +2401,7 @@ fn build_focused_seq_node(
             if name_obj.is_none() {
                 None
             } else {
-                name_obj.extract::<String>().ok()
+                compile_str(&name_obj).ok()
             }
         } else {
             None
@@ -2557,15 +2553,14 @@ fn build_repeat_until_node(
                 field_index
             ),
         })?;
-    let element_field_idx: usize =
-        element_field_idx_obj
-            .extract()
-            .map_err(|_| ConstructError::Compilation {
-                message: format!(
-                    "RepeatUntil 'element_field_idx' must be int (field index {})",
-                    field_index
-                ),
-            })?;
+    let element_field_idx: usize = compile_int(&element_field_idx_obj)
+        .map(|v| v as usize)
+        .map_err(|_| ConstructError::Compilation {
+            message: format!(
+                "RepeatUntil 'element_field_idx' must be int (field index {})",
+                field_index
+            ),
+        })?;
 
     // 2c. 取 Index 字段索引列表（可选，默认空 Vec）。终止表达式中引用的 Index 字段
     // 索引（不含 element_field_idx），每次迭代同步为当前下标。
@@ -2581,7 +2576,7 @@ fn build_repeat_until_node(
             if obj.is_none() {
                 Vec::new()
             } else {
-                obj.extract::<Vec<usize>>().map_err(|_| {
+                compile_vec(&obj, |it| exact_int(it).map(|v| v as usize)).map_err(|_| {
                     ConstructError::Compilation {
                         message: format!(
                             "RepeatUntil 'index_field_indices' must be list of int (field index {})",
@@ -2610,7 +2605,7 @@ fn build_repeat_until_node(
     // 4. discard 标志（默认 false）。
     let discard: bool = desc
         .getattr("discard")
-        .and_then(|d| d.extract())
+        .and_then(|d| compile_bool(&d))
         .unwrap_or(false);
 
     Ok(RepeatUntilNode::new(
@@ -2748,26 +2743,36 @@ fn build_adapter_callback_node(
     // 2. 取 _decode / _encode bound method（含 self）。
     //    AdapterDescriptor 应是用户 Adapter 子类的实例（或包装），其 _decode/_encode
     //    是 bound method（Python descriptor 协议自动绑定 self）。
-    let decode = desc
-        .getattr("_decode")
-        .map_err(|e| ConstructError::Compilation {
+    // BL-03a：Adapter 是 A 类显式回调；取 bound method 经 L7 ① call_user（AttributeRead）：
+    // 用户 __getattribute__ 抛出的异常按 Host / Control / User 分类传播，不吞。
+    let decode = call_user_with(
+        py,
+        CallSite::AttributeRead,
+        &crate::path::Path::new(),
+        || desc.getattr("_decode"), // boundary-allow(R-a): A 类显式回调 Adapter._decode：取 bound method 经 call_user_with(AttributeRead) 分类，非隐式协议适配
+        |e, _| ConstructError::Compilation {
             message: format!(
                 "AdapterDescriptor missing '_decode' method: {} (field index {}). \
                  Ensure the field is an Adapter subclass instance with _decode defined.",
                 e, field_index
             ),
-        })?
-        .unbind();
-    let encode = desc
-        .getattr("_encode")
-        .map_err(|e| ConstructError::Compilation {
+        },
+    )?
+    .unbind();
+    let encode = call_user_with(
+        py,
+        CallSite::AttributeRead,
+        &crate::path::Path::new(),
+        || desc.getattr("_encode"), // boundary-allow(R-a): A 类显式回调 Adapter._encode：取 bound method 经 call_user_with(AttributeRead) 分类，非隐式协议适配
+        |e, _| ConstructError::Compilation {
             message: format!(
                 "AdapterDescriptor missing '_encode' method: {} (field index {}). \
                  Ensure the field is an Adapter (or SymmetricAdapter) subclass instance.",
                 e, field_index
             ),
-        })?
-        .unbind();
+        },
+    )?
+    .unbind();
 
     Ok(AdapterCallbackNode::new(subcon_node, decode, encode))
 }
@@ -2817,7 +2822,7 @@ fn build_seek_or_pointer_offset(
         })?;
 
     // 尝试 extract 为 i64（常量路径）。失败表示是表达式。
-    match value_obj.extract::<i64>() {
+    match compile_int(&value_obj) {
         Ok(n) => Ok((Some(n), None)),
         Err(_) => {
             // 表达式路径：从 expr_programs[field_index][param_name] 取
@@ -2890,16 +2895,16 @@ fn build_seek_node(
     };
 
     // whence：默认 0（Start）。Python int → Whence enum。
-    let whence_val: i64 = desc
+    let __v_whence_val = desc
         .getattr("whence")
         .map_err(|e| ConstructError::Compilation {
             message: format!(
                 "SeekDescriptor missing 'whence' attribute: {} (field index {})",
                 e, field_index
             ),
-        })?
-        .extract()
-        .map_err(|_| ConstructError::Compilation {
+        })?;
+    let whence_val: i64 =
+        compile_int(&__v_whence_val).map_err(|_| ConstructError::Compilation {
             message: format!(
                 "SeekDescriptor 'whence' attribute must be int 0/1/2 (field index {})",
                 field_index
@@ -2942,7 +2947,7 @@ fn build_pointer_node(
 
     // 2. relativeOffset（bool，默认 False）
     let relative: bool = match desc.getattr("relativeOffset") {
-        Ok(v) => v.extract().map_err(|_| ConstructError::Compilation {
+        Ok(v) => compile_bool(&v).map_err(|_| ConstructError::Compilation {
             message: format!(
                 "PointerDescriptor 'relativeOffset' attribute must be bool (field index {})",
                 field_index
@@ -3037,7 +3042,7 @@ fn build_prefixed_node(
 
     // 3. includelength（bool，默认 False）。
     let includelength: bool = match desc.getattr("includelength") {
-        Ok(v) => v.extract().map_err(|_| ConstructError::Compilation {
+        Ok(v) => compile_bool(&v).map_err(|_| ConstructError::Compilation {
             message: format!(
                 "PrefixedDescriptor 'includelength' attribute must be bool (field index {})",
                 field_index
@@ -3096,38 +3101,32 @@ fn parse_expr_ops_from_py(ops_list: &Bound<'_, PyAny>) -> Result<Vec<ExprOp>, Co
                         .unwrap_or_default()
                 ),
             })?;
-        let op_name: String = tuple
-            .get_item(0)
-            .map_err(|e| ConstructError::Compilation {
-                message: format!("ExprOp tuple missing op name: {}", e),
-            })?
-            .extract()
-            .map_err(|e| ConstructError::Compilation {
+        let __v_op_name = tuple.get_item(0).map_err(|e| ConstructError::Compilation {
+            message: format!("ExprOp tuple missing op name: {}", e),
+        })?;
+        let op_name: String =
+            compile_str(&__v_op_name).map_err(|e| ConstructError::Compilation {
                 message: format!("ExprOp op name must be a string: {}", e),
             })?;
         let op = match op_name.as_str() {
             "getint" => {
-                let idx: usize = tuple
-                    .get_item(1)
-                    .map_err(|e| ConstructError::Compilation {
-                        message: format!("getint missing index: {}", e),
-                    })?
-                    .extract()
-                    .map_err(|e| ConstructError::Compilation {
+                let __v_idx = tuple.get_item(1).map_err(|e| ConstructError::Compilation {
+                    message: format!("getint missing index: {}", e),
+                })?;
+                let idx: usize = compile_int(&__v_idx).map(|v| v as usize).map_err(|e| {
+                    ConstructError::Compilation {
                         message: format!("getint index must be int: {}", e),
-                    })?;
+                    }
+                })?;
                 ExprOp::GetInt(idx)
             }
             "const" => {
-                let val: i64 = tuple
-                    .get_item(1)
-                    .map_err(|e| ConstructError::Compilation {
-                        message: format!("const missing value: {}", e),
-                    })?
-                    .extract()
-                    .map_err(|e| ConstructError::Compilation {
-                        message: format!("const value must be int: {}", e),
-                    })?;
+                let __v_val = tuple.get_item(1).map_err(|e| ConstructError::Compilation {
+                    message: format!("const missing value: {}", e),
+                })?;
+                let val: i64 = compile_int(&__v_val).map_err(|e| ConstructError::Compilation {
+                    message: format!("const value must be int: {}", e),
+                })?;
                 ExprOp::Const(val)
             }
             "add" => ExprOp::Add,
@@ -3192,31 +3191,12 @@ fn is_structmixin_subclass(cls: &Bound<'_, PyType>) -> Result<bool, ConstructErr
 ///
 /// # 错误
 ///
-/// - `hasattr` 内部抛出异常时返回 `false`（保守起见，不视为 Adapter）。
+/// - 只读类型命名空间（MRO tp_dict），不执行用户代码，无异常路径。
 fn is_adapter_like(desc: &Bound<'_, PyAny>) -> bool {
-    let has_decode = desc
-        .hasattr("_decode")
-        .map(|h| {
-            h && {
-                // 进一步检查 _decode 是 callable（防御性，避免误判有同名属性的对象）
-                desc.getattr("_decode")
-                    .map(|d| d.is_callable())
-                    .unwrap_or(false)
-            }
-        })
-        .unwrap_or(false);
-    if !has_decode {
-        return false;
-    }
-    desc.hasattr("_encode")
-        .map(|h| {
-            h && {
-                desc.getattr("_encode")
-                    .map(|d| d.is_callable())
-                    .unwrap_or(false)
-            }
-        })
-        .unwrap_or(false)
+    // BL-03a：只读类型命名空间（方法定义在类上），不对实例做 hasattr/getattr。
+    let ty = desc.get_type();
+    type_dict_lookup(&ty, "_decode").is_some_and(|d| d.is_callable())
+        && type_dict_lookup(&ty, "_encode").is_some_and(|d| d.is_callable())
 }
 
 /// 为编译期错误附加字段名上下文。
@@ -3436,14 +3416,12 @@ fn build_probe_node(
     let into: Option<FieldName> = if into_obj.is_none() {
         None
     } else {
-        let name: String = into_obj
-            .extract()
-            .map_err(|e| ConstructError::Compilation {
-                message: format!(
-                    "ProbeDescriptor 'into' must be a string or None, got error: {} (field index {})",
-                    e, field_index
-                ),
-            })?;
+        let name: String = compile_str(&into_obj).map_err(|e| ConstructError::Compilation {
+            message: format!(
+                "ProbeDescriptor 'into' must be a string or None, got error: {} (field index {})",
+                e, field_index
+            ),
+        })?;
         Some(FieldName::new(py, name))
     };
 
@@ -3459,7 +3437,7 @@ fn build_probe_node(
     let lookahead: Option<usize> = if lookahead_obj.is_none() {
         None
     } else {
-        let n: usize = lookahead_obj.extract().map_err(|e| ConstructError::Compilation {
+        let n: usize = compile_int(&lookahead_obj).map(|v| v as usize).map_err(|e| ConstructError::Compilation {
             message: format!(
                 "ProbeDescriptor 'lookahead' must be an int or None, got error: {} (field index {})",
                 e, field_index
@@ -3510,7 +3488,7 @@ fn build_aligned_node(
                 e, field_index
             ),
         })?;
-    let modulus_program: ExprProgram = match modulus_obj.extract::<i64>() {
+    let modulus_program: ExprProgram = match compile_int(&modulus_obj) {
         Ok(n) => {
             // modulus < 2 编译期拒绝（PaddingError 等价）。
             if n < 2 {
@@ -3569,14 +3547,14 @@ fn build_aligned_node(
             ),
         })?;
     // 期望 1 字节 bytes。
-    let pattern_bytes: &[u8] = pattern_obj
-        .extract()
-        .map_err(|_| ConstructError::Compilation {
+    let pattern_bytes_vec: Vec<u8> =
+        compile_bytes(&pattern_obj).map_err(|_| ConstructError::Compilation {
             message: format!(
                 "AlignedDescriptor 'pattern' must be 1-byte bytes (field index {})",
                 field_index
             ),
         })?;
+    let pattern_bytes: &[u8] = &pattern_bytes_vec;
     if pattern_bytes.len() != 1 {
         // pattern len != 1 编译期 PaddingError。
         return Err(ConstructError::Compilation {
@@ -3747,9 +3725,8 @@ fn build_checksum_node(
                             e, field_index
                         ),
                     })?;
-            let name_str: String = name_obj
-                .extract()
-                .map_err(|_| ConstructError::Compilation {
+            let name_str: String =
+                compile_str(&name_obj).map_err(|_| ConstructError::Compilation {
                     message: format!(
                         "HashAlgo.name is not a string (field index {})",
                         field_index
@@ -3835,16 +3812,16 @@ fn build_checksum_node(
         BytesSource::StreamRange { start, end }
     } else {
         // ContextBytes：从 bytesfunc 属性取字段名
-        let bytesfunc_name: String = desc
+        let __v_bytesfunc_name = desc
             .getattr("bytesfunc_name")
             .map_err(|e| ConstructError::Compilation {
                 message: format!(
                     "ChecksumDescriptor missing 'bytesfunc_name' attribute (ContextBytes mode): {} (field index {})",
                     e, field_index
                 ),
-            })?
-            .extract()
-            .map_err(|_| ConstructError::Compilation {
+            })?;
+        let bytesfunc_name: String =
+            compile_str(&__v_bytesfunc_name).map_err(|_| ConstructError::Compilation {
                 message: format!(
                     "ChecksumDescriptor.bytesfunc_name must be a string (field index {})",
                     field_index
@@ -3965,10 +3942,12 @@ fn build_flags_enum_node(
         })?;
     let mut flags = Vec::with_capacity(flags_bound.len());
     for (k, v) in flags_bound.iter() {
-        let name: Py<PyString> = k.extract().map_err(|_| ConstructError::Compilation {
-            message: "FlagsEnum flag name not a str".to_string(),
-        })?;
-        let value: i64 = v.extract().map_err(|_| ConstructError::Compilation {
+        let name: Py<PyString> = compile_str(&k)
+            .map(|s| PyString::new_bound(py, &s).unbind())
+            .map_err(|_| ConstructError::Compilation {
+                message: "FlagsEnum flag name not a str".to_string(),
+            })?;
+        let value: i64 = compile_int(&v).map_err(|_| ConstructError::Compilation {
             message: "FlagsEnum flag value not an int".to_string(),
         })?;
         flags.push((name, value));
@@ -4145,7 +4124,7 @@ fn build_union_node(
         {
             let n: String = sub_desc
                 .getattr("name")
-                .and_then(|n| n.extract())
+                .and_then(|n| compile_str(&n))
                 .map_err(|e| ConstructError::Compilation {
                     message: format!("Union Renamed.name not a str: {}", e),
                 })?;
@@ -4185,9 +4164,9 @@ fn build_union_node(
         })?;
     let parsefrom = if parsefrom_obj.is_none() {
         ParseFrom::None
-    } else if let Ok(idx) = parsefrom_obj.extract::<i64>() {
+    } else if let Ok(idx) = compile_int(&parsefrom_obj) {
         ParseFrom::Index(idx as usize)
-    } else if let Ok(name) = parsefrom_obj.extract::<String>() {
+    } else if let Ok(name) = compile_str(&parsefrom_obj) {
         // 编译期 name→index 解析
         let resolved = *name_to_index
             .get(&name)
@@ -4245,7 +4224,7 @@ fn build_sequence_node(
         {
             let n: String = sub_desc
                 .getattr("name")
-                .and_then(|n| n.extract())
+                .and_then(|n| compile_str(&n))
                 .map_err(|e| ConstructError::Compilation {
                     message: format!("Sequence Renamed.name not a str: {}", e),
                 })?;
@@ -4309,9 +4288,9 @@ fn build_process_xor_node(
         .map_err(|e| ConstructError::Compilation {
             message: format!("ProcessXorDescriptor missing 'padfunc': {}", e),
         })?;
-    let pad = if let Ok(v) = padfunc.extract::<i64>() {
+    let pad = if let Ok(v) = compile_int(&padfunc) {
         XorPad::Int(v as u8)
-    } else if let Ok(b) = padfunc.extract::<&[u8]>() {
+    } else if let Ok(b) = compile_bytes(&padfunc) {
         if b.len() == 1 {
             XorPad::Int(b[0])
         } else {
@@ -4379,7 +4358,7 @@ fn build_named_tuple_node(
     // 编译期调用 collections.namedtuple 物化 factory
     let tuplename: String = desc
         .getattr("tuplename")
-        .and_then(|n| n.extract())
+        .and_then(|n| compile_str(&n))
         .map_err(|e| ConstructError::Compilation {
             message: format!("NamedTupleDescriptor.tuplename not a str: {}", e),
         })?;
@@ -4389,9 +4368,9 @@ fn build_named_tuple_node(
             message: format!("NamedTupleDescriptor missing 'tuplefields': {}", e),
         })?;
     // tuplefields 可为 str（空格分隔）或 list
-    let field_names_list: Vec<String> = if let Ok(s) = tuplefields_obj.extract::<String>() {
+    let field_names_list: Vec<String> = if let Ok(s) = compile_str(&tuplefields_obj) {
         s.split_whitespace().map(|s| s.to_string()).collect()
-    } else if let Ok(v) = tuplefields_obj.extract::<Vec<String>>() {
+    } else if let Ok(v) = compile_vec(&tuplefields_obj, |it| exact_str(it).map(|s| s.to_string())) {
         v
     } else {
         return Err(ConstructError::Compilation {
@@ -4485,7 +4464,7 @@ fn compile_int_or_expr_program(
         .map_err(|e| ConstructError::Compilation {
             message: format!("Descriptor missing '{}': {}", attr, e),
         })?;
-    if let Ok(v) = val_obj.extract::<i64>() {
+    if let Ok(v) = compile_int(&val_obj) {
         Ok(ExprProgram::new(vec![ExprOp::Const(v)]))
     } else {
         // 表达式路径：从 expr_programs[field_index][attr] 取
@@ -4565,7 +4544,7 @@ fn parse_expr_ops(ops_obj: &Bound<'_, PyAny>) -> Result<ExprProgram, ConstructEr
             })?;
         let name: String = op_tuple
             .get_item(0)
-            .and_then(|n| n.extract())
+            .and_then(|n| compile_str(&n))
             .map_err(|e| ConstructError::Compilation {
                 message: format!("expression op name not a str: {}", e),
             })?;
@@ -4573,7 +4552,7 @@ fn parse_expr_ops(ops_obj: &Bound<'_, PyAny>) -> Result<ExprProgram, ConstructEr
             "const" => {
                 let v: i64 = op_tuple
                     .get_item(1)
-                    .and_then(|v| v.extract())
+                    .and_then(|v| compile_int(&v))
                     .map_err(|e| ConstructError::Compilation {
                         message: format!("const op value not i64: {}", e),
                     })?;
@@ -4582,7 +4561,7 @@ fn parse_expr_ops(ops_obj: &Bound<'_, PyAny>) -> Result<ExprProgram, ConstructEr
             "getint" => {
                 let idx: usize = op_tuple
                     .get_item(1)
-                    .and_then(|v| v.extract())
+                    .and_then(|v| compile_int(&v).map(|i| i as usize))
                     .map_err(|e| ConstructError::Compilation {
                         message: format!("getint op index not usize: {}", e),
                     })?;

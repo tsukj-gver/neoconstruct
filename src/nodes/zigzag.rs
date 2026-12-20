@@ -15,12 +15,14 @@
 //! 的 parse/build 方法。ZigZag 仅多一次 XOR + shift，组合 Node
 //! 会引入额外 dispatch 开销。
 
+use super::common::obj_type_name;
 use super::{PyTraverseError, PyVisit};
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::nodes::varint::VarIntNode;
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
+use crate::value_gate::{exact_int, exact_int_as_u64, normalize_int_or_none};
 use pyo3::conversion::IntoPy;
 use pyo3::prelude::*;
 
@@ -62,13 +64,12 @@ impl super::Construct for ZigZagNode {
         // 复用 VarIntNode 解码（得到无符号 zz 值），再做 ZigZag 反变换
         let zz_node = VarIntNode::new();
         let zz_py = zz_node.parse(py, stream, ctx, path)?;
-        let zz: u64 = zz_py
-            .bind(py)
-            .extract()
-            .map_err(|_| ConstructError::Integer {
-                message: "ZigZag: VarInt decode returned non-u64".into(),
-                path: path.to_string(),
-            })?;
+        // VarInt 解码结果是精确 int（内核自建）；越界是内部不变量，不丢 PyErr 文本。
+        let zz: u64 = exact_int_as_u64(zz_py.bind(py)).ok_or_else(|| {
+            crate::error::invariant(pyo3::exceptions::PyTypeError::new_err(
+                "ZigZag: VarInt decode returned non-u64 integer",
+            ))
+        })?;
         // ZigZag 反变换：n = (zz >> 1) ^ -(zz & 1)
         // -(zz & 1) as i64：zz&1 为 0 或 1，取负后为 0 或 -1（all-ones），
         // XOR 等价于"zz 为奇数时翻转所有位"。
@@ -84,16 +85,17 @@ impl super::Construct for ZigZagNode {
         ctx: &mut Context<'_>,
         path: &mut Path,
     ) -> Result<(), ConstructError> {
-        let val: i64 = obj.extract::<i64>().map_err(|_| {
-            // Python ZigZag 仅检查 isinstance(obj, int)（core.py:1679），不检查范围
-            // （Python int 无限精度，ZigZag 调 VarInt 处理任意大小）。Rust 限 i64
-            // （i64 范围决策）：非 int 或超 i64 都归 IntegerError，与 Python
-            // IntegerError 对齐。
-            ConstructError::Integer {
-                message: format!("value {} is not an integer or out of i64 range", obj),
+        // BL-03a：精确 int 直接 C 级；否则 normalize(Int)。非 int 或超 i64 都归
+        // IntegerError（与 Python 对齐）；用户 __index__ 异常按 Host/Control/User 传播。
+        let val: i64 = normalize_int_or_none(py, obj, path)?
+            .and_then(|v| exact_int(v.bind(py)))
+            .ok_or_else(|| ConstructError::Integer {
+                message: format!(
+                    "value of type {} is not an integer or out of i64 range",
+                    obj_type_name(obj)
+                ),
                 path: path.to_string(),
-            }
-        })?;
+            })?;
         // ZigZag 正变换：zz = (val << 1) ^ (val >> 63)（Rust 算术右移）
         // val >> 63：i64 算术右移，负数为 -1（all-ones），正数为 0。
         // XOR 等价于"负数时翻转所有位"。结果 as u64 提供无符号位模式给 VarInt 编码。

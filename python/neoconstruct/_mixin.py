@@ -31,6 +31,7 @@ import threading
 import weakref
 
 from ._errors import CompilationError, ConstructError, UnresolvedReferenceError
+from ._normalize import Mismatch, to_bytes
 
 # ---------------------------------------------------------------------------
 # Rust 扩展导入
@@ -1327,7 +1328,9 @@ class StructMixin:
         （Rust 内部通过 create_class + force_setattr 构造实例，
         无 Python 侧 ``cls(**dict)`` kwargs unpacking 开销）。
 
-        :param data: 待解析的字节数据。
+        :param data: 待解析的字节数据。精确 ``bytes`` 直接使用；其它 bytes-like
+                    （``bytearray`` / ``memoryview`` / ``__bytes__`` / buffer）在入口
+                    归一化为 ``bytes``（BL-03b）；不支持的类型抛 ``TypeError``。
         :return: 本类的实例，字段值从 ``data`` 中解析得到。
         :raises CompilationError: 声明协议违规（缺 @dataclass、InitVar、带参
                                   ``__post_init__``、slots）；在首次 parse 前校验。
@@ -1342,6 +1345,18 @@ class StructMixin:
                 "{} 尚未完成编译（可能存在未解析的前向引用），"
                 "请确保所有被引用的类型已定义后再调用 parse".format(cls.__name__)
             )
+        # BL-03b（L1 入口归一化，设计 §2.3）：Rust 侧只接收精确 bytes；其它
+        # bytes-like（bytearray/memoryview/__bytes__/buffer）在这里一次拷贝。
+        # 协议内的用户异常原样传播；类型不支持（str/int/…）抛 TypeError。
+        if type(data) is not bytes:
+            try:
+                data = to_bytes(data)
+            except Mismatch as exc:
+                raise TypeError(
+                    "{}.parse() expects bytes-like data, got {}. {}".format(
+                        cls.__name__, type(data).__name__, exc.reason
+                    )
+                ) from None
         # Rust 内部直接构造实例，不再 cls(**raw_fields)
         return schema._parse_raw(data)
 

@@ -14,6 +14,7 @@
 //! 语义等同 `bytes`）；int / str 等其他类型拒绝。
 
 use super::{PyTraverseError, PyVisit};
+use crate::call_user::expr_err;
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::expr::{eval_expr_int, ExprProgram};
@@ -148,16 +149,10 @@ impl super::Construct for BytesNode {
         let length = match &self.length {
             BytesLength::Const(n) => *n,
             BytesLength::Expr(prog) => {
-                let n = eval_expr_int(prog, ctx, py).map_err(|e| {
-                    // Expr* 错误不携带 path，转换为 Generic 以暴露出错位置。
-                    ConstructError::Generic {
-                        message: format!(
-                            "Bytes length expression evaluation failed: {}",
-                            e.full_message()
-                        ),
-                        path: path.to_string(),
-                    }
-                })?;
+                // Expr* 是 Program 类错误（DEC-09）：保留原变体（不得包成 Generic
+                // 降级为 DataMismatch，否则 Select/Peek 会重试/吞掉程序错误），
+                // 仅重建 path。
+                let n = eval_expr_int(prog, ctx, py).map_err(expr_err("length"))?;
                 if n < 0 {
                     return Err(ConstructError::FieldLength {
                         message: format!("Bytes length expression evaluated to negative: {}", n),
@@ -181,27 +176,19 @@ impl super::Construct for BytesNode {
         path: &mut Path,
     ) -> Result<(), ConstructError> {
         // 接受 bytes / bytearray / memoryview（语义等同 bytes）。
-        let data = super::common::extract_bytes_like(py, obj).map_err(|type_name| {
-            ConstructError::Generic {
-                message: format!(
-                    "expected bytes object for Bytes field, received non-bytes value of type {}",
-                    type_name,
-                ),
+        let data = super::common::extract_bytes_like(py, obj, path).map_err(|e| {
+            e.or_else(|_| ConstructError::Generic {
+                message: "expected bytes object for Bytes field, received non-bytes value"
+                    .to_string(),
                 path: path.to_string(),
-            }
+            })
         })?;
 
         // 校验长度（对齐 Python construct 的 stream_write 行为）。
         let expected = match &self.length {
             BytesLength::Const(n) => *n,
             BytesLength::Expr(prog) => {
-                let n = eval_expr_int(prog, ctx, py).map_err(|e| ConstructError::Generic {
-                    message: format!(
-                        "Bytes length expression evaluation failed during build: {}",
-                        e.full_message()
-                    ),
-                    path: path.to_string(),
-                })?;
+                let n = eval_expr_int(prog, ctx, py).map_err(expr_err("length"))?;
                 if n < 0 {
                     return Err(ConstructError::FieldLength {
                         message: format!("Bytes length expression evaluated to negative: {}", n),
@@ -490,7 +477,8 @@ mod tests {
 
     #[test]
     fn parse_expr_without_expr_values_returns_error() {
-        // ctx.expr_values 未初始化（new_root 未调用 init_expr_values）→ ExprContext → Generic
+        // ctx.expr_values 未初始化（new_root 未调用 init_expr_values）→ ExprContext（Program 类，
+        // DEC-09：保留变体不被包成 Generic，仅重建 path）
         with_py(|py| {
             let prog = ExprProgram::new(vec![ExprOp::GetInt(0)]);
             let node = BytesNode::new_expr(prog);
@@ -500,7 +488,12 @@ mod tests {
             let err = node
                 .parse(py, &mut stream, &mut ctx, &mut path)
                 .expect_err("should fail");
-            assert!(matches!(err, ConstructError::Generic { .. }));
+            match &err {
+                ConstructError::ExprContext { path, .. } => {
+                    assert_eq!(path, "root.length");
+                }
+                other => panic!("expected ExprContext, got {:?}", other),
+            }
         });
     }
 

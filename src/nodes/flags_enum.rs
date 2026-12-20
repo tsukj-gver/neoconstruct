@@ -24,14 +24,28 @@
 //! 开销（Rust 端直接遍历 Vec）。`encmapping` 同 EnumNode（str→int）。
 
 use crate::context::Context;
+use crate::error::invariant;
 use crate::error::ConstructError;
 use crate::nodes::Node;
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
+use crate::value_gate::{
+    as_exact_dict, dict_lookup, exact_int, exact_str, exact_truthy, normalize,
+    normalize_int_or_none, repr_user, NormalizeError, NormalizeKind,
+};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyLong, PyString};
+use pyo3::types::{PyDict, PyString};
 
+use super::common::obj_type_name;
 use super::{Construct, PyTraverseError, PyVisit};
+
+/// encmapping 的值在声明期已是精确 int；否则是声明期不变量破坏。
+fn flag_value(py: Python<'_>, v: &Py<PyAny>, path: &Path) -> Result<i64, ConstructError> {
+    exact_int(v.bind(py)).ok_or_else(|| ConstructError::Generic {
+        message: "FlagsEnum encmapping value not int".to_string(),
+        path: path.to_string(),
+    })
+}
 
 /// 标志位枚举节点：subcon 整数 → dict（每 flag 一 bool）。
 ///
@@ -94,17 +108,12 @@ impl Construct for FlagsEnumNode {
         path: &mut Path,
     ) -> Result<Py<PyAny>, ConstructError> {
         let obj = self.inner.parse(py, stream, ctx, path)?;
-        let int_val: i64 = obj
-            .bind(py)
-            .extract()
-            .map_err(|_| ConstructError::Generic {
+        let int_val: i64 = normalize_int_or_none(py, obj.bind(py), path)?
+            .and_then(|v| exact_int(v.bind(py)))
+            .ok_or_else(|| ConstructError::Generic {
                 message: format!(
                     "FlagsEnum inner must return int, got {}",
-                    obj.bind(py)
-                        .get_type()
-                        .name()
-                        .map(|s| s.to_string())
-                        .unwrap_or_default()
+                    obj_type_name(obj.bind(py))
                 ),
                 path: path.to_string(),
             })?;
@@ -113,7 +122,7 @@ impl Construct for FlagsEnumNode {
         // 形态对称（部分键 dict），内部实现细节不泄漏到值。
         for (name, value) in &self.flags {
             let set = (int_val & value) == *value;
-            result.set_item(name.bind(py), set)?;
+            result.set_item(name.bind(py), set).map_err(invariant)?;
         }
         Ok(result.into_py(py))
     }
@@ -126,18 +135,15 @@ impl Construct for FlagsEnumNode {
         ctx: &mut Context<'_>,
         path: &mut Path,
     ) -> Result<(), ConstructError> {
-        let int_val: i64 = if obj.is_instance_of::<PyLong>() {
-            // int 直接用（含 bool：Python bool 是 int 子类，同 Enum 处理）。
-            obj.extract().map_err(|_| ConstructError::Generic {
-                message: "FlagsEnum build: int obj extract failed".to_string(),
-                path: path.to_string(),
-            })?
-        } else if obj.is_instance_of::<PyString>() {
-            // str → split("|") 后查 encmapping OR。
-            let s: String = obj.extract().map_err(|_| ConstructError::Generic {
-                message: "FlagsEnum build: str obj extract failed".to_string(),
-                path: path.to_string(),
-            })?;
+        // BL-03a：只对精确内置值做 C 级处理；非精确值交 normalize（Int / Mapping /
+        // EnumValue），协议代码在 Python 内执行，异常按 Host/Control/User 传播。
+        let int_val: i64 = if let Some(n) =
+            normalize_int_or_none(py, obj, path)?.and_then(|v| exact_int(v.bind(py)))
+        {
+            n
+        } else if let Some(s) = exact_str(obj) {
+            // str → split("|") 后查 encmapping OR（键为精确 str，表为精确 dict）。
+            let s = s.to_string();
             let mut acc: i64 = 0;
             for name in s.split('|') {
                 let trimmed = name.trim();
@@ -145,23 +151,13 @@ impl Construct for FlagsEnumNode {
                     continue;
                 }
                 let name_py = PyString::new_bound(py, trimmed);
-                match self
-                    .encmapping
-                    .bind(py)
-                    .get_item(&name_py)
-                    .map_err(ConstructError::from)?
-                {
-                    Some(v) => {
-                        acc |= v.extract::<i64>().map_err(|_| ConstructError::Generic {
-                            message: "FlagsEnum encmapping value not int".to_string(),
-                            path: path.to_string(),
-                        })?
-                    }
+                match dict_lookup(py, &self.encmapping, &name_py)? {
+                    Some(v) => acc |= flag_value(py, &v, path)?,
                     None => {
                         return Err(ConstructError::Mapping {
                             message: format!(
                                 "building failed, unknown label: {}",
-                                obj.repr().map(|r| r.to_string()).unwrap_or_default()
+                                repr_user(py, obj, path)?
                             ),
                             path: path.to_string(),
                         })
@@ -169,41 +165,49 @@ impl Construct for FlagsEnumNode {
                 }
             }
             acc
-        } else if obj.is_instance_of::<PyDict>() {
-            // dict → 遍历 items，name 不以 "_" 开头且 value truthy 时 OR。
-            let d = obj
-                .downcast::<PyDict>()
-                .map_err(|_| ConstructError::Generic {
-                    message: "FlagsEnum build: dict downcast failed".to_string(),
-                    path: path.to_string(),
-                })?;
+        } else {
+            // dict（精确，或 normalize(Mapping) 拷贝为精确 dict）。
+            let dict_obj: Py<PyAny> = match normalize(py, NormalizeKind::Mapping, obj, path) {
+                Ok(d) => d,
+                Err(NormalizeError::Classified(e)) => return Err(e),
+                Err(NormalizeError::Mismatch(_)) => {
+                    return Err(ConstructError::Mapping {
+                        message: format!(
+                            "building failed, FlagsEnum build expects int/str/dict, got {}",
+                            obj_type_name(obj)
+                        ),
+                        path: path.to_string(),
+                    })
+                }
+            };
+            let d = as_exact_dict(dict_obj.bind(py))?;
             let mut acc: i64 = 0;
             for (k, v) in d.iter() {
-                let name_str: String = match k.extract() {
-                    Ok(s) => s,
-                    Err(_) => continue, // 非 str key 跳过（对齐 Python 隐式行为）。
+                let Some(name_str) = exact_str(&k).map(|s| s.to_string()) else {
+                    continue; // 非 str key 跳过（对齐 Python 隐式行为）。
                 };
                 if name_str.starts_with('_') {
                     continue;
                 }
-                let truthy = v.is_truthy()?;
+                // 真值：精确内置 C 级；非精确值 normalize(EnumValue)。
+                let truthy = exact_truthy(py, &v, path).map_err(|e| {
+                    e.or_else(|e| ConstructError::Mapping {
+                        message: format!(
+                            "building failed, flag truthiness check: {}",
+                            e.mismatch_reason()
+                        ),
+                        path: path.to_string(),
+                    })
+                })?;
                 if truthy {
-                    let k_repr = k.repr().ok().map(|r| r.to_string()).unwrap_or_default();
-                    match self
-                        .encmapping
-                        .bind(py)
-                        .get_item(k)
-                        .map_err(ConstructError::from)?
-                    {
-                        Some(val) => {
-                            acc |= val.extract::<i64>().map_err(|_| ConstructError::Generic {
-                                message: "FlagsEnum encmapping value not int".to_string(),
-                                path: path.to_string(),
-                            })?
-                        }
+                    match dict_lookup(py, &self.encmapping, &k)? {
+                        Some(val) => acc |= flag_value(py, &val, path)?,
                         None => {
                             return Err(ConstructError::Mapping {
-                                message: format!("building failed, unknown label: {}", k_repr),
+                                message: format!(
+                                    "building failed, unknown label: {}",
+                                    repr_user(py, &k, path)?
+                                ),
                                 path: path.to_string(),
                             })
                         }
@@ -211,17 +215,6 @@ impl Construct for FlagsEnumNode {
                 }
             }
             acc
-        } else {
-            return Err(ConstructError::Mapping {
-                message: format!(
-                    "building failed, FlagsEnum build expects int/str/dict, got {}",
-                    obj.get_type()
-                        .name()
-                        .map(|s| s.to_string())
-                        .unwrap_or_default()
-                ),
-                path: path.to_string(),
-            });
         };
         let int_obj = int_val.into_py(py);
         self.inner.build(py, int_obj.bind(py), stream, ctx, path)

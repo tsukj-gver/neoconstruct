@@ -12,6 +12,7 @@ use crate::nodes::strings::encoding::Encoding;
 use crate::nodes::{PyTraverseError, PyVisit};
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
+use crate::value_gate::{exact_int, normalize_int_or_none};
 use pyo3::prelude::*;
 
 /// 长度前缀字符串节点（独立实现，不依赖 Prefixed）。
@@ -102,22 +103,13 @@ impl crate::nodes::Construct for PascalStringNode {
                 return Err(e);
             }
         };
-        // 2. extract 为 i64。非整数返回 Range 错误。
-        let length_i64: i64 = length_obj.bind(py).extract().map_err(|_| {
-            let type_name = length_obj
-                .bind(py)
-                .get_type()
-                .name()
-                .map(|n| n.to_string())
-                .unwrap_or_else(|_| "<unknown>".to_string());
-            ConstructError::Range {
-                message: format!(
-                    "PascalString lengthfield returned non-integer value of type {}",
-                    type_name
-                ),
+        // 2. BL-03a：lengthfield 结果须为精确 int 或经 normalize(Int)；Mismatch → Range。
+        let length_i64: i64 = normalize_int_or_none(py, length_obj.bind(py), path)?
+            .and_then(|v| exact_int(v.bind(py)))
+            .ok_or_else(|| ConstructError::Range {
+                message: "PascalString lengthfield returned non-integer value".to_string(),
                 path: path.to_string(),
-            }
-        })?;
+            })?;
         // 3. 负数 count 返回 Range 错误。
         if length_i64 < 0 {
             return Err(ConstructError::Range {

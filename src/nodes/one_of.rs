@@ -18,6 +18,7 @@ use crate::error::ConstructError;
 use crate::nodes::Node;
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
+use crate::value_gate::{collection_contains, lookup_key_or_none, repr_user};
 use pyo3::prelude::*;
 use pyo3::types::PyFrozenSet;
 
@@ -75,16 +76,18 @@ impl Construct for OneOfNode {
         let obj = self.inner.parse(py, stream, ctx, path)?;
         let obj_bound = obj.bind(py);
         // bool 是 int 子类，valids 含 1 时 True 也匹配（Python 语义）。
-        let contains = self
-            .valids
-            .bind(py)
-            .contains(obj_bound)
-            .map_err(ConstructError::from)?;
+        // 经 L7 边界（SetMembership：用户 __hash__/__eq__）：Host/Control 保真。
+        // 键归一化后在精确 frozenset 上做 C 级成员校验（BL-03a）。
+        // 非精确键 → normalize(EnumValue)；Mismatch（类型不支持）视为不在集合内（DataMismatch）。
+        let contains = match lookup_key_or_none(py, obj_bound, path)? {
+            Some(key) => collection_contains(py, self.valids.bind(py), key.bind(py))?,
+            None => false,
+        };
         if !contains {
             return Err(ConstructError::Validation {
                 message: format!(
                     "object failed validation: {}",
-                    obj_bound.repr().map(|r| r.to_string()).unwrap_or_default()
+                    repr_user(py, obj_bound, path)?
                 ),
                 path: path.to_string(),
             });
@@ -100,17 +103,15 @@ impl Construct for OneOfNode {
         ctx: &mut Context<'_>,
         path: &mut Path,
     ) -> Result<(), ConstructError> {
-        let contains = self
-            .valids
-            .bind(py)
-            .contains(obj)
-            .map_err(ConstructError::from)?;
+        // 键归一化后在精确 frozenset 上做 C 级成员校验（BL-03a）。
+        // 非精确键 → normalize(EnumValue)；Mismatch（类型不支持）视为不在集合内（DataMismatch）。
+        let contains = match lookup_key_or_none(py, obj, path)? {
+            Some(key) => collection_contains(py, self.valids.bind(py), key.bind(py))?,
+            None => false,
+        };
         if !contains {
             return Err(ConstructError::Validation {
-                message: format!(
-                    "object failed validation: {}",
-                    obj.repr().map(|r| r.to_string()).unwrap_or_default()
-                ),
+                message: format!("object failed validation: {}", repr_user(py, obj, path)?),
                 path: path.to_string(),
             });
         }
@@ -173,16 +174,18 @@ impl Construct for NoneOfNode {
     ) -> Result<Py<PyAny>, ConstructError> {
         let obj = self.inner.parse(py, stream, ctx, path)?;
         let obj_bound = obj.bind(py);
-        let contains = self
-            .invalids
-            .bind(py)
-            .contains(obj_bound)
-            .map_err(ConstructError::from)?;
+        // 经 L7 边界（SetMembership：用户 __hash__/__eq__）：Host/Control 保真。
+        // 键归一化后在精确 frozenset 上做 C 级成员校验（BL-03a）。
+        // 非精确键 → normalize(EnumValue)；Mismatch（类型不支持）视为不在集合内（DataMismatch）。
+        let contains = match lookup_key_or_none(py, obj_bound, path)? {
+            Some(key) => collection_contains(py, self.invalids.bind(py), key.bind(py))?,
+            None => false,
+        };
         if contains {
             return Err(ConstructError::Validation {
                 message: format!(
                     "object failed validation: {}",
-                    obj_bound.repr().map(|r| r.to_string()).unwrap_or_default()
+                    repr_user(py, obj_bound, path)?
                 ),
                 path: path.to_string(),
             });
@@ -198,17 +201,15 @@ impl Construct for NoneOfNode {
         ctx: &mut Context<'_>,
         path: &mut Path,
     ) -> Result<(), ConstructError> {
-        let contains = self
-            .invalids
-            .bind(py)
-            .contains(obj)
-            .map_err(ConstructError::from)?;
+        // 键归一化后在精确 frozenset 上做 C 级成员校验（BL-03a）。
+        // 非精确键 → normalize(EnumValue)；Mismatch（类型不支持）视为不在集合内（DataMismatch）。
+        let contains = match lookup_key_or_none(py, obj, path)? {
+            Some(key) => collection_contains(py, self.invalids.bind(py), key.bind(py))?,
+            None => false,
+        };
         if contains {
             return Err(ConstructError::Validation {
-                message: format!(
-                    "object failed validation: {}",
-                    obj.repr().map(|r| r.to_string()).unwrap_or_default()
-                ),
+                message: format!("object failed validation: {}", repr_user(py, obj, path)?),
                 path: path.to_string(),
             });
         }

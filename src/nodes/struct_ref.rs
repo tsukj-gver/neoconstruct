@@ -34,7 +34,7 @@ use crate::path::Path;
 use crate::schema::CompiledSchema;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
-use pyo3::types::PyType;
+use pyo3::types::{PyDict, PyType};
 use std::sync::OnceLock;
 
 use super::{Construct, PyTraverseError, PyVisit};
@@ -145,15 +145,39 @@ impl StructRefNode {
             })?;
         let cls_bound = cls.bind(py);
 
-        let compiled = cls_bound.getattr("_construct_compiled").map_err(|_| {
-            ConstructError::UnresolvedReference {
-                message: format!(
-                    "class '{}' has no '_construct_compiled' attribute \
-                     (not a StructMixin subclass?)",
-                    cls_name
-                ),
+        // BL-03a MG-1：不对用户类做 getattr（可能触发用户 __getattr__ / 元类
+        // __getattribute__）。直接读类的 tp_dict（类命名空间），用 interned str 键做
+        // C 级查找——零用户代码。ABI 依赖：PyTypeObject.tp_dict（项目非 abi3，同
+        // pyo3 `PyType::mro()` 的非 limited 实现与 schema.rs 读 PyBytesObject 的做法）。
+        let cls_type =
+            cls_bound
+                .downcast::<PyType>()
+                .map_err(|e| ConstructError::UnresolvedReference {
+                    message: format!("StructRef target '{}' is not a class: {}", cls_name, e),
+                })?;
+        // SAFETY: cls_type.as_type_ptr() 是有效 PyTypeObject（pyo3 downcast 保证）；
+        // tp_dict 为类型存活期间有效的借用 dict；Bound 借用限定在本函数内，只读。
+        let tp_dict = unsafe { (*cls_type.as_type_ptr()).tp_dict };
+        // SAFETY: tp_dict 为借用的有效 PyObject；from_borrowed_ptr 不 incref。
+        let cls_dict = unsafe { Bound::from_borrowed_ptr(py, tp_dict) };
+        let cls_dict = cls_dict
+            .downcast::<PyDict>()
+            .map_err(|e| crate::error::invariant(e.into()))?;
+        let compiled: Bound<'_, PyAny> = match cls_dict
+            .get_item("_construct_compiled")
+            .map_err(crate::error::invariant)?
+        {
+            Some(v) => v,
+            None => {
+                return Err(ConstructError::UnresolvedReference {
+                    message: format!(
+                        "class '{}' has no '_construct_compiled' attribute \
+                             (not a StructMixin subclass?)",
+                        cls_name
+                    ),
+                })
             }
-        })?;
+        };
 
         // compiled 为 None → 对方仍是延迟桩（前向引用未解析）
         if compiled.is_none() {
@@ -165,15 +189,17 @@ impl StructRefNode {
             });
         }
 
-        let schema: Py<CompiledSchema> =
-            compiled
-                .extract()
-                .map_err(|_| ConstructError::UnresolvedReference {
-                    message: format!(
-                        "'_construct_compiled' of class '{}' is not a CompiledSchema",
-                        cls_name
-                    ),
-                })?;
+        // pyclass downcast（类型检查，不执行协议）；失败文本保留 PyErr。
+        let schema: Py<CompiledSchema> = compiled
+            .downcast::<CompiledSchema>()
+            .map_err(|e| ConstructError::UnresolvedReference {
+                message: format!(
+                    "'_construct_compiled' of class '{}' is not a CompiledSchema: {}",
+                    cls_name, e
+                ),
+            })?
+            .clone()
+            .unbind();
 
         // 3. 只缓存弱引用（OnceLock::set 失败说明并发已被填充，无碍）。
         //    schema 被回收后缓存 upgrade 返回 None，回到步骤 2 重新解析。
@@ -741,6 +767,42 @@ class {name}:
                 .expect("extract");
             let node = StructRefNode::new(cls.clone_ref(py));
             assert!(node.cls().upgrade(py).expect("class alive").is(&cls));
+        });
+    }
+}
+
+#[cfg(test)]
+mod tp_dict_tests {
+    use super::*;
+
+    /// 直接读 `tp_dict` 取类命名空间：对类 setattr 后命中；不经过用户元类
+    /// `__getattribute__`（会抛错）。
+    #[test]
+    fn tp_dict_read_class_namespace_without_metaclass_dispatch() {
+        pyo3::prepare_freethreaded_python();
+        Python::with_gil(|py| {
+            let globals = pyo3::types::PyDict::new_bound(py);
+            py.run_bound(
+                "Meta = type('Meta', (type,), {'__getattribute__': lambda s, n: (_ for _ in ()).throw(KeyboardInterrupt())})\nHost = Meta('Host', (object,), {'_construct_compiled': 42})",
+                Some(&globals),
+                None,
+            )
+            .unwrap();
+            let cls = globals.get_item("Host").unwrap().unwrap();
+            let cls_type = cls.downcast::<PyType>().unwrap();
+            let tp_dict = unsafe { (*cls_type.as_type_ptr()).tp_dict };
+            let dict_bound = unsafe { Bound::from_borrowed_ptr(py, tp_dict) };
+            let d = dict_bound
+                .downcast::<pyo3::types::PyDict>()
+                .expect("tp_dict is a dict");
+            let v: i64 = d
+                .get_item("_construct_compiled")
+                .unwrap()
+                .unwrap()
+                .extract()
+                .unwrap();
+            assert_eq!(v, 42);
+            assert!(crate::value_gate::type_dict_lookup(cls_type, "_construct_compiled").is_some());
         });
     }
 }

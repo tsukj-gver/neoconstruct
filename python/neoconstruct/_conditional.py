@@ -19,6 +19,7 @@ Select / Peek 不吞 ExplicitError，直接传播。
 from ._descriptors import Pass, Renamed
 from ._errors import CompilationError
 from ._mixin import _FieldDescriptor, _ExprRef
+from ._normalize import Mismatch, enum_value, to_mapping
 
 
 # ---------------------------------------------------------------------------
@@ -167,7 +168,27 @@ class SwitchDescriptor:
                 "in the same Struct; arithmetic like (x + 1) is also supported."
             )
         self.keyfunc = keyfunc
-        self.cases = dict(cases) if cases else {}
+        # BL-03b R2（MF-2）：cases 复制为精确 dict，case key 归一化为精确内置
+        # （IntEnum / int 子类 → int，str 子类 → str，Enum 成员 → .value）；
+        # 不可归一的键在构造器抛 TypeError。Rust 侧只对精确键做 C 级比较。
+        try:
+            cases = to_mapping(cases) if cases else {}
+        except Mismatch as exc:
+            raise TypeError(
+                "Switch: parameter 'cases' expects a dict {{key: subcon}}, got {}. {}".format(
+                    type(cases).__name__, exc.reason
+                )
+            ) from None
+        normalized_cases = {}
+        for key, subcon in cases.items():
+            try:
+                normalized_cases[enum_value(key)] = subcon
+            except Mismatch as exc:
+                raise TypeError(
+                    "Switch: case key expects an int/str/bytes scalar or Enum member, "
+                    "got {}. Convert explicitly with int(x)/str(x).".format(type(key).__name__)
+                ) from None
+        self.cases = normalized_cases
         self.default = default if default is not None else Pass
 
     @property

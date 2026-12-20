@@ -16,7 +16,7 @@
 - ProcessRotateLeft(amount, group)：group=1 单字节旋转移位；group>1 走
   通用 bit rotate 分支；amount=0 恒等；build 取负 amount（互逆）。
 - ProcessRotateLeft group=0 → RotationError（parse 侧已验证）。
-- ProcessXor padfunc 传 callable → 编译期 CompilationError。
+- ProcessXor padfunc 传 callable → 构造器 TypeError（BL-03b 声明期拒绝）。
 - Timestamp(subcon, unit, epoch)：unit 是"每 tick 秒数"（0.001=毫秒 tick），
   epoch 为 int 年（1 月 1 日）；参数类型错 → TimestampError（macro 层
   fail fast）。arrow 缺失时跳过（可选依赖）。
@@ -117,13 +117,14 @@ class TestProcessXorSemantics:
         assert XP(pad=0xF0, data=0xF00F).build() == b"\xf0\x00\xff"
 
     def test_processxor_callable_pad_compile_rejected(self):
-        """padfunc=lambda → 编译期 CompilationError（不接受 callable）。[文档]"""
+        """padfunc=lambda → 构造器 TypeError（不接受 callable）。
 
-        with pytest.raises(CompilationError):
+        BL-03b：声明期参数在描述符构造器归一化，callable 不是 int/bytes/表达式，
+        在 ``ProcessXor(...)`` 调用处即被拒绝（不再延迟到编译期）。
+        """
 
-            @dataclass
-            class XC(StructMixin):
-                data: Any = field(ProcessXor(lambda ctx: 0xFF, Int16ub))
+        with pytest.raises(TypeError):
+            ProcessXor(lambda ctx: 0xFF, Int16ub)
 
     def test_processxor_field_requires_explicit_value(self):
         """实例化：必填（Instance 值来源 → TypeError）。[基线]"""

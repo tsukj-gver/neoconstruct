@@ -16,7 +16,7 @@ use crate::context::Context;
 use crate::error::ConstructError;
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
-use pyo3::basic::CompareOp;
+use crate::value_gate::{exact_eq, lookup_key_or_none, repr_user};
 use pyo3::prelude::*;
 
 use super::{Construct, PyTraverseError, PyVisit};
@@ -80,6 +80,23 @@ impl ConstNode {
     }
 }
 
+/// Const 比较（BL-03a）：`a` 先归一化为精确内置（normalize(EnumValue)），两侧都是
+/// 精确内置标量时 C 级 `==`，不派发用户 `__eq__`。归一化失败按 Host/Control/User 传播；
+/// 值不可归一化（Mismatch）视为“不相等”（Const 错误，DataMismatch）。
+fn const_eq(
+    py: Python<'_>,
+    a: &Bound<'_, PyAny>,
+    b: &Bound<'_, PyAny>,
+    path: &Path,
+) -> Result<bool, ConstructError> {
+    if let Some(eq) = exact_eq(py, a, b) {
+        return Ok(eq);
+    }
+    Ok(lookup_key_or_none(py, a, path)?
+        .and_then(|k| exact_eq(py, k.bind(py), b))
+        .unwrap_or(false))
+}
+
 impl Construct for ConstNode {
     fn parse<'py>(
         &self,
@@ -89,23 +106,12 @@ impl Construct for ConstNode {
         path: &mut Path,
     ) -> Result<Py<PyAny>, ConstructError> {
         let obj = self.inner.parse(py, stream, ctx, path)?;
-        // pyo3 rich_compare（C API，对 int/bytes/str 走 C 级 __eq__）。
-        let is_eq = obj
-            .bind(py)
-            .rich_compare(self.value.bind(py), CompareOp::Eq)?
-            .is_truthy()?;
+        // 精确内置 C 级比较；非精确值经 normalize（BL-03a）。
+        let is_eq = const_eq(py, obj.bind(py), self.value.bind(py), path)?;
         if !is_eq {
-            let value_repr = self
-                .value
-                .bind(py)
-                .repr()
-                .map(|r| r.to_string_lossy().into_owned())
-                .unwrap_or_else(|_| "<unrepr>".to_string());
-            let obj_repr = obj
-                .bind(py)
-                .repr()
-                .map(|r| r.to_string_lossy().into_owned())
-                .unwrap_or_else(|_| "<unrepr>".to_string());
+            // 用户 __repr__ 经 L7 边界（Repr）：Host/Control/普通异常原样分类传播。
+            let value_repr = repr_user(py, self.value.bind(py), path)?;
+            let obj_repr = repr_user(py, obj.bind(py), path)?;
             return Err(ConstructError::Const {
                 message: format!("parsing expected {} but parsed {}", value_repr, obj_repr),
                 path: path.to_string(),
@@ -126,18 +132,14 @@ impl Construct for ConstNode {
         // 否则 Const 错误。flagbuildnone=True 对齐 Python。
         let obj_is_none = obj.is_none();
         let is_eq = if !obj_is_none {
-            obj.rich_compare(self.value.bind(py), CompareOp::Eq)?
-                .is_truthy()?
+            const_eq(py, obj, self.value.bind(py), path)?
         } else {
             false
         };
         if obj_is_none || is_eq {
             self.inner.build(py, self.value.bind(py), stream, ctx, path)
         } else {
-            let obj_repr = obj
-                .repr()
-                .map(|r| r.to_string_lossy().into_owned())
-                .unwrap_or_else(|_| "<unrepr>".to_string());
+            let obj_repr = repr_user(py, obj, path)?;
             Err(ConstructError::Const {
                 message: format!("building expected None or value, but got {}", obj_repr),
                 path: path.to_string(),

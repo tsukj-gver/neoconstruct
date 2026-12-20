@@ -85,14 +85,12 @@ impl super::Construct for GreedyBytesNode {
         path: &mut Path,
     ) -> Result<(), ConstructError> {
         // 接受 bytes / bytearray / memoryview（语义等同 bytes）
-        let data = super::common::extract_bytes_like(py, obj).map_err(|type_name| {
-            ConstructError::Generic {
-                message: format!(
-                    "expected bytes object for GreedyBytes field, received non-bytes value of type {}",
-                    type_name
-                ),
+        let data = super::common::extract_bytes_like(py, obj, path).map_err(|e| {
+            e.or_else(|_| ConstructError::Generic {
+                message: "expected bytes object for GreedyBytes field, received non-bytes value"
+                    .to_string(),
                 path: path.to_string(),
-            }
+            })
         })?;
         stream.write(&data);
         Ok(())
