@@ -96,6 +96,26 @@ def test_validated_class_is_still_garbage_collected():
     assert Holder.ref() is None
 
 
+def test_hot_path_does_not_call_ensure_once_marked(monkeypatch):
+    """parse/build 内联 sentinel 检查：已标记的类不再调用 ``_ensure_declaration_protocol``。"""
+
+    @dataclass
+    class P(StructMixin):
+        x: int = field(Int8ub)
+
+    P.parse(b"\x01")
+    calls = []
+
+    def fail_if_called(cls):
+        calls.append(cls)
+        raise AssertionError("ensure must not be called on the hot path")
+
+    monkeypatch.setattr(_mixin, "_ensure_declaration_protocol", fail_if_called)
+    assert P.parse(b"\x02").x == 2
+    assert P(x=3).build() == b"\x03"
+    assert calls == []
+
+
 def test_validation_smoke_no_repeated_signature_work():
     """性能 smoke：校验成功后 ensure 的开销应远低于一次完整校验。"""
     import timeit

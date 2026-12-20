@@ -1338,7 +1338,10 @@ class StructMixin:
 
         声明契约：parse 绕过 ``__init__``，只调用无参 ``__post_init__()``。
         """
-        _ensure_declaration_protocol(cls)
+        # 声明协议校验快路径（内联 sentinel 检查，避免每次 parse 的函数调用开销）；
+        # miss 时走 _ensure_declaration_protocol 做完整校验并写标记。
+        if cls.__dict__.get(_DECLARATION_VALIDATED_ATTR) is not _DECLARATION_VALIDATED:
+            _ensure_declaration_protocol(cls)
         schema = cls._construct_compiled
         if schema is None:
             raise ConstructError(
@@ -1370,11 +1373,14 @@ class StructMixin:
         :raises CompilationError: 声明协议违规（同 ``parse``，首次 build 前校验）。
         :raises ConstructError: 编译未完成或构建失败（属性缺失、类型错误等）。
         """
-        _ensure_declaration_protocol(type(self))
-        schema = type(self)._construct_compiled
+        cls = type(self)
+        # 声明协议校验快路径（同 parse：内联 sentinel 检查，miss 时完整校验）。
+        if cls.__dict__.get(_DECLARATION_VALIDATED_ATTR) is not _DECLARATION_VALIDATED:
+            _ensure_declaration_protocol(cls)
+        schema = cls._construct_compiled
         if schema is None:
             raise ConstructError(
-                "{} 尚未完成编译".format(type(self).__name__)
+                "{} 尚未完成编译".format(cls.__name__)
             )
         return schema._build_raw(self)
 
