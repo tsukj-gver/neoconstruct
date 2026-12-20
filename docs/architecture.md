@@ -4,10 +4,10 @@
 |----|------|
 | 文档编号 | ARCH-NEO-001 |
 | 文档状态 | 设计基线（规范性目标架构） |
-| 版本 | 2.7 |
+| 版本 | 2.8 |
 | 负责人 | 架构维护者（协作规则见[贡献指南](../CONTRIBUTING.md)） |
 | 读者 | 维护者、贡献者、架构评审者、AI 编码代理 |
-| 关联文档 | [表达式设计](design/expressions.md)、[所有权、GC 与 FFI 边界设计](design/ownership-and-ffi.md)、[描述符与可扩展性设计](design/descriptors-and-extensibility.md)、[实现证据](architecture-evidence.md)（非规范）、[API 参考](api/README.md)、[测试策略](testing.md)、[验收标准](acceptance-criteria.md) |
+| 关联文档 | [表达式设计](design/expressions.md)、[所有权、GC 与 FFI 边界设计](design/ownership-and-ffi.md)、[描述符与可扩展性设计](design/descriptors-and-extensibility.md)、[公共输入类型与接口契约设计](design/interface-contract.md)、[实现证据](architecture-evidence.md)（非规范）、[API 参考](api/README.md)、[测试策略](testing.md)、[验收标准](acceptance-criteria.md) |
 | 规范用语 | 必须 / 必须不 / 应当 / 不应当 / 可以；附录 B 非规范 |
 
 > **规范性原则**：本文是 neoconstruct 的**目标架构与规范基线**。实现、测试、实现证据与后续设计必须遵循本文及本文委托的特性设计，而不是让架构说明书反向依赖或翻译实现。当前实现相对目标的符合性、差距、测量与审计证据单独见[架构与设计实现证据](architecture-evidence.md)（非规范）；证据只用于评估实现，**不能从证据反推规范**；变更目标须先经 DEC/评审。
@@ -16,6 +16,7 @@
 
 | 版本 | 说明 |
 |------|------|
+| 2.8 | 新增 DEC-18 值契约与归一化门（L5 只接收规范值、L6 不执行隐式协议、L7 两扇门一表）；L3/L5/L6/L7 层卡、5.4 数据形态、D-14、ST-09、AC-ARCH-11；登记第四篇特性设计（接口契约） |
 | 2.7 | 精简 L5a/L7 的说明：以层定义与分层理由表达入口/句柄与宿主适配职责 |
 | 2.6 | 明确 L5a 引擎入口/句柄（入站端口）与 L7 宿主互操作（出站端口）的职责与变化轴 |
 | 2.5 | 修复精简搬迁残留：恢复 G/C 逐条 ID、补 5.3 分层理由、清理旧层标签与旧章节引用、完善命名空间与自查记录 |
@@ -34,7 +35,7 @@
 | [arc42](https://arc42.org/) | 实践模板（非标准） | 采用 1–12 章的实用骨架；不强制其全部可选小节。 |
 | [C4 model](https://c4model.com/) | 实践模型（非标准） | 采用 Context、Container、Component、Dynamic 的层级思想；是 C4 风格，不是严格 C4 图。 |
 | [SEI Views and Beyond](https://insights.sei.cmu.edu/documents/2546/2018_010_001_513864.pdf) | 实践方法（非标准） | 用模块、组件-连接件、分配视图组织对应内容；beyond views 的理由见第 4、9 章。 |
-| [IEEE 1016-2009](https://standards.ieee.org/ieee/1016/4502/) | 历史参考标准（inactive/reserved；非当前合规依据） | 其设计视点分类仅作三篇特性设计的历史参考；不把它作为当前架构合规声明。 |
+| [IEEE 1016-2009](https://standards.ieee.org/ieee/1016/4502/) | 历史参考标准（inactive/reserved；非当前合规依据） | 其设计视点分类仅作特性设计的历史参考；不把它作为当前架构合规声明。 |
 | [ISO/IEC/IEEE 29148:2018](https://www.iso.org/standard/72089.html) | 正式标准 | 需求编号、可验证陈述、理由/来源与追溯；质量需求与验收场景见第 10 章。 |
 | [ISO/IEC/IEEE 29119-3:2021](https://standards.ieee.org/ieee/29119-3/7499/) | 正式标准 | 测试策略/计划/设计/用例/结果以[测试策略](testing.md)与[验收标准](acceptance-criteria.md)为唯一事实源；本文只定义验证方式。 |
 | ADR（Architecture Decision Record）实践 | 实践方法（非标准） | 第 9 章以决策/理由/备选/后果/状态记录 DEC；不单独建 ADR 文件。 |
@@ -43,7 +44,7 @@
 
 **裁剪与理由**
 - 本系统是嵌入 CPython 的进程内库：没有独立服务、网络、数据库或持久化；不建立物理部署冗余、容灾、网络拓扑或运维 SLA 视图。部署与构建视图（第 7 章）覆盖实际存在的 Python 包、原生扩展、wheel 与安装。
-- C4 落点：Context=3.1，Container=7.1，Component=5.1–5.2，Dynamic=6.1–6.5，Code=三篇特性设计（V-08）。C4 只用于“先整体、后局部”，不作为图型清单。
+- C4 落点：Context=3.1，Container=7.1，Component=5.1–5.2，Dynamic=6.1–6.5，Code=特性设计（V-08）。C4 只用于“先整体、后局部”，不作为图型清单。
 - SEI 落点：模块视图≈V-03，组件-连接件视图≈V-04，分配视图≈V-02 并引用 V-03 的责任单元映射；SEI 是实践方法而非标准。
 - 常见关注点覆盖见 1.3：隐私只裁剪其“收集/持久化/传输”部分（本库只在调用内存中处理值）；合规/合同/监管、可用性/运维/容灾因无外部合同、独立服务、网络或持久化而不设专门视点。若产品化、受监管或新增服务形态，须重新评估并新增视点或决策。
 - 第 1–12 章与前置的视点/裁剪说明是规范性描述；实现现状、差距、测量与审计证据只在[architecture-evidence.md](architecture-evidence.md)（非规范）。附录 B 是 42010 文档自查（非规范）。
@@ -57,13 +58,13 @@
 | VP | 名称 | 目的与选择理由（rationale） | Framed concerns | 对应利益相关者 | Model kinds | 视图语言/约定/表示法 | 构造与分析方法 | 对应 view(s) | 已知限制 |
 |----|------|------------------------------|-----------------|------------------|-------------|-----------------------|------------------|----------------|----------|
 | VP-01 | 上下文视点 | 界定库、外部参与者、平台与构建/测试系统边界；后续职责与接口依赖稳定边界 | CN-01、CN-08 | S-01、S-03、S-04、S-06 | MK-01、MK-09 | C4 风格上下文图（ASCII 框与带方向动词箭头）+ 外部接口表 | 从 1.2、第 2 章约束与 API 边界识别参与者；核对方向、契约与约束 | V-01（3.1–3.3） | 不展开 API 签名/协议；构建/测试系统不等于运行时依赖 |
-| VP-02 | 容器/部署与构建视点 | 说明 Python 包、原生扩展、wheel、构建发布与平台约束；区别于服务部署 | CN-02、CN-08、CN-09 | S-03、S-04 | MK-02、MK-09 | C4 Container 风格块图 + 构建/发布流水线 + 支持矩阵 | 从 C-01、C-04、DEC-16 识别 CPython 宿主、Python 包（L1、L2a–L2c、L3 的 Python 部分、L4）、扩展（L3 数据载体、L5–L7）、wheel；核对平台/导入契约 | V-02（7.1–7.3；5.6 交叉） | 不建网络/多节点/HA；不列 CI 命令；不建运维 SLA |
+| VP-02 | 容器/部署与构建视点 | 说明 Python 包、原生扩展、wheel、构建发布与平台约束；区别于服务部署 | CN-02、CN-08、CN-09 | S-03、S-04 | MK-02、MK-09 | C4 Container 风格块图 + 构建/发布流水线 + 支持矩阵 | 从 C-01、C-04、DEC-16 识别 CPython 宿主、Python 包（L1、L2a–L2c、L3 的 Python 部分、L4、L7 的 Python helper `_normalize`）、扩展（L3 数据载体、L5–L7）、wheel；核对平台/导入契约 | V-02（7.1–7.3；5.6 交叉） | 不建网络/多节点/HA；不列 CI 命令；不建运维 SLA |
 | VP-03 | 模块/分层视点 | 层与子层职责和依赖是主要变化与所有权边界；支持扩展、评审和测试 | CN-03、CN-06 | S-02、S-03、S-06 | MK-03、MK-09 | L1–L7 层块图、层卡、D 规则表、责任单元映射 | 按变化轴划分层；每条边界写允许/禁止依赖；检查静态环、反向依赖和层覆盖 | V-03（5.1–5.2、5.4–5.6） | 非类级设计；不列全部实现边；现状证据另见 evidence |
 | VP-04 | 组件-连接件/动态视点 | 字节、对象、控制流与回调跨层移动；错误与回滚是横切语义 | CN-04、CN-05、CN-07、CN-08 | S-01、S-02、S-05 | MK-04、MK-05、MK-09 | 编号流程、回调流水线、数据形态表、错误/回滚分支 | 从类定义/编译/parse/build 抽取端到端序列；核对层标签、L7 回调、异常分类和 Select/Peek 回滚 | V-04（5.4、6.1–6.5、第 8 章） | 非逐构造器时序；不测时间/吞吐；并发/重入未验证 |
-| VP-05 | 信息/数据与所有权视点 | 长期持有 Python 值；GC、槽位、实例映射与回调 context 的权威/生命周期是核心风险 | CN-04、CN-05、CN-06 | S-02、S-03、S-05 | MK-05、MK-09 | 数据形态/所有权表、类型表、GC 边与不变量表 | 对每类跨边界数据声明所有者与生命周期；检查强环、借用、投影和回滚 | V-05（5.2、5.4、第 12 章；共享：所有权设计 §7.1、§7.5、§8） | 不展开内存布局/ABI 细节；不代替 evidence 的 GC 证据 |
+| VP-05 | 信息/数据与所有权视点 | 长期持有 Python 值；GC、槽位、实例映射与回调 context 的权威/生命周期是核心风险 | CN-04、CN-05、CN-06 | S-02、S-03、S-05 | MK-05、MK-09 | 数据形态/所有权表、类型表、GC 边与不变量表 | 对每类跨边界数据声明所有者与生命周期；检查强环、借用、投影和回滚 | V-05（5.2、5.4、第 12 章；共享：所有权设计 §7.1、§7.5、§8；接口契约设计 §7.1、§7.5、§8） | 不展开内存布局/ABI 细节；不代替 evidence 的 GC 证据 |
 | VP-06 | 质量、安全与验证视点 | 质量属性、验收、风险与证据决定设计是否可评审、可回归 | CN-03、CN-04、CN-05、CN-07、CN-08 | S-01、S-03、S-05、S-06 | MK-06、MK-09 | QA/AC、风险登记、横切规则、门禁与证据表 | 从关注点/目标/约束导出 QA→AC；每项验证须有自动门禁或明确人工审查 | V-06（第 8、10、11 章；测试/验收；证据见 evidence） | 不是第三方认证或测试报告；门禁现状见 evidence |
 | VP-07 | 决策与理由视点（beyond views） | 记录选型、备选、后果和状态，使变更与评审可追溯 | CN-03、CN-06、CN-08、CN-10 | S-03、S-06 | MK-07、MK-09 | DEC 记录（决策/理由/备选/后果/状态）+ DEC 追溯表 | 从约束、质量目标与备选比较推导；检查每个 DEC 的受影响 AD 元素、CN、QA/AC | V-07（第 4、9 章、DEC 追溯表） | 非过程日志；开放 DEC-11 非义务；evidence 与附录 B 不是目标组件 |
-| VP-08 | 代码/详细设计视点（IEEE 1016 历史参考） | 代码级结构变化快，留在特性设计；架构保留稳定边界与索引 | CN-06、CN-07 | S-02、S-05 | MK-08、MK-09 | 三篇特性设计：视点映射、类型/接口/流程/不变量表 | FR/NFR→AC→设计→验证追溯；与架构层、DEC、QA/AC 交叉引用 | V-08（三篇特性设计；各文首“架构视图对应”+§7.x） | 细节随实现；IEEE 1016-2009 仅为历史参考；不保证 as-built |
+| VP-08 | 代码/详细设计视点（IEEE 1016 历史参考） | 代码级结构变化快，留在特性设计；架构保留稳定边界与索引 | CN-06、CN-07 | S-02、S-05 | MK-08、MK-09 | 四篇特性设计：视点映射、类型/接口/流程/不变量表 | FR/NFR→AC→设计→验证追溯；与架构层、DEC、QA/AC 交叉引用 | V-08（四篇特性设计；各文首“架构视图对应”+§7.x） | 细节随实现；IEEE 1016-2009 仅为历史参考；不保证 as-built |
 
 #### 模型种类（MK-01–MK-09）
 
@@ -89,27 +90,27 @@
 | V-02 | 容器、构建与部署视图 | VP-02 | CN-02、CN-08、CN-09 / S-03、S-04 | MK-02、MK-09 | 7.1–7.3：容器块、构建流水线、支持矩阵；5.6 交叉 | 目标设计 |
 | V-03 | 分层模块与依赖视图 | VP-03 | CN-03、CN-06 / S-02、S-03、S-06 | MK-03、MK-09 | 5.1–5.2、5.4–5.6：层卡、D 规则、责任单元映射 | 目标设计 |
 | V-04 | 运行时交互/动态视图 | VP-04 | CN-04、CN-05、CN-07、CN-08 / S-01、S-02、S-05 | MK-04、MK-05、MK-09 | 5.4、6.1–6.5、第 8 章：流程、数据形态、回调与错误分支 | 目标设计 |
-| V-05 | 信息、数据与所有权视图 | VP-05 | CN-04、CN-05、CN-06 / S-02、S-03、S-05 | MK-05、MK-09 | 5.2、5.4（含所有权/GC 摘要表）、第 12 章；共享：所有权设计 §7.1、§7.5、§8 | 目标设计 |
+| V-05 | 信息、数据与所有权视图 | VP-05 | CN-04、CN-05、CN-06 / S-02、S-03、S-05 | MK-05、MK-09 | 5.2、5.4（含所有权/GC 摘要表）、第 12 章；共享：所有权设计 §7.1、§7.5、§8；接口契约设计 §7.1、§7.5、§8 | 目标设计 |
 | V-06 | 质量、安全与风险视图 | VP-06 | CN-03、CN-04、CN-05、CN-07、CN-08 / S-01、S-03、S-05、S-06 | MK-06、MK-09 | 第 8、10、11 章：QA/AC/XC/风险；证据与现状见 evidence | 目标设计（证据另见 evidence） |
 | V-07 | 决策与理由视图 | VP-07 | CN-03、CN-06、CN-08、CN-10 / S-03、S-06 | MK-07、MK-09 | 第 4、9 章、DEC 追溯表 | 目标设计（evidence 与 AD 自查元数据不计作组件） |
-| V-08 | 代码/详细设计视图 | VP-08 | CN-06、CN-07 / S-02、S-05 | MK-08、MK-09 | 三篇特性设计：文首“架构视图对应”+§7.0/§7.x/§12 | 目标设计（详细设计） |
+| V-08 | 代码/详细设计视图 | VP-08 | CN-06、CN-07 / S-02、S-05 | MK-08、MK-09 | 四篇特性设计：文首“架构视图对应”+§7.0/§7.x/§12 | 目标设计（详细设计） |
 
 - **V-07 的组件边界**：目标组件仅为第 4、9 章与 DEC 追溯表；实现证据、风险处理证据与 42010 自查元数据不是决策视图组件。
-- **V-05** 的 5.4 所有权/GC 摘要表与所有权设计 §7.1/§7.5/§8 是共享 view components；**V-08** 的实际组件在三篇特性设计文首“架构视图对应”中登记。
+- **V-05** 的 5.4 所有权/GC 摘要表、所有权设计 §7.1/§7.5/§8 与接口契约设计 §7.1/§7.5/§8（公共类型词汇、不变量、输入错误分类）是共享 view components；**V-08** 的实际组件在四篇特性设计文首“架构视图对应”中登记。
 - SEI 映射（方法映射，不是新增视图）：Module≈V-03，C&C≈V-04，Allocation≈V-02；SEI 是实践方法，不是合规标准。
 
 ### 视图间对应关系（COR-01–COR-11）
 
 | COR | 参与 AD 元素/视图 | 关系/规则（必须保持一致） | 检查方法与证据 | 维护触发 |
 |-----|------------------|---------------------------|----------------|----------|
-| COR-01 | V-03（L1–L7、D 规则）↔ V-04（6.1–6.5 流程、5.4 回调端口） | 6.1–6.3 的编号流程步骤均标注层 ID；6.1–6.5 的层标签/条目至少覆盖 L1–L7 主层与 L2a/L2b/L2c、L5a/L5b、L6a–L6d；静态依赖遵守 D-01–D-13 向下方向；唯一反向运行时边是 5.4 的回调端口（L6→L7→Python），它是依赖倒置，不是静态 L6→L2c 依赖。 | 对照 6.1–6.5 的层标签与 5.5 规则；静态枚举/架构评审；evidence 记录 as-built 违规边。自动门禁未建。 | 新增/删除层、子层、流程、回调点或依赖边。 |
-| COR-02 | V-03（责任单元与依赖）↔ V-02（7.1 容器、7.2 流水线） | 每个**源码责任单元**（实现中的一项层职责）必须有唯一主层/子层；同一实现文件可承载多个责任单元，必须分别归主层并在实现映射中列出例外；不能声称“每个文件恰一层”。Python 包含 L1、L2a–L2c、L3 的 Python 部分、L4；原生扩展包含 L3 的 Rust pyclass 数据载体与 L5–L7。移动/新增责任单元必须同步 5.6 与 7.1。 | 对照 5.6 责任单元映射、7.1 容器职责；检查责任单元是否有主层、例外是否登记；证据文档保存当前文件级映射与差距。 | 源码/模块/责任单元/容器/构建步骤变化。 |
+| COR-01 | V-03（L1–L7、D 规则）↔ V-04（6.1–6.5 流程、5.4 回调端口） | 6.1–6.3 的编号流程步骤均标注层 ID；6.1–6.5 的层标签/条目至少覆盖 L1–L7 主层与 L2a/L2b/L2c、L5a/L5b、L6a–L6d；静态依赖遵守 D-01–D-14 向下方向；反向运行时边只有 5.4 的两扇门（L6→L7 回调端口与归一化门→Python），它们是依赖倒置，不是静态 L6→L2c 依赖。 | 对照 6.1–6.5 的层标签与 5.5 规则；静态枚举/架构评审；evidence 记录 as-built 违规边。自动门禁未建。 | 新增/删除层、子层、流程、回调点或依赖边。 |
+| COR-02 | V-03（责任单元与依赖）↔ V-02（7.1 容器、7.2 流水线） | 每个**源码责任单元**（实现中的一项层职责）必须有唯一主层/子层；同一实现文件可承载多个责任单元，必须分别归主层并在实现映射中列出例外；不能声称“每个文件恰一层”。Python 包含 L1、L2a–L2c、L3 的 Python 部分、L4 以及 L7 的 Python helper（`_normalize`）；原生扩展包含 L3 的 Rust pyclass 数据载体与 L5–L7。移动/新增责任单元必须同步 5.6 与 7.1。 | 对照 5.6 责任单元映射、7.1 容器职责；检查责任单元是否有主层、例外是否登记；证据文档保存当前文件级映射与差距。 | 源码/模块/责任单元/容器/构建步骤变化。 |
 | COR-03 | V-05（5.4 数据形态）↔ V-03（5.2 接口、5.5 规则）↔ V-04（6.x 流程） | 5.4 列出主要数据形态与边界；编译内部过渡（L3→L4 元数据、L5a→L5b SchemaSpec）由 6.1 步骤定义；6.x 步骤只使用已定义形态；5.2 接口不传递未说明的内部对象。FFI 的编译/执行数据面入口仅经 L5a 的编译入口、`CompiledSchema` 的 parse/build 与句柄（L5a）；显式例外是 L3 的 Rust pyclass 数据载体（仅描述符数据/编译输入，构造/属性读取可跨 FFI，不执行编译/节点行为）；异常与所有权边界按 L7/L5a 处理。 | 对照数据形态表、接口与流程；检查未定义形态/内部对象泄漏；FFI 入口清单（FR-OWN-07）评审；逐项列出 L3 数据载体与 `CompiledSchema` 句柄两类例外。 | 接口、数据形态、FFI 或流程变化。 |
 | COR-04 | V-06（QA/AC、门禁）↔ V-07（DEC）↔ V-03/V-04/V-05 | 每个 QA 至少对应一个 AC；每个 QA 有自动门禁或明确人工审查；每个 DEC 说明其对层/AD 元素、质量属性或验收场景的影响；未建门禁或现状差距只能记入 evidence，不能算已满足。 | 第 10 章 QA→AC 追溯；DEC 追溯列；门禁/验证方式评审；evidence 的失败基线与未验证项。 | QA/AC/DEC/门禁/关注点变化。 |
-| COR-05 | V-03/V-04/V-05/V-06 ↔ V-08 三篇特性设计 | 每篇特性设计引用相关层、DEC、QA/AC 与架构不变量；特性 FR/NFR→AC→设计→验证可追溯；影响架构层、接口、QA 或 DEC 的特性变更必须回写本架构，而不是只留特性文档。 | 对照设计第 7 章视点映射、第 12 章追溯与架构层/DEC/QA/AC；链接/ID 检查；评审。 | 特性设计或架构层/QA/接口变更。 |
+| COR-05 | V-03/V-04/V-05/V-06 ↔ V-08 四篇特性设计 | 每篇特性设计引用相关层、DEC、QA/AC 与架构不变量；特性 FR/NFR→AC→设计→验证可追溯；影响架构层、接口、QA 或 DEC 的特性变更必须回写本架构，而不是只留特性文档。 | 对照设计第 7 章视点映射、第 12 章追溯与架构层/DEC/QA/AC；链接/ID 检查；评审。 | 特性设计或架构层/QA/接口变更。 |
 | COR-06 | S-xx/CN-xx（1.3）↔ VP-xx（视点规格）↔ V-xx（视图登记） | **pair 级**：对 S 表声明的每个 (S,CN) 对，至少存在一个 VP 同时在其 framed concerns 中列出 CN、在对应利益相关者中列出 S；每个适用 CN 至少被一个 VP 框定并有一个对应 view；每个 VP 至少框定一个 CN；不适用 CN 保留裁剪理由；V 的 S/CN 集合必须等于其遵循 VP 的集合（见 COR-09）。 | 静态 ID/集合检查或逐对人工表：S×CN→至少一个 VP；V↔VP 的 S/CN 集合相等；CN 覆盖表与 VP 一致；新 ID 必须闭环。 | 新增/删除/改名 S、CN、VP 或 V；S 表 CN 变化。 |
 | COR-07 | 本文目标 V-01–V-08/QA/DEC ↔ [architecture-evidence.md](architecture-evidence.md) | 规范正文不得把 as-built 现状写成目标事实；确认问题/失败证据/测量只在 evidence；开放决策不构成义务；目标变更先经 DEC/评审，再更新 evidence，不能反向由证据改写目标。 | evidence 的确认项/失败探针对照本文章节、DEC、FR/AC；评审检查无“正文已证实现状”；链接检查。 | 实现/证据更新；决策或关注项变更。 |
-| COR-08 | DEC-01–DEC-17 ↔ 受影响 AD 元素/层/视图 ↔ CN ↔ QA/AC | 每个 DEC 有决策、理由、备选、后果与状态；DEC 表追溯到受影响层/AD 元素、相关 CN、QA/AC；待决策在 evidence 跟踪；理由在 DEC 行内，不另设重复表。 | 逐行核对 DEC 与追溯列；确认 17 个 DEC 均有闭环；开放 DEC-11 与 evidence 对账；评审。 | 新增/修改/废弃 DEC；层/QA/AC/关注点变化。 |
+| COR-08 | DEC-01–DEC-18 ↔ 受影响 AD 元素/层/视图 ↔ CN ↔ QA/AC | 每个 DEC 有决策、理由、备选、后果与状态；DEC 表追溯到受影响层/AD 元素、相关 CN、QA/AC；待决策在 evidence 跟踪；理由在 DEC 行内，不另设重复表。 | 逐行核对 DEC 与追溯列；确认 18 个 DEC 均有闭环；开放 DEC-11 与 evidence 对账；评审。 | 新增/修改/废弃 DEC；层/QA/AC/关注点变化。 |
 | COR-09 | VP-xx ↔ V-xx ↔ MK-xx | 每个 view 恰好登记一个遵循的 viewpoint；V 的 concerns 与 stakeholders 集合必须等于该 VP 规格；只使用该 VP 声明的 model kinds；每个 MK 至少用于一个 view；每个 VP 至少有一个 view；每个 view 有状态与所在章节。 | 对照 VP 规格、MK 表与 V 登记；检查 VP↔V 的 S/CN/MK 集合相等与一一覆盖；评审表格。 | 新增/重命名视点、视图、model kind，或 VP 的 S/CN/MK 变化。 |
 | COR-10 | 结构元素（层/子层/容器/流程）↔ 5.1–5.2、5.4–5.6、6.x、10、11 | 新增/删除层或子层必须同步职责/变化轴、D 规则、责任单元映射、流程标注、QA/AC 与 COR；只改措辞/视角而不改系统结构不新增层；ID 唯一并稳定。 | 维护清单；本地链接/锚点/表列/围栏校验；评审；附录 B 自查。 | 任何层/结构/视图关系结构变化；每轮评审/发布。 |
 | COR-11 | V-05 术语（第 12 章、MK-09）↔ 所有 views 与特性设计 | 术语与第 12 章定义一致；代码标识符与中文名对应；新术语进入术语表；不同视图/特性设计不得出现冲突定义。 | 术语表对照正文/特性设计；术语审查；链接检查；评审。 | 术语/词汇/代码接口命名变化。 |
@@ -119,7 +120,7 @@
 ### 1.1 目的与范围
 neoconstruct 是一个 Python 库：用户用 `@dataclass` 风格声明二进制结构，`parse` 把字节解析为对象，`build` 把对象编码为字节。本文定义该系统的逻辑结构、运行时行为、构建与部署方式、横切规则和架构决策。
 
-本文不重复 API 签名、支持构造器清单、当前限制、测试命令或实现现状；这些内容的权威位置分别是[API 参考](api/README.md)、[功能覆盖](features.md)、[已知限制](limitations.md)、[测试策略](testing.md)与[实现证据](architecture-evidence.md)。特性级设计见三篇特性设计说明书。
+本文不重复 API 签名、支持构造器清单、当前限制、测试命令或实现现状；这些内容的权威位置分别是[API 参考](api/README.md)、[功能覆盖](features.md)、[已知限制](limitations.md)、[测试策略](testing.md)与[实现证据](architecture-evidence.md)。特性级设计见四篇特性设计说明书（表达式、所有权/FFI、描述符、接口契约）。
 
 ### 1.2 总体心智模型
 **用户写一次声明，系统编译一次，之后反复执行。** 声明在 Python 域收集字段、描述符、表达式和宏；类创建时编译为不可变执行计划（节点树、字段计划、摘要），随后 `parse`/`build` 只运行计划。每次调用创建自己的 `Context`/`Stream`/`Path`；需要用户代码时经 L7 回调端口进入 Python。例：`count` 字段和 `Bytes(count)` 的 length 站点在编译期绑定，执行时先写 `count` 的槽位，再由 L6c 表达式 VM 读取它决定 `payload` 长度。
@@ -144,9 +145,9 @@ neoconstruct 是一个 Python 库：用户用 `@dataclass` 风格声明二进制
 | CN-01 | 用途与适用性：声明二进制结构并 parse/build，边界是什么 | 适用 | S-01、S-03、S-04、S-06 | VP-01 → V-01 | 1.1–1.5、3.1；[API 参考](api/README.md) |
 | CN-02 | 可行性、平台与约束：CPython/ABI/构建发布 | 适用 | S-03、S-04 | VP-02 → V-02 | 第 2 章 C-01–C-08、第 7 章、DEC-16 |
 | CN-03 | 风险与影响：GC、所有权、迁移、开放决策、质量风险 | 适用 | S-02、S-03、S-05 | VP-03 → V-03、VP-06 → V-06、VP-07 → V-07 | 第 11 章、DEC、evidence、附录 B |
-| CN-04 | 安全与隐私：不可信输入、内存/所有权安全、回调边界；隐私 | 安全适用；**隐私裁剪**：只处理调用内存中的值，不收集/持久化/传输个人数据；若未来加入存储/传输须重评 | S-01、S-02、S-03、S-05 | VP-04 → V-04、VP-05 → V-05、VP-06 → V-06 | 第 8、11 章；[所有权设计](design/ownership-and-ffi.md)；FR-OWN、DEC-06/09/10 |
+| CN-04 | 安全与隐私：不可信输入、内存/所有权安全、回调边界；隐私 | 安全适用；**隐私裁剪**：只处理调用内存中的值，不收集/持久化/传输个人数据；若未来加入存储/传输须重评 | S-01、S-02、S-03、S-05 | VP-04 → V-04、VP-05 → V-05、VP-06 → V-06 | 第 8、11 章；[所有权设计](design/ownership-and-ffi.md)；[接口契约设计](design/interface-contract.md)；FR-OWN、FR-IFC、DEC-06/09/10/18 |
 | CN-05 | 性能与资源：吞吐、分配、引用计数、预分配、回滚成本 | 适用 | S-01、S-02、S-03、S-05 | VP-04 → V-04、VP-05 → V-05、VP-06 → V-06 | 第 10 章、QA-01、DEC-13/15；[性能](performance.md) |
-| CN-06 | 可维护性与可扩展性：层边界、单一事实源、扩展清单、变化轴 | 适用 | S-02、S-03、S-06 | VP-03 → V-03、VP-05 → V-05、VP-07 → V-07、VP-08 → V-08 | 第 5、9 章；[描述符设计](design/descriptors-and-extensibility.md)；QA-04/07 |
+| CN-06 | 可维护性与可扩展性：层边界、单一事实源、扩展清单、变化轴 | 适用 | S-02、S-03、S-06 | VP-03 → V-03、VP-05 → V-05、VP-07 → V-07、VP-08 → V-08 | 第 5、9 章；[描述符设计](design/descriptors-and-extensibility.md)、[接口契约设计](design/interface-contract.md)；QA-04/07 |
 | CN-07 | 可测试性、可诊断性与验证：错误类别/path、验收、门禁、证据 | 适用 | S-01、S-02、S-05、S-06 | VP-04 → V-04、VP-06 → V-06、VP-08 → V-08 | 第 8、10、11 章；[测试策略](testing.md)、[验收标准](acceptance-criteria.md)；evidence |
 | CN-08 | 兼容性与演进：API/线格式/错误契约、parity、ABI/PyO3、开放决策 | 适用 | S-01、S-03、S-04 | VP-01 → V-01、VP-02 → V-02、VP-04 → V-04、VP-06 → V-06、VP-07 → V-07 | C-02、C-07、QA-06、DEC-11/16、evidence |
 | CN-09 | 构建、部署与运行：wheel/产物、导入契约、支持矩阵、无独立服务 | 适用；无独立服务运维 | S-03、S-04 | VP-02 → V-02 | 第 7 章、C-01/C-04、DEC-08/16 |
@@ -208,29 +209,30 @@ neoconstruct 是一个 Python 库：用户用 `@dataclass` 风格声明二进制
 | ST-04 显式表达式作用域 | 每个表达式绑定唯一 `ExprEnv`/`ExprSite`；字段引用编译期解析为槽位；后序、WO 与不可见槽位被拒绝 | L3、L4、L5b、L6c、L6d |
 | ST-05 安全的所有权 | 跨调用保存的引用用 owned `Py<T>`；借用在调用栈内；槽位 owned；临时绑定可选不逃逸 `EvalView` | L6d、L7；[所有权设计](design/ownership-and-ffi.md) |
 | ST-06 生命周期可证明 | 计划不持用户类强引用；句柄→类弱引用/入口令牌；嵌套类型经 `SchemaResolver` 弱解析；否则实现 GC 协议 | L5a、L5b、L7；[所有权设计](design/ownership-and-ffi.md) |
-| ST-07 单一回调边界 | 所有用户代码经 L7 `call_user`；控制流按子类型识别；`BaseException` 直通；普通异常带 cause 包装 | L7、L6；[所有权设计](design/ownership-and-ffi.md) |
+| ST-07 单一回调边界 | 所有显式用户回调经 L7 `call_user`；控制流按子类型识别；`BaseException` 直通；普通异常带 cause 包装 | L7、L6；[所有权设计](design/ownership-and-ffi.md) |
 | ST-08 穷尽而非镜像 | 节点构造时产出元数据、计划汇总 `PlanSummary`；分派/op/错误映射穷尽或同表生成，无第二份手写清单 | L3、L4、L5b、L6 |
+| ST-09 值契约与归一化门 | Rust 只对精确内置对象执行协议；非精确值经 Python 归一化（声明期在构造器、运行期经 L7 归一化门）；Rust 不探测/执行隐式 Python 协议；Mismatch=DataMismatch、协议内异常=User/Control/Host | L1、L3、L5b、L6、L7；[接口契约设计](design/interface-contract.md)；DEC-18 |
 
 ### 4.2 质量属性策略与 beyond views
 - **质量策略**：性能——编译期完成描述符/表达式/op 解析、运行时只读计划、内联槽位与基准门槛；安全/可靠性——所有权/GIL/错误分类/候选回滚/拒绝静默降级；可维护性——单一 `ConstructorSpec`、按族拆分、同源 opcode/metadata。
-- **beyond views**：代码级类图/对象图委托 V-08 三篇特性设计；不建网络/容灾/运维拓扑（进程内库、无持久化）；不采用每次解释或可变计划更新（优先编译期校验与稳定热路径）。
+- **beyond views**：代码级类图/对象图委托 V-08 四篇特性设计；不建网络/容灾/运维拓扑（进程内库、无持久化）；不采用每次解释或可变计划更新（优先编译期校验与稳定热路径）。
 
 ## 5. 构建块视图：分层架构
 
 ### 5.1 分层体系总览（L1–L7）
-系统在逻辑上分为 L1 用户 API、L2 声明/Python 扩展（L2a 字段、L2b 宏、L2c Adapter）、L3 描述符/构造器、L4 表达式前端与编译、L5 编译与入口（L5a 引擎入口与句柄（入站端口）、L5b Schema 编译）、L6 执行与运行时（L6a 原子节点、L6b 复合节点、L6c VM、L6d Stream/Context/Path）、L7 宿主互操作与错误诊断（出站端口）。依赖原则是**向下依赖**；唯一反向运行时边是经 L7 的用户回调端口（见 5.4、5.5）。
+系统在逻辑上分为 L1 用户 API、L2 声明/Python 扩展（L2a 字段、L2b 宏、L2c Adapter）、L3 描述符/构造器、L4 表达式前端与编译、L5 编译与入口（L5a 引擎入口与句柄（入站端口）、L5b Schema 编译）、L6 执行与运行时（L6a 原子节点、L6b 复合节点、L6c VM、L6d Stream/Context/Path）、L7 宿主互操作与错误诊断（出站端口）。依赖原则是**向下依赖**；仅有的反向运行时边是经 L7 的两扇门——显式回调端口与归一化门（见 5.4、5.5、DEC-18）。
 
 ### 5.2 各层定义、边界与接口
 
 | 层/子层 | 核心职责 | 主要接口 / 数据 | 允许依赖（不得反向） |
 |----------|----------|------------------|----------------------|
-| L1 用户 API 门面 | 对用户暴露声明、`parse`、`build`；转交编译/执行入口 | 公开 Python API、字节串、对象、异常 | L2a、L3、L5a 的公开入口与公共异常 |
+| L1 用户 API 门面 | 对用户暴露声明、`parse`、`build`；转交编译/执行入口 | 公开 Python API、字节串、对象、异常 | L2a、L3、L5a 的公开入口与公共异常；L7 的共享叶子 helper `_normalize`（仅用于 `parse` 输入归一化，不依赖 L7 其他内部） |
 | L2 声明与 Python 扩展（L2a 字段/@dataclass、L2b 宏、L2c Adapter） | L2a 收集字段/模式/默认值并驱动一次编译、应用默认值；L2b 把宏展开为已有描述符/dataclass/Adapter；L2c 定义 `_decode`/`_encode` 接口与门面，不定义何时调用 | 字段声明对象/FieldSpec/类钩子；宏输出描述符或 Adapter；回调协议/公开 context | L2a→L3/L4/L5a；L2b→L3/L2c；L2c 只依赖公共异常/回调协议；不依赖 L5b/L6 |
-| L3 描述符/构造器 | 每个构造器提供 `ConstructorSpec`、站点、子槽位、值策略；Python 门面与不可变 Rust pyclass 数据载体 | `ConstructorSpec`、`ExprSiteSpec`、ChildSlot、描述符数据 | 仅自身叶子协议与共享错误契约；不依赖 L4/L5b/L6 |
+| L3 描述符/构造器 | 每个构造器提供 `ConstructorSpec`、站点、子槽位、值策略；Python 门面负责构造器参数的声明期归一化（int/bytes/集合/callable → 规范值，失败在构造器抛出）并产出不可变 Rust pyclass 数据载体 | `ConstructorSpec`、`ExprSiteSpec`、ChildSlot、描述符数据 | 仅自身叶子协议、共享错误契约与 L7 的共享叶子 helper `_normalize`（仅用于声明期参数归一化，不依赖 L7 其他内部）；不依赖 L4/L5b/L6 |
 | L4 表达式前端与编译 | AST 解析、字段引用绑定、运算符静态检查、站点程序数据 | `ExprAst`、`ExprEnv`、`ExprSite`、op 列表/栈深 | L3 元数据、L2a 字段引用/AST、L5a 编译入口 |
-| L5 编译与入口（L5a 引擎入口与句柄（入站端口）、L5b Schema 编译/降级） | L5a 是入站端口：接收 Python 的公开编译/parse/build 调用、发布计划并管理句柄/类令牌/解析器；不直接读写属性/dict，不直接调用户回调（经 L7）。L5b 校验字段/模式/站点，按 ConstructorId 调用族 builder，生成 Node/字段计划/摘要 | `compile_schema`、计划句柄、`SchemaResolver`、不可变 ExecutionPlan、NodeMeta、FieldPlan | L5b/L6/L7；L5b 可依赖 L3/L4 数据契约、L6 节点构造接口、L7 错误辅助；不回调 L5a，不依赖 Python 用户类 |
-| L6 执行与运行时（L6a 原子节点、L6b 复合/Struct、L6c VM、L6d Stream/Context/Path） | L6a 原子值的编解码/校验；L6b 字段顺序、对象创建、值策略、嵌套/循环/控制与候选回滚；L6c 读 owned 槽位/受限对象视图执行 op；L6d 流游标、调用期槽位/父环境与路径 | Construct 风格 parse/build、实例字段、EnvFrame/Context、ExprProgram、i64/对象结果 | L6a→L6c/L6d/L7；L6b→L6a/L6c/L6d/L7；L6c→L6d/L7；L6d→L7 的值辅助；不依赖 L5 或 L3/L4 Python 模块 |
-| L7 宿主互操作与错误诊断（出站端口） | 作为 L5b/L6 的宿主出站端口：类/实例/属性/dict、异常映射、唯一 `call_user`、错误分类表；不决定编译/执行语义 | `call_user`、`ConstructError`、`CallSite`、Python 异常 | CPython/PyO3、共享值/异常契约；不依赖节点/VM/编译 |
+| L5 编译与入口（L5a 引擎入口与句柄（入站端口）、L5b Schema 编译/降级） | L5a 是入站端口：接收 Python 的公开编译/parse/build 调用、发布计划并管理句柄/类令牌/解析器；不直接读写属性/dict，不直接调用户回调（经 L7）。L5b 只接收规范值（精确内置或 opaque），校验字段/模式/站点，按 ConstructorId 调用族 builder，生成 Node/字段计划/摘要；非精确载体是内部不变量破坏 | `compile_schema`、计划句柄、`SchemaResolver`、不可变 ExecutionPlan、NodeMeta、FieldPlan | L5b/L6/L7；L5b 可依赖 L3/L4 数据契约、L6 节点构造接口、L7 错误辅助；不回调 L5a，不依赖 Python 用户类 |
+| L6 执行与运行时（L6a 原子节点、L6b 复合/Struct、L6c VM、L6d Stream/Context/Path） | L6a 原子值的编解码/校验；L6b 字段顺序、对象创建、值策略、嵌套/循环/控制与候选回滚；L6c 读 owned 槽位/受限对象视图执行 op；L6d 流游标、调用期槽位/父环境与路径。L6 只对精确内置对象执行协议 API；非精确对象只经 L7 归一化门或 opaque 传递，不执行隐式 Python 协议 | Construct 风格 parse/build、实例字段、EnvFrame/Context、ExprProgram、i64/对象结果 | L6a→L6c/L6d/L7；L6b→L6a/L6c/L6d/L7；L6c→L6d/L7；L6d→L7 的值辅助；不依赖 L5 或 L3/L4 Python 模块 |
+| L7 宿主互操作与错误诊断（出站端口） | 作为 L5b/L6 的宿主出站端口：两扇门（`call_user` 显式回调、`normalize` 归一化门，后者只调用同属 L7 的 Python 侧 helper `neoconstruct._normalize`）与一张错误分类表，以及内置对象辅助与异常映射；不探测/执行 Python 协议，不决定编译/执行语义 | `call_user`、`ConstructError`、`CallSite`、Python 异常 | CPython/PyO3、共享值/异常契约、L7 Python helper `_normalize`；不依赖节点/VM/编译 |
 
 ### 5.3 分层依据与取舍
 
@@ -248,12 +250,16 @@ neoconstruct 是一个 Python 库：用户用 `@dataclass` 风格声明二进制
 |------|------------|--------------|
 | 用户 → L1/L2a | 类体声明、`field(...)` 参数、对象/字节调用 | Python 对象，调用期内借用；类/描述符编译期使用 |
 | L2a/L4 → L5a | 字段名/模式、描述符数组、每站点表达式程序 | PyO3 传入；编译期复制/转换为 owned 编译数据；不保留未保活借用 |
+| 用户 → L3 Python 门面 → L3 载体 | 构造器参数（长度/计数/常量/映射表/callable） | 声明期归一化为规范值（精确内置或 opaque）；失败在构造器抛出 Python 异常；Rust 载体不含非精确对象 |
+| L6 → L7 归一化门 → Python `_normalize` | 非精确运行期值、归一化种类、Path | 返回规范值（owned）或 Mismatch（节点 DataMismatch）；协议内异常按 DEC-06/09 分类；调用期借用不保存 |
 | L5b → L6 | `ExecutionPlan`（Node 树、字段计划、摘要） | 不可变、可共享（`Arc` 目标）；不含用户类强引用 |
 | L5a → L6（parse/build） | 计划引用、类令牌/解析器、输入 bytes/实例、Stream/Context/Path | 输入借用仅限调用；每调用状态 owned；结果 owned |
 | L6b → L7 → Python 用户代码 | callable、参数、`CallSite`、`Path`；L2c Adapter/`__post_init__`/hashfunc 等 | 调用期借用/owned；返回 owned 或错误；不保存跨调用借用 |
 | L6c ↔ L6d | `ExprProgram`、EvalContext、槽位读写 | 槽位 owned `Py<PyAny>`；可选 `EvalView` 只在本求值内借用 |
 
 **回调端口**：L6b 的 Adapter/Struct 节点只经 L7 `call_user` 调用用户代码；L7 在 GIL 下调用 Python，按 `isinstance`/子类语义识别 `ExplicitError`/`CancelParsing`，`BaseException` 原样直通，普通异常包装为带 site/path 且保留 `__cause__` 的构造错误。这是运行时回调边，不是静态 L6→L2c 依赖。
+
+**归一化门**：L6 遇到非精确内置的值时只允许交 L7 `normalize`，后者只调用包内 Python 归一化函数（`neoconstruct._normalize`），不实现任何 Python 协议；“类型不支持”（Mismatch）是节点自己的 DataMismatch，协议内抛出的异常按 DEC-06/09 分类。值契约与公共类型词汇见[接口契约设计](design/interface-contract.md)（DEC-18）。
 
 **所有权、生命周期与 GC 强边（V-05 摘要；详细设计见[所有权设计](design/ownership-and-ffi.md) §7.1、§7.5）**
 
@@ -265,19 +271,21 @@ neoconstruct 是一个 Python 库：用户用 `@dataclass` 风格声明二进制
 | `ExecutionPlan`/Node 树 | 句柄/`Arc`、多调用共享 | 只读；不持用户类强引用；构建后不修改 | 不能成为强根；缓存可清理 |
 | 实例 dict / 可见映射 | Python 实例、回调 context | 字段值投影；不是表达式槽位；回调 context 是只读快照/投影 | 不长期借用；Select/Peek 失败回滚槽位+投影；不得 UAF/旧值错配 |
 | 用户 callable / 回调参数 | L7 `call_user` 调用期 | 借用或 owned，调用后释放；不保存到返回后 | 异常分类/控制流按 DEC-06/09 |
+| 非精确运行期值 / 归一化结果 | L7 归一化门调用期 | 输入借用仅限调用；结果为规范值 owned 或 Mismatch | 异常分类按 DEC-06/09；不在 Rust 执行协议（DEC-18） |
 
 ### 5.5 层间依赖规则
 
-- **D-01、D-02、D-03（Python 前端）**：L1 可以依赖 L2a、L3、L5a 公开入口与公共异常，不依赖 L5b/L6/L7 内部；L2a→L3/L4/L5a，L2b→L3/L2c，L2c 只依赖公共异常/回调协议，L2 不依赖 L5b/L6；L3 只依赖自身叶子协议/类型与共享错误契约，L4 依赖 L3 元数据、L2a 字段引用/AST 与 L5a 编译入口。
-- **D-04、D-05、D-06（编译、运行时与互操作）**：L5a→L5b/L6/L7；L5b 依赖 L3/L4 数据契约、L6 节点构造接口、L7 错误辅助，不回调 L5a、不依赖 Python 用户类/描述符实例；L6 按 a/b/c/d 的降级依赖使用 L6/L7，不依赖 L5 编译入口或 L3/L4 Python；L7 只依赖 CPython/PyO3、共享值/异常契约，不依赖 L5b/L6 节点/VM/编译或 L3/L4 描述符。
-- **D-07、D-08、D-09（回调、生命周期、计划）**：回调端口是唯一运行时反向边（L6→L7→用户 callable），不得变成 L6→L1/L2 静态依赖；计划/节点不持用户类强引用，类→句柄强、句柄→类弱/入口令牌，嵌套经 `SchemaResolver` 弱解析；计划发布后不可变，parse/build 不重新编译，类型前向引用按 DEC-11。
+- **D-01、D-02、D-03（Python 前端）**：L1 可以依赖 L2a、L3、L5a 公开入口、公共异常，以及 L7 的共享叶子 helper 模块 `_normalize`（仅 `parse` 输入归一化），不依赖 L5b/L6 或 L7 其他内部；L2a→L3/L4/L5a，L2b→L3/L2c，L2c 只依赖公共异常/回调协议，L2 不依赖 L5b/L6；L3 只依赖自身叶子协议/类型、共享错误契约与 L7 的共享叶子 helper `_normalize`（仅构造器参数的声明期归一化，不依赖 L7 其他内部），L4 依赖 L3 元数据、L2a 字段引用/AST 与 L5a 编译入口。
+- **D-04、D-05、D-06（编译、运行时与互操作）**：L5a→L5b/L6/L7；L5b 依赖 L3/L4 数据契约、L6 节点构造接口、L7 错误辅助，不回调 L5a、不依赖 Python 用户类/描述符实例；L6 按 a/b/c/d 的降级依赖使用 L6/L7，不依赖 L5 编译入口或 L3/L4 Python；L7（Rust 侧两扇门/分类表与 Python 侧 helper `_normalize`）只依赖 CPython/PyO3、共享值/异常契约与包内叶子模块，不依赖 L5b/L6 节点/VM/编译或 L3/L4 描述符。
+- **D-07、D-08、D-09（回调、生命周期、计划）**：仅有的运行时反向边是显式回调端口（L6→L7→用户 callable）与归一化门（L6→L7 Python helper `_normalize`），不得变成 L6→L1/L2 静态依赖；计划/节点不持用户类强引用，类→句柄强、句柄→类弱/入口令牌，嵌套经 `SchemaResolver` 弱解析；计划发布后不可变，parse/build 不重新编译，类型前向引用按 DEC-11。
 - **D-10、D-11（调用状态与共享叶子）**：每次调用的可变状态只属于 Context/Stream/Path；计划、编译元数据与注册表只读；Python 访问受 GIL 约束。Path、ConstructError、CallSite 是共享叶子值，L6d/L7 可读取；L7 不得因此调用节点/VM。
 - **D-12、D-13（Context 与错误类别）**：编译消费者只读 owned 槽位权威值，可见映射是投影，按名读取与表达式共享可见性；Select/Peek 候选失败回滚 Context 与 Stream。错误类别 DataMismatch/Program/Control/Host/User 由 L7 单表定义并供 L6 查询，不按消息文本/局部类型猜类别。
+- **D-14（值契约与归一化）**：L5b/L6 只对精确内置对象执行协议 API；非精确对象只能经 L7 归一化门（Python 归一化）或作为 opaque 传递；Rust 不探测/执行隐式 Python 协议，不存在 `PyErr`→`ConstructError` 的隐式转换；声明期参数在 L3 Python 构造器内归一化（DEC-18、[接口契约设计](design/interface-contract.md)）。
 
 ### 5.6 目标责任单元与容器映射（概念）
 
-- **Python 包**：用户门面与字段/宏/Adapter 声明（L1、L2a、L2b、L2c）、Python 描述符门面与元数据（L3 的 Python 部分）、表达式前端与站点编译（L4）。
-- **原生扩展**：描述符 Rust pyclass 数据载体（L3 数据载体）、编译入口/计划/类绑定/Schema 编译（L5a、L5b）、节点/VM/Stream/Context/Path（L6a–L6d）、CPython 互操作/异常诊断/回调端口（L7）。
+- **Python 包**：用户门面与字段/宏/Adapter 声明（L1、L2a、L2b、L2c）、Python 描述符门面与元数据（L3 的 Python 部分，含构造器参数的声明期归一化调用）、表达式前端与站点编译（L4）、L7 的 Python 侧 helper（`neoconstruct._normalize` 归一化函数，由 L7 归一化门调用）。
+- **原生扩展**：描述符 Rust pyclass 数据载体（L3 数据载体）、编译入口/计划/类绑定/Schema 编译（L5a、L5b）、节点/VM/Stream/Context/Path（L6a–L6d）、CPython 互操作/异常诊断/回调端口/归一化门（L7；其 Python helper `_normalize` 在 Python 包内）。
 
 **说明**：同一实现文件可能承载多个责任单元；按 COR-02，每个责任单元必须有唯一主层并在实现映射中分别列出。文件级源码路径、行号、当前归属与差距不在本规范正文；见[实现证据](architecture-evidence.md)。L3 逻辑层横跨 Python 包与原生扩展（数据载体），这是 7.1 的容器例外。
 
@@ -285,16 +293,16 @@ neoconstruct 是一个 Python 库：用户用 `@dataclass` 风格声明二进制
 
 ### 6.1 类定义与编译（声明 → 执行计划）
 1. **L1/L2a（类体声明）**：`field(...)` 返回字段声明并在 `@dataclass` 生成 `__init__` 前收集；**2. L2b（宏展开，若适用）**：`AlignedStruct`/`Timestamp` 等展开为已有描述符、dataclass 与 L2c Adapter 接口，不生成隐藏 Rust 节点；**3. L2a（字段整理）**：收集字段名/描述符/模式/默认值与字段引用，形成有序 `FieldSpec`。
-4. **L3（描述符元数据）**：提供 `ConstructorSpec`、站点/子槽位/值策略（`Bytes(count)` 的 `length` 是 `ExprSite`）；**5. L4（表达式前端与编译）**：绑定 `FieldId`/槽位并降级为站点程序（op、env/site、栈深），做作用域/运算符/类型检查。
+4. **L3（描述符元数据）**：提供 `ConstructorSpec`、站点/子槽位/值策略（`Bytes(count)` 的 `length` 是 `ExprSite`）；Python 门面在构造器内完成声明期参数归一化（int/bytes/集合/callable → 规范值，经 L7 helper `_normalize`；失败在构造器抛出，编译器不接触用户对象，DEC-18）；**5. L4（表达式前端与编译）**：绑定 `FieldId`/槽位并降级为站点程序（op、env/site、栈深），做作用域/运算符/类型检查。
 6. **L5a（编译入口）**：把 Python 输入转换为 owned 编译数据并调用 L5b，不按简单类名字符串分派；**7. L5b（Schema 编译/降级）**：校验字段/模式/站点，按 `ConstructorId` 调用族 builder，生成 Node、`NodeMeta`、`FieldPlan`、`PlanSummary` 与不可变 `ExecutionPlan`（不解析字节、不调用回调）。
 8. **L5a（发布与绑定）**：包装计划句柄并绑定用户类（类→句柄强、句柄→类弱/入口令牌）；L2a 依据 `InitDefault` 配置 `@dataclass` 字段，正常生成 `__init__`；类型前向引用按 DEC-11；**9. L2a/L5a（声明协议校验）**：校验 `@dataclass`；`InitVar`、带参 `__post_init__`、不支持的 `slots=True` 被拒绝；parse 绕过 `__init__`、只调用无参 `__post_init__`。
 
 ### 6.2 parse（含 Adapter 与 `__post_init__` 回调）
-1. **L1 → L5a（入口）**：`Packet.parse(data)` 转交 `_parse_raw`；`data` 借用仅限本次调用；L5a 取得计划并创建 ParseStream/Context/Path（L6d）。**2. L5a → L6b（根节点）**：调用根节点 parse；**3. L6b（Struct 与字段循环）**：经 L7 创建实例并取得 dict，按 FieldPlan 处理，L6a 原子节点从 L6d 读取。**4. L6b + L6d（写入）**：RW/RO 写入 dict 并以 owned clone 写 EnvFrame 槽位；WO 只消费字节；槽位不借用 dict。
-5. **L6b → L6c（表达式求值）**：`Bytes(count)` 以当前 EnvFrame 求值 `GetInt`；VM 不按名查 dict、不调用 Python。**6. L6b → L7 → Python 用户代码（L2c Adapter 回调）**：Adapter（Python 接口属于 L2c）经 `call_user` 调用 `_decode`；L7 分类异常（isinstance/子类、BaseException 直通、普通异常 cause）；context 为只读快照/投影（DEC-10）。**7. L5a/L6b → L7 → Python（`__post_init__`）**：经 `call_user` 调用无参钩子；`CancelParsing` 由 parse 顶层转 `None`，`ExplicitError` 上升。**8. L5a → L1（返回）**：L5a 把实例/异常交回 L1；Context/Stream/Path 在返回或错误时释放 owned 引用。
+1. **L1 → L5a（入口）**：`Packet.parse(data)` 在 L1 把 bytes-like 输入归一化为精确 `bytes`（经 L7 helper `_normalize.to_bytes`；不接受 bytes-like 的类型在 L1 抛出），再转交 `_parse_raw`；`data` 借用仅限本次调用；L5a 取得计划并创建 ParseStream/Context/Path（L6d）。**2. L5a → L6b（根节点）**：调用根节点 parse；**3. L6b（Struct 与字段循环）**：经 L7 创建实例并取得 dict，按 FieldPlan 处理，L6a 原子节点从 L6d 读取。**4. L6b + L6d（写入）**：RW/RO 写入 dict 并以 owned clone 写 EnvFrame 槽位；WO 只消费字节；槽位不借用 dict。
+5. **L6b → L6c（表达式求值）**：`Bytes(count)` 以当前 EnvFrame 求值 `GetInt`；VM 不按名查 dict、不调用 Python；字段值为非精确内置对象时，L6 只把它交 **L6 → L7 归一化门 → L7 Python helper `_normalize`**：类型不支持（Mismatch）→ 节点 DataMismatch（`Select`/`Peek` 可重试）；协议内异常 → Host/Control/User 分类（不重试）；Rust 不对非精确对象执行协议。**6. L6b → L7 → Python 用户代码（L2c Adapter 回调）**：Adapter（Python 接口属于 L2c）经 `call_user` 调用 `_decode`；L7 分类异常（isinstance/子类、BaseException 直通、普通异常 cause）；context 为只读快照/投影（DEC-10）。**7. L5a/L6b → L7 → Python（`__post_init__`）**：经 `call_user` 调用无参钩子；`CancelParsing` 由 parse 顶层转 `None`，`ExplicitError` 上升。**8. L5a → L1（返回）**：L5a 把实例/异常交回 L1；Context/Stream/Path 在返回或错误时释放 owned 引用。
 
 ### 6.3 build（含 Adapter 回调）
-1. **L1 → L5a（入口）**：`instance.build()`；L5a 取得计划并创建 BuildStream/Context/Path；**2. L5a → L6b（根节点）**：调用 `plan.root.build(...)`，只使用 Stream/Context/Path 与计划元数据；**3. L6b（值解析与槽位）**：按 FieldPlan 执行 `ValuePolicy`（Instance/Const/Default/Rebuild/Computed/Tell/Void/Control/Conditional/Index），有效值写 owned 槽位；**4. L6b → L6c（表达式）**：长度/条件/对象站点以槽位求值，对象经 `GetField`/等价对象站点读取，不在 VM 做对象算术。
+1. **L1 → L5a（入口）**：`instance.build()`；L5a 取得计划并创建 BuildStream/Context/Path；**2. L5a → L6b（根节点）**：调用 `plan.root.build(...)`，只使用 Stream/Context/Path 与计划元数据；**3. L6b（值解析与槽位）**：按 FieldPlan 执行 `ValuePolicy`（Instance/Const/Default/Rebuild/Computed/Tell/Void/Control/Conditional/Index），有效值写 owned 槽位；**4. L6b → L6c（表达式）**：长度/条件/对象站点以槽位求值，对象经 `GetField`/等价对象站点读取，不在 VM 做对象算术；实例字段值为非精确内置对象时经 **L6 → L7 归一化门**（`_normalize`）：Mismatch → 节点 DataMismatch，协议内异常 → Host/Control/User。
 5. **L6a/L6b（编码）**：原子节点编码值并向 L6d BuildStream 写字节/位；复合节点编排；位置只经 L6d 流 API 更新。**6. L6b → L7 → Python 用户代码（L2c Adapter 回调）**：Adapter 字段经 `call_user` 调用 `_encode`；异常处理同 parse；`__post_init__` 是 parse 完成钩子，build 不调用。**7. L6d → L5a → L1（返回）**：L6d 输出字节，L5a 返回 bytes；build 将 `CancelParsing` 按异常传播而非转 `None`。
 
 ### 6.4 嵌套、循环与状态
@@ -312,12 +320,12 @@ neoconstruct 是一个 Python 库：用户用 `@dataclass` 风格声明二进制
 ## 7. 部署与构建视图
 
 ### 7.1 容器视图（C4 Container 风格）
-Python 进程内有 `neoconstruct` Python 包（L1、L2a–L2c、L3 的 Python 部分、L4）与 `neoconstruct._neoconstruct_core` Rust 扩展（L3 的 Rust pyclass 数据载体、L5–L7），另有 CPython 运行时（对象系统/GIL/模块加载）作为平台。
+Python 进程内有 `neoconstruct` Python 包（L1、L2a–L2c、L3 的 Python 部分、L4、L7 的 Python helper `_normalize`）与 `neoconstruct._neoconstruct_core` Rust 扩展（L3 的 Rust pyclass 数据载体、L5–L7），另有 CPython 运行时（对象系统/GIL/模块加载）作为平台。
 
 | 容器 | 内容/对应层 | 职责 | 技术 | 接口 |
 |------|-------------|------|------|------|
-| `neoconstruct` Python 包 | L1、L2a–L2c、L3 的 Python 描述符/前端部分、L4 | 用户面、声明与扩展、描述符门面、表达式前端 | Python 源码；不含 L3 的 Rust pyclass 本体 | 公开 Python API；调用扩展编译/执行入口 |
-| `_neoconstruct_core` 扩展 | **L3 的 Rust pyclass 数据载体** + L5–L7 | 承载 L3 数据载体（仅数据/编译输入，无节点/执行语义）、编译、计划、执行、CPython 互操作 | Rust + PyO3 + Cargo/maturin | 内部 PyO3 函数/方法（`compile_schema`、`CompiledSchema` parse/build）以及 L3 数据载体的构造/属性访问（显式例外） |
+| `neoconstruct` Python 包 | L1、L2a–L2c、L3 的 Python 描述符/前端部分、L4、L7 的 Python helper `_normalize` | 用户面、声明与扩展、描述符门面、表达式前端、Python 侧归一化 helper（供 L7 归一化门调用） | Python 源码；不含 L3 的 Rust pyclass 本体 | 公开 Python API；调用扩展编译/执行入口 |
+| `_neoconstruct_core` 扩展 | **L3 的 Rust pyclass 数据载体** + L5–L7（L7 的 Rust 侧：两扇门/分类表） | 承载 L3 数据载体（仅数据/编译输入，无节点/执行语义）、编译、计划、执行、CPython 互操作 | Rust + PyO3 + Cargo/maturin | 内部 PyO3 函数/方法（`compile_schema`、`CompiledSchema` parse/build）以及 L3 数据载体的构造/属性访问（显式例外） |
 | CPython 运行时 | 平台 | 对象、GIL、异常、模块加载 | CPython | C API/PyO3 |
 
 系统没有独立服务、数据库、消息队列或网络监听；数据只以内存中的字节串/对象进出。**容器例外**：L3 横跨两个容器——Python 包提供描述符门面/前端，原生扩展提供不可变 Rust pyclass 数据载体；这些 pyclass 仅作描述符数据/编译输入。FFI 的编译/执行数据面入口仍是 L5a 的编译入口、`CompiledSchema` 的 parse/build 与句柄（L5a）；L3 数据载体的构造/属性读取及 Python/CPython 类型转换是显式数据面例外（COR-03）。
@@ -332,7 +340,7 @@ Python 进程内有 `neoconstruct` Python 包（L1、L2a–L2c、L3 的 Python �
 
 | 编号 | 概念 | 必须遵循的规则 | 详细设计 |
 |------|------|----------------|----------|
-| XC-01 | 错误模型 | 内部只返回 `ConstructError`（或直通宿主异常）；带 path 与 DataMismatch/Program/Control/Host/User 类别；用户回调经唯一 `call_user`；Explicit/Cancel 按子类型保真；BaseException 不包装/不吞；普通异常保留 cause；Select/Peek 只重试 DataMismatch 且 `SelectError` 带候选链；不得按消息子串分类 | [所有权设计](design/ownership-and-ffi.md)第 5、8 章；[API 参考](api/README.md)；DEC-06/09 |
+| XC-01 | 错误模型 | 内部只返回 `ConstructError`（或直通宿主异常）；带 path 与 DataMismatch/Program/Control/Host/User 类别；显式用户回调经唯一 `call_user`、非精确值经归一化门；Explicit/Cancel 按子类型保真；BaseException 不包装/不吞；普通异常保留 cause；Select/Peek 只重试 DataMismatch 且 `SelectError` 带候选链；不得按消息子串分类 | [所有权设计](design/ownership-and-ffi.md)第 5、8 章；[API 参考](api/README.md)；DEC-06/09 |
 | XC-02 | 所有权与 GC | 跨调用保存值必须 owned；借用只在调用栈内；槽位由自身保活；GC 不可见强引用环必须消除或有 GC 协议；计划不持用户类强引用 | [所有权设计](design/ownership-and-ffi.md) |
 | XC-03 | 表达式作用域 | 每站点唯一；作用域编译期确定；字段引用是槽位；静态参数位上的常量整数参数不是 ExprSite（spec 声明的表达式型参数除外）；对象读取与整数运算分离；按名读取与表达式共享可见性；VM 资源上限编译期检查 | [表达式设计](design/expressions.md)；DEC-04/13 |
 | XC-04 | 单一事实源与穷尽 | 构造器事实只在 ConstructorSpec；节点元数据构造时产生；语义判断穷尽枚举或由 spec 派生；禁止第二份手写镜像与语义通配 | [描述符设计](design/descriptors-and-extensibility.md) |
@@ -364,6 +372,7 @@ Python 进程内有 `neoconstruct` Python 包（L1、L2a–L2c、L3 的 Python �
 | DEC-15 sizeof 与静态大小计算的 GIL 边界 | sizeof/大小计算接受 py/Context，或由 L5a/L5b 在计划构建期解析嵌套类型得 plan 级 static_size；无法确定时显式未知、不预分配；公共 sizeof API 另行决策。理由：嵌套 StructRef 大小自洽 | 弃无 GIL 签名/虚假预分配；代价是接口与基准工作 | L5a、L5b、L6；sizeof/static_size/预分配；V-04/V-06；CN-05；QA-01；AC-ARCH-07 | 已接受 |
 | DEC-16 CPython ABI 与 PyO3 策略 | 保持非 abi3，支持 CPython 3.10–3.13，每版本/平台独立 wheel，锁定验证过的 PyO3 0.22 系列；升级或转 abi3 须独立 DEC 与矩阵。理由：明示 wheel 矩阵、升级成本与 unsafe 热点 | 转 abi3 可缩小矩阵但需证明性能；追新 CPython 须单独评估；不把升级当顺手修改 | L5a、L6d、L7；CPython/ABI、wheel 容器、PyO3 依赖；V-02/V-07；CN-02/08/09；QA-01/08；AC-ARCH-06/07 | 已接受 |
 | DEC-17 可执行质量门禁 | QA 对应可执行自动门禁或明确人工审查：GC weakref、回调异常参数化（子类/BaseException/cause）、固定环境性能预算、parity 分歧登记；失败阻断；未建门禁列差距。理由：质量属性可执行、可阻断回退 | 弃只引用指标文档/一次性检查；代价是 CI/基准基础设施与豁免负责人；只做 nightly 不够阻断 | 全部层（治理）；QA/AC/门禁/证据治理、parity 登记；V-06/V-07、COR-04/07；CN-03/05/07/08/10；QA-01/02/03/05/06/07/08；AC-ARCH-01/03/04/07/08 | 已接受 |
+| DEC-18 值契约与归一化门 | Rust 只对精确内置对象执行协议；非精确值由 Python 归一化（声明期在构造器、运行期经 L7 归一化门）；L7 只保留 `call_user` 与 `normalize` 两扇门与一张分类表；Mismatch=DataMismatch，协议内异常=User/Control/Host。理由：协议适配进 Rust 使入口清单开放，“是否执行用户代码”不能在 Rust 判定 | 弃“Rust 逐点适配协议并判断是否用户代码”与“只接受精确内置”；代价是归一化模块、构造器归一化改造与公开构造器形态变化（parity 登记） | L1、L3、L5b、L6、L7；`_normalize`/归一化门/`CallSite`；V-03/V-04/V-05；CN-04/05/08；QA-02/05/06；AC-ARCH-11、AC-IFC-01–07 | 已接受 |
 
 ## 10. 质量需求与验收场景
 
@@ -396,6 +405,7 @@ Python 进程内有 `neoconstruct` Python 包（L1、L2a–L2c、L3 的 Python �
 | AC-ARCH-08 | Given 任一已知 parity 语义分歧（如 context 快照、错误/取消策略），When 运行兼容登记/评审，Then 唯一登记表有条目、关联 DEC/理由/测试并与 API 文档一致；未登记差异不得作为兼容发布 | QA-06 |
 | AC-ARCH-09 | Given GIL 约束下并发调用同一只读计划及回调重入 parse/build，When 运行并发/重入测试，Then Context/Stream/Path 隔离、计划不被修改、无共享可变状态破坏；纳入自动门禁 | QA-02 |
 | AC-ARCH-10 | Given 一个含表达式与一个仅原子字段的 Struct，When 经 Adapter 读 context 或在 Select 候选失败后检查实例/表达式值，Then context 形态一致、失败候选流与 Context 全部回滚、实例字段与槽位一致、父环境按名读取与表达式可见性一致 | QA-02、QA-05 |
+| AC-ARCH-11 | Given 非精确类型的字段值/构造器参数（`int` 子类、`IntEnum`、`__index__`/`__buffer__` 对象、生成器）及其协议方法抛出 `KeyboardInterrupt`/`ExplicitError`/`ValueError`，When 构造、parse/build 及 Select/Peek 候选，Then Rust 不执行协议：类型不支持为 DataMismatch（可重试）、协议内异常为 Host/Control/User（不重试、带 cause），声明期错误在构造器抛出；静态门禁（禁用协议 API/协议字符串/隐式 `From<PyErr>` 只允许在 L7 固定文件）通过 | QA-02、QA-05、QA-06 |
 
 ## 11. 风险与技术债
 
@@ -428,7 +438,8 @@ Python 进程内有 `neoconstruct` Python 包（L1、L2a–L2c、L3 的 Python �
 | `ExprSite` / `ExprEnv` / `ExprProgram` | 表达式消费点及其唯一站点 ID/期望类型；编译期作用域（槽位与可选只读父环境）；编译后的 op 序列、env/site、最大栈深等元数据。 |
 | `ExecutionPlan` / `CompiledSchema` | 不可变执行计划（节点树、字段计划、摘要；不持用户类强引用）；绑定用户类的 Python 句柄（计划 + 类弱引用/入口令牌）。 |
 | `call_user` / `CallSite` | Rust→Python 用户回调的唯一调用/错误分类入口及调用点类别标签；按 isinstance/子类语义识别 Explicit/Cancel，BaseException 直通，普通 Exception 包装并保留 `__cause__`。 |
-| 错误分类学 / `ErrorCategory` | L7 唯一分类：**DataMismatch**（候选可重试的不匹配）、**Program**（不可重试的程序/编译/表达式不变量）、**Control**（Explicit/Cancel 及子类）、**Host**（非 Exception 的 BaseException）、**User**（回调普通异常，包装后不重试）。Select/Peek 只重试 DataMismatch（DEC-09）。 |
+| 错误分类学 / `ErrorCategory` | L7 唯一分类：**DataMismatch**（候选可重试的不匹配，含输入类型不支持 Mismatch）、**Program**（不可重试的程序/编译/表达式不变量）、**Control**（Explicit/Cancel 及子类）、**Host**（非 Exception 的 BaseException）、**User**（回调或归一化器内的普通异常，包装后不重试）。Select/Peek 只重试 DataMismatch（DEC-09）。 |
+| 规范值 / 归一化门 / Mismatch | **规范值**：精确内置对象或 opaque 对象，L5b/L6 只接收此形态；**归一化门**：L7 `normalize`，L6 对非精确对象唯一允许的操作，内部只调用包内 Python 归一化函数；**Mismatch**：类型不支持/协议不存在的判定结果，是节点的 DataMismatch 错误而非异常（DEC-18；[接口契约设计](design/interface-contract.md)）。 |
 | Context 权威 / 投影 / 回滚 | 对编译消费者，owned 槽位是唯一权威；实例/回调映射是投影；Adapter context 为形态一致的只读快照/投影；Select/Peek 候选失败回滚 Stream 与 Context（DEC-10）。 |
 | owned / borrowed | owned 持有强引用（`Py<T>`，clone 增计数、drop 释放）；borrowed 仅在当前调用/GIL 作用域内借用（`Bound<'py,T>`）。 |
 | 前向引用（表达式/类型） | 同层后序字段引用编译期必须拒绝；类型前向引用（引用尚未定义的嵌套类型）当前无公开表达语法，是否支持由 DEC-11 决定，决策前不作为义务。 |
@@ -443,16 +454,16 @@ Python 进程内有 `neoconstruct` Python 包（L1、L2a–L2c、L3 的 Python �
 
 | ID | 42010 概念/结构要素（本文理解） | 本文位置 / 证据 | 状态 | 说明 / 未验证项 |
 |----|----------------------------------|------------------|------|------------------|
-| SC-01 | AD 识别：标题、编号、版本、状态、所有者、读者、关联文档、修订 | 文档控制、修订记录；[docs/README](README.md) | 满足 | 版本 2.7；修订为摘要，无过程流水账 |
+| SC-01 | AD 识别：标题、编号、版本、状态、所有者、读者、关联文档、修订 | 文档控制、修订记录；[docs/README](README.md) | 满足 | 版本 2.8；修订为摘要，无过程流水账 |
 | SC-02 | AD 目的、范围、概览与阅读方式 | 1.1–1.5、4.1、5.1、第 6 章 | 满足 | 覆盖逻辑结构、运行时、构建/部署与横切；不重复 API/测试文档 |
 | SC-03 | 识别利益相关者 | 1.3：S-01–S-06 | 满足 | 含应用/贡献者/维护者/发布/测试/AI 代理；无外部合同方，见 CN-11 裁剪 |
 | SC-04 | 识别关注点并与利益相关者关联；常见 fundamental concerns 的适用性 | 1.3：CN-01–CN-12 覆盖表；用途、可行性、风险/影响、安全/隐私、性能、可维护性、可测试性、兼容、构建/部署、治理；隐私/合规/可用性的裁剪理由 | 满足（适用项；静态 pair 闭环已核查）；裁剪 | 每个适用项有利益相关者与 VP/view；S×CN→VP pair 闭环已静态核查（COR-06）；CN-11/12 不适用理由在 1.3；主要利益相关者列非穷尽 |
 | SC-05 | 视点的目的、适用性、选择理由与边界 | VP-01–VP-08 规格的 rationale / 已知限制 | 满足 | 视点集合按进程内库裁剪；不声称覆盖所有可能视点 |
 | SC-06 | 视点规格字段：名称/目的/框定关注点/利益相关者/model kinds/表示法/构造与分析方法/对应 view/已知限制 | VP-01–VP-08 规格表 | 满足 | 每个 VP 均有全部字段；V 登记与 VP 规格互链 |
 | SC-07 | 模型种类定义及与视图的映射 | MK-01–MK-09 表；VP/V 的 MK 列；COR-09 | 满足 | 覆盖上下文/容器/分层/运行时/数据所有权/质量/决策/详细设计/术语；非形式化元模型 |
-| SC-08 | 视图及视图组件；视图遵循视点/使用 model kinds | V-01–V-08 登记表（章节/主要组件/状态）；实际内容在 3、5–7、8、10、11、12 章与三篇特性设计 | 满足（设计基线；VP↔V 集合静态已核查）；实现未验证 | V-01–V-08 是现有内容登记；V-07 目标组件仅第 4、9 章与 DEC 追溯表；V-08 在特性设计文首登记；实现/as-built 见 SC-15 与 evidence |
+| SC-08 | 视图及视图组件；视图遵循视点/使用 model kinds | V-01–V-08 登记表（章节/主要组件/状态）；实际内容在 3、5–7、8、10、11、12 章与四篇特性设计 | 满足（设计基线；VP↔V 集合静态已核查）；实现未验证 | V-01–V-08 是现有内容登记；V-07 目标组件仅第 4、9 章与 DEC 追溯表；V-08 在特性设计文首登记；实现/as-built 见 SC-15 与 evidence |
 | SC-09 | 对应关系与一致性规则、检查方法/证据、维护触发 | COR-01–COR-11 表；5.5 D 规则；1.3 覆盖表；COR-10 维护规则 | 满足（静态结构闭环已核查）；未验证（自动门禁/持续执行） | v2.4 修复 S/ST 命名、S↔VP↔V、L2b/L2c 层标签、L3 载体/容器/COR-02/03 等静态矛盾；v2.5 修复精简搬迁残留（G/C 逐条 ID、5.3、旧章节引用、旧层标签）；静态 ID/集合/引用检查通过（B.4）；逐条运行全部 COR 检查的自动门禁未建；COR-04/07 仍依赖 evidence 与未建门禁 |
-| SC-10 | 架构决策与理由；决策到关注点/AD 元素的追溯 | 第 9 章 DEC-01–DEC-17（决策/理由/备选/后果/状态、AD 元素/CN/QA/AC） | 满足 | 理由在 DEC 行内；开放 DEC-11 不当作义务；无日期/过程日志 |
+| SC-10 | 架构决策与理由；决策到关注点/AD 元素的追溯 | 第 9 章 DEC-01–DEC-18（决策/理由/备选/后果/状态、AD 元素/CN/QA/AC） | 满足 | 理由在 DEC 行内；开放 DEC-11 不当作义务；无日期/过程日志 |
 | SC-11 | 范围、环境与约束 | 1.5 非目标；第 2 章 C-01–C-08；第 3 章上下文；第 7 章运行/构建环境；C-01 CPython/非 abi3 | 满足 | 无单独“假设”清单（本行不声称覆盖假设）；无服务/网络/持久化，裁剪物理部署/容灾/运维；约束是设计输入 |
 | SC-12 | 术语、定义与跨视图一致性 | 第 12 章术语、MK-09、COR-11 | 满足 | 中英术语/代码标识符混合；非形式化本体；术语变化触发 COR-11 |
 | SC-13 | 架构描述语言/媒体/正式交换模型 | 本文采用 Markdown 表格/ASCII 图；依据表说明 | 裁剪 | 42010 不要求固定模板/媒体；未采用正式 ADL、工具链或交换模型；不构成对特定工具的合规声明 |
@@ -461,7 +472,7 @@ Python 进程内有 `neoconstruct` Python 包（L1、L2a–L2c、L3 的 Python �
 | SC-16 | 对应关系/结构的维护与再核查规则 | COR-10 维护触发、COR-11 术语、1.3 覆盖、B.3；文档校验约定 | 满足（文档规则；静态核对步骤已执行）；未验证（持续自动执行） | 结构/视点/证据变更时按 B.3 再核查；自动检查仍有限 |
 
 ### B.2 自查结论与边界
-- **文档结构自查（v2.7）**：S/ST 命名、S↔VP↔V 闭环、COR-01 的 L2b/L2c 覆盖、COR-02/03 的容器/L3 归属、V-07 组件边界已修复并通过静态闭环；v2.5 修复精简搬迁残留（C/G 逐条 ID、5.3 分层理由、旧章节引用、旧层标签、R 编号说明）通过 B.4 静态核对；v2.6 明确 L5a 入站端口与 L7 出站宿主端口的职责，v2.7 以层定义与分层理由表达，不改变结构要素。SC-01–SC-08、SC-10、SC-11、SC-12 的结构项成立或有裁剪。SC-09 的静态闭环已核查（B.4），但逐条自动执行未建，仍含未验证部分；SC-13 裁剪，SC-14/SC-15 未验证。结论是“目标架构文档结构已过静态自查”，**不是**认证、不是规则持续执行、不是实现已验证。
+- **文档结构自查（v2.8）**：v2.8 新增 DEC-18/D-14/ST-09/AC-ARCH-11 与第四篇特性设计登记，结构要素不变；S/ST 命名、S↔VP↔V 闭环、COR-01 的 L2b/L2c 覆盖、COR-02/03 的容器/L3 归属、V-07 组件边界已修复并通过静态闭环；v2.5 修复精简搬迁残留（C/G 逐条 ID、5.3 分层理由、旧章节引用、旧层标签、R 编号说明）通过 B.4 静态核对；v2.6 明确 L5a 入站端口与 L7 出站宿主端口的职责，v2.7 以层定义与分层理由表达，不改变结构要素。SC-01–SC-08、SC-10、SC-11、SC-12 的结构项成立或有裁剪。SC-09 的静态闭环已核查（B.4），但逐条自动执行未建，仍含未验证部分；SC-13 裁剪，SC-14/SC-15 未验证。结论是“目标架构文档结构已过静态自查”，**不是**认证、不是规则持续执行、不是实现已验证。
 - **实现与证据/标准角色**：正文是目标设计；当前实现差距、失败基线、测量、开放项证据在 [architecture-evidence.md](architecture-evidence.md)（非规范），只能评估实现，不能反向定义目标；SC-15 保持未验证。本自查以 42010 为概念依据；29148/29119-3 是正式标准，arc42/C4/SEI/ADR 是实践模板/模型/方法/实践，IEEE 1016-2009 是历史参考；正式合规需独立评估。不复制标准全文，不声称覆盖所有条款/利益相关者/视点，不把未验证项写成满足。
 
 ### B.3 如何核查与维护
@@ -469,6 +480,6 @@ Python 进程内有 `neoconstruct` Python 包（L1、L2a–L2c、L3 的 Python �
 2. **DEC/QA/AC/证据**：新增/修改 DEC 时更新第 9 章表及 COR-04/08 追溯；QA/AC 变更检查 QA→AC 和验证方式；层/容器/接口/流程变化按 COR-10 同步。目标变更先经 DEC/评审并更新目标文档，再刷新 evidence；未建门禁只能记入 evidence，不把 as-built 违规写回正文。
 3. **再核查/工具边界**：每轮评审重跑 B.4、更新附录 B 状态与 evidence 的未验证项，保留“未验证/裁剪/部分符合/不满足”的诚实状态。当前无第三方认证/合规工具；本地链接/锚点/表列/围栏与 ID 检查只证明文档内部一致性，不能证明实现符合设计或满足标准全部条款。
 
-### B.4 v2.7 静态再核查记录（非第三方审计）
-- **静态核对**：S-01–S-06 仅利益相关者，ST-01–ST-08 仅策略；S×CN→VP pair 全部有 VP 同时列出 S 与 CN；V 各恰遵循一个 VP，V 的 S/CN/MK 集合与 VP 规格相等；每个 VP 恰有一个 view，MK-01–MK-09 均被声明/使用。6.1–6.5 层标签覆盖 L1–L7 与 L2a/L2b/L2c、L5a/L5b、L6a–L6d（L2b 见 6.1 步骤 2，L2c 见 6.2/6.3 步骤 6）；7.1 与 L3 Python/Rust 数据载体划分一致，COR-01/02/03 成立。C-01–C-08、G-01–G-07、N-01–N-05 逐条有定义；5.3–5.6 章节连续，正文无旧审视层标签或旧章节引用；COR/SC/CN/DEC 引用可解析，V-07 组件不含证据/自查，表列/围栏/本地链接/锚点检查通过。
+### B.4 v2.8 静态再核查记录（非第三方审计）
+- **静态核对**：S-01–S-06 仅利益相关者，ST-01–ST-09 仅策略；S×CN→VP pair 全部有 VP 同时列出 S 与 CN；V 各恰遵循一个 VP，V 的 S/CN/MK 集合与 VP 规格相等；每个 VP 恰有一个 view，MK-01–MK-09 均被声明/使用。6.1–6.5 层标签覆盖 L1–L7 与 L2a/L2b/L2c、L5a/L5b、L6a–L6d（L2b 见 6.1 步骤 2，L2c 见 6.2/6.3 步骤 6）；7.1 与 L3 Python/Rust 数据载体划分一致，COR-01/02/03 成立。C-01–C-08、G-01–G-07、N-01–N-05、D-01–D-14、DEC-01–DEC-18、AC-ARCH-01–AC-ARCH-11 逐条有定义与闭环（D-14/DEC-18/AC-ARCH-11 为 v2.8 新增；D-01/D-03 已登记 L1/L3 对 L7 共享叶子 helper `_normalize` 的唯一例外，与 6.1/6.2/6.3 流程及 D-14 一致）；接口契约设计在文首登记为 V-08 组件，其 §7.1/§7.5/§8 为 V-05 共享组件；5.3–5.6 章节连续，正文无旧审视层标签或旧章节引用；COR/SC/CN/DEC 引用可解析，V-07 组件不含证据/自查，表列/围栏/本地链接/锚点检查通过。
 - **仍未验证**：自动门禁/持续执行、第三方正式审计、实现/as-built 与设计一致性；见 evidence。上述静态核查不等于这些验证。

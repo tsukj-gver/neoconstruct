@@ -27,15 +27,16 @@ Bytes(2).parse(b"ab")          # AttributeError：没有 .parse
 
 | 形态 | 示例 | 调用方式 |
 |---|---|---|
-| 工厂函数 | `Bytes(2)`、`Array(3, Byte)`、`If(cond, sub)`、`Bit()` | 必须调用，返回描述符 |
+| 工厂函数 | `Bytes(2)`、`Array(3, Byte)`、`If(cond, sub)`、`Bit()` | 必须调用，返回描述符；int/bytes/集合参数在调用时归一化（见下文“表达式参数的通用规则”） |
 | 可实例化类型 | `BytesDescriptor`、`ArrayDescriptor`、`BitsIntegerDescriptor` | 可调用，参数与工厂相同；仍推荐使用工厂名 |
 | 预定义描述符单例 | `Int8ub`、`GreedyBytes`、`Pass`、`Terminated`、`VarInt`、`ZigZag` | **不可加括号调用**；它们已是描述符，调用会 `TypeError` |
 | 无构造器的类型 | `FormatFieldDescriptor`、`CompiledSchema` | 不能由用户构造；前者使用预定义整数/浮点单例，后者由 schema 编译产生 |
 
-`Bytes is BytesDescriptor`、`BytesInteger is BytesIntegerDescriptor`；整数和浮点单例是 `FormatFieldDescriptor` 或 `BytesIntegerDescriptor` 的实例，不是类。`Byte` 等是单例别名（见下文）。
+`Bytes`、`BytesInteger` 是 Python 工厂函数（用于声明期参数归一化）：`type(Bytes(4)) is BytesDescriptor`，但 `Bytes is BytesDescriptor` 不成立；调用方式与返回描述符行为不变。整数和浮点单例是 `FormatFieldDescriptor` 或 `BytesIntegerDescriptor` 的实例，不是类。`Byte` 等是单例别名（见下文）。
 
 ### 表达式参数的通用规则
 
+- int 型参数（长度、计数、键、条件、pattern 等）在构造时归一化为精确 `int`：接受 `int`、`int` 子类、`IntEnum`、定义 `__index__` 的对象（经 `operator.index`）；bytes 型参数接受 bytes-like（经 `bytes()`）；映射/集合参数复制为精确 `dict`/`frozenset`；不支持的类型在构造器抛出带参数名/期望契约/实际类型/建议的 `TypeError`（不是编译期 `CompilationError`），协议方法内抛出的异常（含 `KeyboardInterrupt`）原样穿出。
 - 整数长度、计数、键、条件等参数可接收整数常量或[字段表达式](expressions.md)。表达式只能引用**同一宿主 Struct 中、位于当前字段之前**的整数字段。
 - 除 `Checksum(hashfunc=...)` 的哈希函数和用户面 `Adapter` 的 `_decode`/`_encode`/`_validate` 外，不使用 Python `lambda` / 可调用对象充当“字段表达式”。各构造器对 callable 的拒绝时机可能在构造时或类编译时，均视为不支持。
 - 同一字段内嵌套的表达式消费者共用一个扁平的参数命名空间（`length`、`count`、`key`、`cond` 等）；同名但指令不同的参数会在类编译时 `CompilationError`。见 [expressions.md](expressions.md#limits)。
@@ -78,7 +79,7 @@ Bytes(2).parse(b"ab")          # AttributeError：没有 .parse
 
 ```python
 BytesInteger(length, signed=False, swapped=False)
-BytesIntegerDescriptor(length, signed=False, swapped=False)  # 同一可构造类型
+BytesIntegerDescriptor(length, signed=False, swapped=False)  # `BytesInteger(...)` 返回的描述符类型
 ```
 
 - `length` 是字节数，必须为正整数；`0` 可在构造时使用，但 parse/build 报 `IntegerError`。任意大长度走 Python 大整数路径。
@@ -100,7 +101,7 @@ Bytes(length)          # BytesDescriptor(length)
 GreedyBytes            # GreedyBytesDescriptor 单例（不是函数）
 ```
 
-- `Bytes(length)`：`length` 是整数常量或整数表达式，单位字节。常量长度是静态参数（字段保持必需 positional）；超出 `usize` 的常量（如 `2**100`）在类编译时报 `CompilationError`，负常量可编译但在 parse/build 时报 `FieldLengthError`。parse 读恰好 `length` 字节并返回 `bytes`；不足 → `StreamError`。build 接受 `bytes` / `bytearray` / `memoryview`；转换后的长度必须恰好相等，否则 `FieldLengthError`；非 bytes-like → `GenericConstructError`；长度表达式求值为负 → `FieldLengthError`。
+- `Bytes(length)`：`length` 是整数常量或整数表达式，单位字节。常量长度在构造时经 `operator.index` 归一化（`Bytes(object())` → 构造器 `TypeError`）；常量长度是静态参数（字段保持必需 positional）；超出 `usize` 的常量（如 `2**100`）在类编译时报 `CompilationError`，负常量可编译但在 parse/build 时报 `FieldLengthError`。parse 读恰好 `length` 字节并返回 `bytes`；不足 → `StreamError`。build 接受 bytes-like（`bytes`/`bytearray`/`memoryview`/定义 `__bytes__`/`__buffer__` 的对象，经 Python 归一化）；转换后的长度必须恰好相等，否则 `FieldLengthError`；非 bytes-like → DataMismatch 类错误（`FormatFieldError`/`GenericConstructError`，协议内异常按 `call_site="value_normalize"` 分类）；长度表达式求值为负 → `FieldLengthError`。
 - `GreedyBytes`：读取当前流剩余全部字节并返回 `bytes`；build 写入给定字节串。它没有表达式参数，通常需要实例提供值。
 - `BytesDescriptor` 可显式构造，等价于 `Bytes`；`GreedyBytesDescriptor()` 可显式构造一个无参数的 greedy 描述符，但推荐使用单例。
 
@@ -197,7 +198,7 @@ Element()                                     # ElementDescriptor()
 
 ### `GreedyRange`
 
-- 反复解析 `subcon`，直到第一次失败或遇到 `StopIf` 哨兵；失败时把流回退到最近一次成功位置，返回已收集列表。**它按容器语义吞掉子构造器抛出的任何错误**，包括 `ExplicitError`（实测），因此无法通过 `GreedyRange` 传播回调显式错误。`discard=True` 仍消费到终止但只返回 `[]`。
+- 反复解析 `subcon`，直到元素以 DataMismatch 失败或遇到 `StopIf` 哨兵；失败时把流回退到最近一次成功位置，返回已收集列表。**仅以 DataMismatch 失败的元素触发回退终止；`ExplicitError`/`CancelParsing`（含子类）、`KeyboardInterrupt`/`SystemExit`、User/Program 类错误直接传播**（例如 Adapter 内的普通异常会被包装为带 `__cause__` 的 `GenericConstructError` 向上抛出，而不是终止列表）。`discard=True` 仍消费到终止但只返回 `[]`。
 - build 遍历给定列表并逐个写；任一元素 build 失败即向上传播，不存在与“读不到即停止”对等的回退。
 - 已知反例：`GreedyRange(GreedyRange(...))` 可能停在 EOF 而不前进，不应如此嵌套；应使用 `GreedyRange(Array(N, ...))` 或明确的边界。
 
@@ -260,7 +261,7 @@ Aligned(modulus, subcon, pattern=b"\x00")# AlignedDescriptor(...)
 ### 透传、预读与原始字节
 
 - **`Subconstruct(subcon)`**：完全转发 parse/build 的透传包装器（Python construct 中它是 Adapter 基类；本库中已具体化）。没有额外转换或值语义。
-- **`Peek(subcon)`**：parse 从当前位置尝试子构造器，无论成功/失败都恢复流位置；成功返回子结果，普通失败返回 `None`。精确的 `ExplicitError` 透传；精确的 `CancelParsing` 被当作普通失败吞掉并返回 `None`；**用户子类及其他普通/程序异常也被吞掉**（无法与未解析区分）。build 是 no-op（不校验对象），节点不写字节；通常作为 `rfield(Peek(...))`。见 [known-issues.md](known-issues.md#exceptions)。
+- **`Peek(subcon)`**：parse 从当前位置尝试子构造器，无论成功/失败都恢复流位置；成功返回子结果，DataMismatch 失败返回 `None`。`ExplicitError`/`CancelParsing`（含子类）、User/Program/Host 类错误透传（不返回 `None`）。build 是 no-op（不校验对象），节点不写字节；通常作为 `rfield(Peek(...))`。见 [known-issues.md](known-issues.md#exceptions)。
 - **`RawCopy(subcon)`**：parse 记录 `offset1`，执行子解析，记录 `offset2`，重读并返回普通 `dict`：
   `{"data": 原始bytes, "value": 子解析值, "offset1": int, "offset2": int, "length": int}`。
   build 需要 `dict`：有 `"data"` 键时直接写该 bytes（优先）；否则有 `"value"` 键时调用子构造器；两者都没有 → `GenericConstructError`。build 不会把生成的原始字节回填到该 dict，也不存在 construct 的返回容器。
@@ -269,7 +270,7 @@ Aligned(modulus, subcon, pattern=b"\x00")# AlignedDescriptor(...)
 
 - **`Rebuild(subcon, func)`**：parse 转发子构造器；build **忽略传入实例值**，求值 `func`（整数表达式）后用结果构建。`func` 不接收 callable/lambda；字段可为 RW 或 RO。
 - **`Pass`**：无参单例，parse 返回 `None`，build 不写任何字节。`PassDescriptor()` 是同一语义的类型形式；`Switch(..., default=None)` / `If` 把它用作空分支。
-- **`Const(value, subcon=None)`**：parse 校验子解析结果 `== value`，不等 → `ConstError`；build 在输入为 `None` 或等于 value 时使用 value，否则 `ConstError`。`subcon=None` 仅在 `value` 为 `bytes`/`bytearray` 时自动取 `Bytes(len(value))`；其他类型必须显式给 `subcon`，否则在 `Const(...)` 调用时 `CompilationError`。
+- **`Const(value, subcon=None)`**：`value` 在构造时归一化（int 子类/`IntEnum`/`__index__` 对象 → 精确 `int`）；parse 校验子解析结果 `== value`，不等 → `ConstError`；build 在输入为 `None` 或等于 value 时使用 value，否则 `ConstError`。`subcon=None` 仅在 `value` 为 `bytes`/`bytearray` 时自动取 `Bytes(len(value))`；其他类型必须显式给 `subcon`，否则在 `Const(...)` 调用时 `CompilationError`。
 - **`Default(subcon, value)`**：parse 转发；build 收到 `None` 时求值 `value`，否则使用实例值。`value` 必须是整数常量或引用前序字段的整数表达式；不支持 bytes/str 等任意 Python 默认值或 callable。
 - **`Check(func)`**：零字节校验节点。parse 和 build 都求值整数表达式；0 为假 → `CheckError`，非零通过。`func` 不是 callable 的布尔回调；例如 `Check(1)` 可通过，`Check(True)` 会因表达式 bool 不受支持而无法编译。推荐用 `rfield(Check(...))`。
 - **`Terminated`**：无参单例。parse 断言当前流已到 EOF，仍有剩余字节 → `TerminatedError`；空流通过。build 不写字节。放在结构末尾用 `rfield(Terminated)`。
@@ -310,7 +311,7 @@ ChecksumDescriptor(checksumfield, hashfunc, bytesfunc=None, start=None, end=None
 - `HashAlgo` 枚举成员（Rust 内置、零 Python 回调）：`MD5`、`SHA1`、`SHA256`、`SHA512`、`CRC32`、`ADLER32`。摘要长度分别是 16/20/32/64/4/4 字节；`CRC32` 和 `ADLER32` 按 **4 字节 big-endian** 输出（与 `zlib.crc32(data).to_bytes(4, "big")` 一致）。`HashAlgo` 定义见 [macros.md](macros.md#hashalgo)。
 - Python callable：接收 `bytes`，返回摘要 `bytes`。这是明确的 FFI 回调慢路径，构造器接受它；它不属于需要字段表达式的参数。
 
-parse：先解析 `checksumfield`，再计算源数据的摘要，不相等 → `ChecksumError`；相等则返回已解析的校验字段值。build：重新计算摘要并写 `checksumfield`，**忽略实例中提供的校验字段值**（即使给了错误值也会重算；测试锁定）。parse/build 的摘要源都必须是可直接提取的 bytes（ContextBytes 模式的 `dict` 值不算 bytes）。
+parse：先解析 `checksumfield`，再计算源数据的摘要，不相等 → `ChecksumError`；相等则返回已解析的校验字段值。build：重新计算摘要并写 `checksumfield`，**忽略实例中提供的校验字段值**（即使给了错误值也会重算；测试锁定）。parse/build 的摘要源必须是 bytes-like 字段值（`bytes`/`bytearray`/`memoryview`/`__bytes__`/`__buffer__` 对象，归一化为精确 `bytes`；ContextBytes 模式下 `RawCopy` 的 `dict` 值不算 bytes）。
 
 `bytesfunc` 按名查询当前 context：在 `Sequence` / `Union` / `FocusedSeq` 等子上下文中，它看不到外层 Struct 的字段名（会得到 `ChecksumError: bytes field '...' missing in context`），即使子层表达式能经继承槽位读取该外层字段。见 [known-issues.md](known-issues.md#context)。
 
@@ -327,9 +328,9 @@ NoneOf(subcon, invalids)              # NoneOfDescriptor(subcon, invalids)
 
 - **⚠️ inner 表达式限制**：以下 `Enum` / `FlagsEnum` / `Mapping` / `OneOf` / `NoneOf` 编译 inner 时会丢弃表达式程序；`Enum(Bytes(n), A=1)` 等写法在类编译时失败并给出误导性的“no expression program”错误。仅不依赖表达式的 inner（如 `Int8ub`、`Bytes(2)`）可用；见 [known-issues.md](known-issues.md#expr-forwarding)。
 
-- **`Enum`**：`*merge` 支持 `enum.IntEnum` 类或 `dict`，`**mapping` 是 label→int。parse 命中 label → `str` 子类 `EnumIntegerString`（`== label`、`str()` 是 label、`int(obj)` 是 raw、`.intvalue` 是 raw）；未命中 → `int` 子类 `EnumInteger`，**不报错**。这两个内部类型由 `_internals` 单一定义、`_descriptors` 重导出，未从 `__all__` 导出。build：`int`（含 bool/int 子类）直接作为 raw 值；字符串 label 查映射；未知 label → `MappingError`。未知整数 build 也直接通过（由子整数节点决定范围）。
-- **`FlagsEnum`**：`**flags` 定义 `name=mask`；`*merge` 当前**只识别 `dict`**，传入 `enum.IntEnum` 类会被接受但不会展开 flags（实测得到空映射），因此不应使用 IntEnum merge，应改用 `**flags` 或 dict。parse → 普通 `dict`，为每个声明的 flag 生成 `bool`（无内部键）；build 接受部分键 dict（缺省为 False）、整数、或 `"A|B"` 竖线字符串；未知 label → `MappingError`。未声明的位不产生额外输出键。
-- **`Mapping`**：`mapping` 是 raw→对象；build 用反向映射。parse 未命中 → `MappingError`；build 未命中 → `MappingError`（不是 Enum 的 int fallback）。映射对象按同一性返回；key/value 必须可哈希/可比较；不可哈希等 `TypeError` 转为 `MappingError`。反向映射若多个 raw 映射到相同对象，以最后一项为准。
+- **`Enum`**：`*merge` 支持 `enum.IntEnum` 类或 `dict`，`**mapping` 是 label→int；映射表在构造时复制为精确 `dict`，查找键/值经 `Int` 归一化（`int` 子类、`IntEnum` 可用；非精确键不触发用户的 `__hash__`/`__eq__`，类型不支持为 DataMismatch）。parse 命中 label → `str` 子类 `EnumIntegerString`（`== label`、`str()` 是 label、`int(obj)` 是 raw、`.intvalue` 是 raw）；未命中 → `int` 子类 `EnumInteger`，**不报错**。这两个内部类型由 `_internals` 单一定义、`_descriptors` 重导出，未从 `__all__` 导出。build：`int`（含 bool/int 子类/`IntEnum`，经归一化）直接作为 raw 值；字符串 label 查映射；未知 label → `MappingError`。未知整数 build 也直接通过（由子整数节点决定范围）。
+- **`FlagsEnum`**：`**flags` 定义 `name=mask`；build 的 flag 值接受 bool 及定义 `__bool__` 的对象（经 Python 归一化）；`*merge` 当前**只识别 `dict`**，传入 `enum.IntEnum` 类会被接受但不会展开 flags（实测得到空映射），因此不应使用 IntEnum merge，应改用 `**flags` 或 dict。parse → 普通 `dict`，为每个声明的 flag 生成 `bool`（无内部键）；build 接受部分键 dict（缺省为 False）、整数、或 `"A|B"` 竖线字符串；未知 label → `MappingError`。未声明的位不产生额外输出键。
+- **`Mapping`**：`mapping` 是 raw→对象；build 用反向映射。parse 未命中 → `MappingError`；build 未命中 → `MappingError`（不是 Enum 的 int fallback）。映射表在构造时复制为精确 `dict`，查找键在运行期经 `Int`/标量归一化（`int` 子类/`IntEnum` 可用）；非精确键与查找不派发用户的 `__hash__`/`__eq__`，类型不支持为 DataMismatch 类的 `MappingError`（不是用户异常）。反向映射若多个 raw 映射到相同对象，以最后一项为准。
 - **`OneOf` / `NoneOf`**：`valids`/`invalids` 接受任意可转成 `frozenset` 的可迭代对象（推荐 set/frozenset）。parse 与 build 都校验：不属于 `valids` / 属于 `invalids` → `ValidationError`。校验使用 Python 相等语义（例如 `True == 1`）。
 
 <a id="containers"></a>
@@ -386,8 +387,8 @@ Renamed(name, subcon)
 
 - 条件（`condfunc` / `keyfunc`）：可以是 `True`/`False` 常量（对 `IfThenElse` 与 `StopIf`；`Switch` 也接受 bool/int）或引用前序字段的整数表达式。**不接受 Python callable**；`SwitchDescriptor` 在构造时就拒绝 callable，其他写入类编译时失败。字段表达式内仍不允许 bool 常量（应使用 0/1）；整个条件参数是特例。
 - `If` 是宏，不是单独的节点类型，返回 `IfThenElseDescriptor`；没有公开的 `IfDescriptor`。选择真/假分支时，另一个分支不消费任何字节。
-- `Switch(keyfunc, cases, default=None)`：`cases` 是 `{int: subcon}`；未命中用 `default`；`default=None` 会转成 `Pass`（不是 Python `None` 值）。不应传入 callable 作为 key；`Switch` 的 `keyfunc` 支持单字段引用和算术表达式（实测 `typ + 1`）。`cases` 缺失/非 dict 会报错。
-- `Select(*subcons)`：按顺序尝试候选；第一个成功者返回，每次失败回退流位置。所有失败 → `SelectError`（`SelectError` 只有“no subconstruct matched”类消息，**没有候选错误列表/原因链**）。**精确的** `ExplicitError` 立即向上传播；精确 `CancelParsing`、它们的用户子类、普通异常、程序错误以及 `KeyboardInterrupt`/`SystemExit` 都被当作候选失败并继续下一个（全部失败时是 `SelectError`）。失败候选对 context 的修改不会回滚。build 在临时缓冲上逐一尝试，成功后才提交到主流；全部失败 → `SelectError`。空 `Select()` 在 parse/build 时 `SelectError`。见 [known-issues.md](known-issues.md#exceptions)。
+- `Switch(keyfunc, cases, default=None)`：`cases` 的键在构造时归一化为精确 `int`（`int` 子类/`IntEnum`/`__index__` 对象可用；不支持的类型 → 构造器 `TypeError`）；`cases` 是 `{int: subcon}`；未命中用 `default`；`default=None` 会转成 `Pass`（不是 Python `None` 值）。不应传入 callable 作为 key；`Switch` 的 `keyfunc` 支持单字段引用和算术表达式（实测 `typ + 1`）。`cases` 缺失/非 dict 会报错。
+- **`Select(*subcons)`**：按顺序尝试候选；第一个成功者返回，每次以 DataMismatch 失败时回退流位置。全部候选以 DataMismatch 失败 → `SelectError`，其 `candidates` 列出每个候选的序号/类别/`path`/消息/`cause`。`ExplicitError`/`CancelParsing`（含子类）、普通用户异常（User）、程序错误（Program）与 `KeyboardInterrupt`/`SystemExit`（Host）不是候选失败，立即向上传播。失败候选对 context 的修改不会回滚。build 在临时缓冲上逐一尝试，成功后才提交到主流；全部失败 → `SelectError`。空 `Select()` 在 parse/build 时 `SelectError`。见 [known-issues.md](known-issues.md#exceptions)。
 - `FocusedSeq(parsebuildfrom, *subcons)`：解析结果只返回焦点字段的值（不是整个序列/类实例）；build 也只接收一个焦点值，其余元素收到的输入为 `None`，必须由它们自己的节点语义处理（`Pass`/`Padding`/常量值节点可写，普通值节点会报错）。`parsebuildfrom` 必须是字符串并匹配一个用 `Renamed("name", subcon)` 声明的名字；否则在构造/编译时失败。`FocusedSeqDescriptor` 的类型版接收 `subcons` 列表；工厂版接收可变参数。
 - `Renamed(name, subcon)`：为 `Union` / `Sequence` / `FocusedSeq` 中的子构造器命名（通常通过字典关键字参数或别名参数使用）；不是通用字段 Adapter 或值转换器。
 - **表达式上下文**：这些条件/容器内部的表达式可读取宿主结构的前序字段，`Sequence` / `Union` / `FocusedSeq` 的子上下文也会继承外层表达式槽位（当前实现与测试锁定）；不应将整个条件容器视为对跨嵌套 `StructMixin` 字段的访问。详见 [expressions.md](expressions.md#context)。
@@ -402,6 +403,6 @@ Renamed(name, subcon)
 - `Union` 的 `parsefrom` 是字段引用/算术表达式（`None`/非负 int/命名 str 之外都拒绝）；`Pointer(stream=非 None)`。
 - `Switch` / `If` / `IfThenElse` / `RepeatUntil` / `Rebuild` / `Default` / `Check` 等接受 lambda/callable，或接受布尔/浮点常量当表达式；在字段表达式中使用 `/`、`**`、位反射运算、Python `and/or/not`。
 - 用 `dataclasses.field` 代替 `neoconstruct.field`；继承业务结构类；`__slots__`/`slots=True`；`context=` 非 None。
-- `GreedyRange` 传播普通错误或 `ExplicitError`（它会按容器语义终止）；在普通 `Array` 中依赖 `StopIf` 提前退出。
+- 期望 `GreedyRange` 吞掉 `ExplicitError`/用户异常/`KeyboardInterrupt`（它只对 DataMismatch 回退终止，其它类别传播）；在普通 `Array` 中依赖 `StopIf` 提前退出。
 - `Checksum` 的 `bytesfunc` 接收 callable/表达式/dict 路径；同时传 `bytesfunc` 和 `start/end`；`start`/`end` 只传一个。
 - `FlagsEnum` 的 IntEnum `*merge`（当前不展开）；`Timestamp(..., "msdos", "msdos")` 的 build（当前缺陷，见 [macros.md](macros.md#timestamp)）；缺 `arrow` 时的 `Timestamp`。

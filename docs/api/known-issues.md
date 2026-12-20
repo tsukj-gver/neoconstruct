@@ -2,7 +2,7 @@
 
 [项目首页](../../README.md) · [功能](../features.md) · [已知限制](../limitations.md) · [性能](../performance.md) · [API 索引](README.md)
 
-本页记录当前实现中**已确认、但不应被当作长期 API 承诺**的行为：既有能力边界，也有会误导用户或丢失错误语义的已知缺陷。标记为 **⚠️ 已知问题（非承诺）** 的项目不是目标设计；修复后应同步更新本页、[limitations.md](../limitations.md)、[compatibility.md](compatibility.md) 与相应测试。标注 **✅ 已修复** 的小节保留编号以便追溯，描述当前已验收行为及其测试证据。
+本页记录当前实现中**已确认、但不应被当作长期 API 承诺**的行为：既有能力边界，也有会误导用户或丢失错误语义的已知缺陷。标记为 **⚠️ 已知问题（非承诺）** 的项目不是目标设计；修复后应同步更新本页、[limitations.md](../limitations.md)、[compatibility.md](compatibility.md) 与相应测试。标注 **✅ 已修复** 的小节保留编号以便追溯，描述当前已验收行为及其测试证据。输入值契约（声明期归一化、运行期归一化门、Mismatch 语义）见 §8。
 
 本页仅记录用户可观察的行为与当前应对方式；架构根因与目标设计由架构/设计文档负责。没有标为已知问题的行为，仍按 [struct.md](struct.md)、[descriptors.md](descriptors.md)、[expressions.md](expressions.md)、[errors.md](errors.md)、[macros.md](macros.md) 的契约理解。
 
@@ -31,34 +31,15 @@ class P(StructMixin):
 没有为上述六类包装器保留独立回归测试；以上结果由当前源码和独立探针确认。
 
 <a id="exceptions"></a>
-## 2. 异常与控制流：精确类、BaseException 与原因链
+## 2. 异常与控制流：子类、BaseException 与原因链（✅ 已修复）
 
-**⚠️ 已知问题（非承诺）**：`ExplicitError` / `CancelParsing` 的控制流保真只对**精确类对象**生效。用户子类被视为普通异常：
+所有显式用户回调与值归一化经统一边界调用：`ExplicitError`/`CancelParsing` 及其用户子类按 `isinstance` 保真（Control 类）；`KeyboardInterrupt`/`SystemExit` 等非 `Exception` 的 `BaseException` 原样传播（Host 类，不包装、不吞、不参与候选重试）；普通用户异常包装为带 `__cause__`、`call_site`、`path` 的构造错误（User 类）。`Select`/`Peek`/`GreedyRange` 只把 DataMismatch 当候选失败；`SelectError.candidates` 提供候选链（序号/类别/path/消息/cause）。顶层 parse 的 `CancelParsing`（含子类）返回 `None`，build 传播。完整规则见 [errors.md](errors.md#special-control-flow)。
 
-| 场景 | 当前实际 |
-|---|---|
-| `class MyExplicit(ExplicitError)` 在 Adapter 回调中抛出，位于字段根 | 被包装为 `GenericConstructError`（`path` 到字段） |
-| `class MyExplicit(ExplicitError)` 在 `Select` 候选内抛出 | 被当作候选失败吞掉，尝试下一候选，parse 可能“成功” |
-| `class MyCancel(CancelParsing)` 在 Adapter / `__post_init__` 中抛出 | 被包装为 `GenericConstructError`；顶层 `parse` **不会**返回 `None` |
-| 精确 `ExplicitError` 在 `Select`/`Peek` 中 | 仍按 [errors.md](errors.md#special-control-flow) 的透传规则处理 |
-| 精确 `CancelParsing` 在顶层 parse | 仍返回 `None` |
+值归一化（`call_site="value_normalize"`）遵循同一分类：`__index__`/`__float__`/`__bytes__`/`__buffer__`/`__iter__`/`repr` 等协议内抛出的异常分别为 Host/Control/User；类型不支持（Mismatch）是节点自己的 DataMismatch（可重试），不再出现“unhashable 被当作用户异常”的情况。非精确查找键/值不会触发用户的 `__hash__`/`__eq__`；`Const` 比较两侧要求精确内置。
 
-**BaseException 也会被当普通异常**：在 Adapter、`__post_init__` 等嵌入回调中抛 `KeyboardInterrupt` 或 `SystemExit`，在字段根会变成 `GenericConstructError`；若位于 `Select` 候选内则被吞掉（可能继续匹配下一候选，parse 甚至“成功”）。这不等同于 Python 的 `except Exception` 语义；依赖 Ctrl-C/退出信号中断解析的调用方目前不能假设它们会原样传播。
 
-**普通异常成为 `GenericConstructError` 后没有结构化原因**：`__cause__` 与 `__context__` 都是 `None`，原始异常只出现在消息文本中（如 `Adapter _decode callback failed: ValueError: ...`）。不应依赖 `raise ... from` 或 `exc.__cause__` 遍历原因链；只能解析 `message`/`str(exc)` 或在外层保留审计记录。
 
-**`Select` / `Peek` 会吞掉非精确 `ExplicitError` 的一切失败**，不仅是“长度不匹配”：
-
-- 程序错误（如表达式求值失败、`UnresolvedReference` 等）、普通 Python 异常、`KeyboardInterrupt`/`SystemExit` 都可被当作候选失败；
-- `Select` 全部候选失败时只看得到 `SelectError("no subconstruct matched")`，它**不携带候选错误列表/原因链**，原始失败信息丢失；
-- `Peek` 的普通失败返回 `None`（不报错），与从未尝试解析不可区分；
-- `GreedyRange` 也吞掉子错误（包括精确 `ExplicitError`）并回退终止。
-
-因此不应将 `Select`/`Peek` 视为“只过滤数据类错误”的容错机制，也不应在其中放置必须传播的程序错误或进程控制异常。`Select` 只对精确 `ExplicitError` 立即透传；`Peek` 也一样，但还会吞掉精确 `CancelParsing` 并返回 `None`。
-
-**低优先级一致性说明（不是已承诺契约）**：内核 fast path 抛出的异常 `args` 可能只有 `(message,)`，而用户手工构造或慢路径实例的 `args` 是拼接了 path 的完整字符串。公开契约是异常类、`message`/`path` 与 `str(e)`，不是 `args`/`repr`；不应对 `args` 做精确断言。
-
-**不是缺陷**：`Probe` 在 parse/build 时写 stdout 是其文档化行为（[descriptors.md](descriptors.md#value-control)），不是未声明副作用；只是当前没有注入输出通道的参数。
+测试：[test_error_boundary_taxonomy.py](../../tests/errors/test_error_boundary_taxonomy.py)、[test_boundary_value_gate_regressions.py](../../tests/errors/test_boundary_value_gate_regressions.py)、[test_normalize_contract.py](../../tests/errors/test_normalize_contract.py)。旧描述（精确类识别、KBI 被包装/吞、`__cause__` 为 `None`、无候选链）已不再成立；有意变更已进入兼容性登记（见 [compatibility.md](compatibility.md)）。
 
 <a id="context"></a>
 ## 3. Context：快照、三种形态与失败回滚
@@ -140,11 +121,11 @@ parse 直接填充实例，随后**无参**调用 `__post_init__()`；`@dataclas
 **⚠️ 已知状态（非承诺）**：`UnresolvedReferenceError` 和延迟编译桩是保留机制，但当前公开类体语法不能表达“引用尚未定义的类”（会先得到 Python `NameError`），`compile_schema` 的正常生产路径也不会产生该错误。现有延迟桩测试通过 monkeypatch 伪造该异常。**内部可达路径**：仅持有 `CompiledSchema` 而其类已被 GC 回收时，调用内部 `_parse_raw`/`_build_raw` 或经嵌套 `StructRef` 访问会抛结构化的 `UnresolvedReferenceError`（消息含 `no longer alive`），不是悬空访问（见 §6）。不应依赖前向引用、自引用或“先写名字、稍后补定义”的写法；应先定义被引用的类，再以组合方式嵌套。
 
 <a id="lifecycle"></a>
-## 6. 生命周期：动态定义的结构类可被 GC 回收（✅ 已修复，最小 BL-02）
+## 6. 生命周期：动态定义的结构类可被 GC 回收（✅ 已修复，最小 GC 生命周期修复）
 
 `CompiledSchema` 计划对用户类持有弱引用并实现 CPython GC 遍历协议（`gc.is_tracked(schema)` 为真）；未实现 `__clear__`，以保护共享计划。已验收行为：动态定义的 `StructMixin` 类、`AlignedStruct` 生成的类、含 Adapter 字段的类、嵌套/自引用/互相引用的类，以及计划持有任意 Python 对象回指类形成的环，在没有外部强引用时经 `gc.collect()` 可被回收；类仍有实例或子类等引用时不会被提前回收。
 
-**限制**：仅持有 `CompiledSchema`（类已回收）时，内部 `_parse_raw`/`_build_raw` 与嵌套 `StructRef` 抛 `UnresolvedReferenceError`（结构化错误），不会访问悬空对象。长期方案（`ExecutionPlan`/`SchemaResolver`，BL-10）与 CI GC 门禁仍在进行，见 [architecture-evidence.md](../architecture-evidence.md)。测试：`tests/unit/test_gc_class_reclamation.py`。
+**限制**：仅持有 `CompiledSchema`（类已回收）时，内部 `_parse_raw`/`_build_raw` 与嵌套 `StructRef` 抛 `UnresolvedReferenceError`（结构化错误），不会访问悬空对象。长期方案（`ExecutionPlan`/`SchemaResolver`）与 CI GC 门禁仍在进行，见 [architecture-evidence.md](../architecture-evidence.md)。测试：`tests/unit/test_gc_class_reclamation.py`。
 
 <a id="not-bugs"></a>
 ## 7. 不属于缺陷的已文档化行为
@@ -153,4 +134,15 @@ parse 直接填充实例，随后**无参**调用 `__post_init__()`；`@dataclas
 - 解析成功不要求消费全部输入；需要 EOF 断言时显式 `rfield(Terminated)`。
 - `GreedyRange` 在子解析失败或 EOF 时正常结束（这是容器语义）；`RepeatUntil` 的 EOF 才是错误。
 - `CString(consume=...)` 当前被忽略、`FlagsEnum(*merge)` 只展开 dict、`Union(parsefrom=表达式)` 被拒绝等，均见 [compatibility.md](compatibility.md) 与对应构造器页。
+- `FlagsEnum` build 接受定义 `__bool__` 的对象作为 flag 值（经 Python `to_bool` 归一化），与 bool 语义一致。
 - 异常 `args`/`repr` 的路径差异仅是低优先级一致性事项；不应据此编写契约断言。
+
+<a id="input-contract"></a>
+## 8. 输入值契约（✅ 当前行为）
+
+- **声明期参数在构造器归一化**：int 型参数接受 `int`、`int` 子类、`IntEnum`、定义 `__index__` 的对象（经 `operator.index`）；bytes 型参数接受 bytes-like（经 `bytes()`）；`Enum`/`Mapping`/`OneOf`/`NoneOf`/`FlagsEnum` 的映射与集合复制为精确 `dict`/`frozenset`（值经 `Int`）；`Const`/`Switch` 的键与值同样归一化。不支持的类型在**构造器**抛出带参数名/期望契约/实际类型/建议的 `TypeError`（不再是编译期 `CompilationError`）；协议内抛出的异常（含 `KeyboardInterrupt`）原样穿出构造器。
+- **运行期字段值**：精确内置值直接使用；非精确值经 Python 归一化（`Int`/`Float`/`BytesLike`/`Sequence`/`Mapping`/`EnumValue` 契约，`call_site="value_normalize"`）。`str`/`bytes`/`bytearray`/`memoryview`/`dict` 不是序列值；`__index__` 之外的数值途径（`__int__`/`__trunc__`）不支持。类型不支持 → 节点 DataMismatch（如 `FormatFieldError`/`MappingError`）。
+- **`parse(data)`** 接受 bytes-like（`bytearray`/`memoryview`/定义 `__bytes__`/`__buffer__` 的对象）并在入口归一化为精确 `bytes`；`build` 对 `Bytes` 等 bytes 字段同样接受 bytes-like。
+- **`Bytes`/`BytesInteger` 是 Python 工厂函数**：`type(Bytes(4)) is BytesDescriptor`，但 `Bytes is BytesDescriptor` 不再成立；调用方式、返回描述符行为与 `__all__` 导出名不变。
+- **越界**：`Int64sb` 等固定宽度整数的超范围值报 `FormatFieldError`（不截断/不 clamp）。
+- 元类级动态属性（元类 `__getattr__`）对协议探测的影响不在支持范围。公共词汇与规则的规范来源见[接口契约设计](../design/interface-contract.md)。

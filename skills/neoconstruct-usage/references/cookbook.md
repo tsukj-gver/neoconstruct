@@ -143,7 +143,7 @@ assert P(value=b"AB").build() == b"AB"
 assert P(value=0x5A).build() == b"Z"
 ```
 
-`Select` 按顺序取首个成功者；全部失败抛 `SelectError`（当前不保留候选错误链）。只有**精确的** `ExplicitError` 不会被吞；它的子类、`CancelParsing`、普通异常、程序错误以及 `KeyboardInterrupt`/`SystemExit` 都会被当候选项失败吞掉。失败候选改写的 context 不会回滚；不要在候选里靠修改 context 传状态。把更具体的候选放前面，避免短候选抢先匹配。见 [known-issues.md](../../../docs/api/known-issues.md#exceptions)。
+`Select` 按顺序取首个成功者；全部候选以 DataMismatch 失败时抛 `SelectError`，其 `candidates` 列出每个候选的序号/类别/path/cause。`ExplicitError`/`CancelParsing`（含子类）、普通异常、程序错误以及 `KeyboardInterrupt`/`SystemExit` 都不会被当候选项失败吞掉，直接传播。失败候选改写的 context 不会回滚；不要在候选里靠修改 context 传状态。把更具体的候选放前面，避免短候选抢先匹配。见 [known-issues.md](../../../docs/api/known-issues.md#exceptions)。
 
 ### 3.5 FocusedSeq 与 Renamed
 
@@ -322,7 +322,7 @@ assert Packet.parse(b"\xAA\x01\x02\x03").payload == [1, 2, 3]
 assert Packet(magic=0xAA, payload=[1, 2, 3]).build() == b"\xAA\x01\x02\x03"
 ```
 
-`GreedyRange` 读到当前流结束；若某个元素解析失败，它会回退到该元素起点并停止（该失败被吞掉，不向上抛），所以数据损坏时也可能得到较短列表。它没有“读到某哨兵值停止”的语义；需要哨兵时用 `RepeatUntil(终止式, 元素)`；需要带长度边界的重复记录时用 `GreedyRange(Prefixed(...))` 或 `PrefixedArray(...)`。
+`GreedyRange` 读到当前流结束；若某个元素以数据不匹配（DataMismatch）失败，它会回退到该元素起点并停止（该失败不向上抛），所以数据损坏时也可能得到较短列表；用户回调异常、`ExplicitError`/`CancelParsing` 与 Ctrl-C 则直接传播。它没有“读到某哨兵值停止”的语义；需要哨兵时用 `RepeatUntil(终止式, 元素)`；需要带长度边界的重复记录时用 `GreedyRange(Prefixed(...))` 或 `PrefixedArray(...)`。
 
 ### 5.4 Prefixed 的 includelength
 
@@ -654,7 +654,7 @@ else:
     raise AssertionError("Validator 应拒绝 0")
 ```
 
-- 继承 `Adapter` 实现 `_decode(self, obj, context, path)` 与 `_encode(self, obj, context, path)`；输入/输出类型可任意。嵌入 Struct 时经 Python 回调执行，适合表达 VM 表达式不支持的逻辑。**嵌入字段与独立 `Adapter.parse/build` 是两套语义**：嵌入时 context 可能是 `None`/实例 `__dict__`/独立 dict，普通异常被包成 `GenericConstructError`（无 `__cause__`），只有精确 `ExplicitError`/`CancelParsing` 保控制流语义；子类、`KeyboardInterrupt`、`SystemExit` 会被包装/吞。不要把修改 context 当作影响表达式的后门；读 [known-issues.md](../../../docs/api/known-issues.md#context)。
+- 继承 `Adapter` 实现 `_decode(self, obj, context, path)` 与 `_encode(self, obj, context, path)`；输入/输出类型可任意。嵌入 Struct 时经 Python 回调执行，适合表达 VM 表达式不支持的逻辑。**嵌入字段与独立 `Adapter.parse/build` 是两套语义**：嵌入时 context 可能是 `None`/实例 `__dict__`/独立 dict，普通异常被包成 `GenericConstructError`（`__cause__` 为原异常、`call_site` 标识调用点），`ExplicitError`/`CancelParsing`（含子类）保控制流语义；`KeyboardInterrupt`、`SystemExit` 原样传播。不要把修改 context 当作影响表达式的后门；读 [known-issues.md](../../../docs/api/known-issues.md#context)。
 - `SymmetricAdapter` 只需实现 `_decode`，`_encode` 直接复用，适合恒等/对称变换（大小写、归一化等，需保证反向也成立）。
 - `Validator` 继承对称 Adapter，实现 `_validate(...)->bool`；False 时 `_decode` 直接抛 `ValidationError`，但在 Struct 字段中该异常会被回调边界稳定地包装成 `GenericConstructError`（都继承 `ConstructError`）；要纯字段表达式校验可用 `Check`。
 - `Adapter.parse/build` 独立调用只支持 subcon 自身有 `.parse`/`.build` 的情况（如另一个 Adapter 或 Struct 类）；`Int8ub` 等原子描述符请像上面一样嵌入 Struct。

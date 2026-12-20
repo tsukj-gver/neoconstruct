@@ -125,7 +125,7 @@ assert Packet(value="0x10").build() == b"\x10"
 - `path` 是错误追踪路径字符串（独立 `Adapter.parse` 为 `"<root>"`）。
 - `Adapter.__init__` 只要求 `subcon` 非 `None`（否则 `TypeError`）；不保证它是合法描述符，实际错误延迟到类编译或运行期。
 - 普通 `Adapter` 子类可直接作为 `field(MyAdapter(Int8ub))` 的 `subcon`；**无需**修改 `__name__` 或继承 `AdapterDescriptor`（旧源码注释中“按 type name 识别”的说法不代表当前行为，测试中的自定义 Adapter 已验证可用）。
-- 在 Struct 内回调抛普通异常或签名错误 → `GenericConstructError`（带字段 `path`，原始异常仅在消息文本，`__cause__`/`__context__` 为 `None`）。**只有精确的 `ExplicitError` / `CancelParsing` 类**保留控制流语义：`ExplicitError` 在 Select/Peek 透传，`CancelParsing` 在 parse 顶层变成 `None`；它们的用户子类以及 `KeyboardInterrupt`/`SystemExit` 会被包装成 `GenericConstructError`（在 Select 候选中被吞）。见 [errors.md](errors.md#special-control-flow) 和 [known-issues.md](known-issues.md#exceptions)。
+- 在 Struct 内回调抛普通异常或签名错误 → `GenericConstructError`（带字段 `path`、`__cause__` 为原异常、`call_site` 为 `adapter_decode`/`adapter_encode`）。`ExplicitError` / `CancelParsing`（含用户子类）保留控制流语义：`ExplicitError` 在 Select/Peek/GreedyRange 透传，`CancelParsing` 在 parse 顶层变成 `None`；`KeyboardInterrupt`/`SystemExit` 原样传播。见 [errors.md](errors.md#special-control-flow)。
 
 ### 独立调用 `.parse()` / `.build()` 的限制
 

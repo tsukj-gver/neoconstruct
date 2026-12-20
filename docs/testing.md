@@ -144,6 +144,11 @@ npx commitlint --from origin/main --to HEAD --verbose
 
 三个 job 全部通过才算 CI 通过；矩阵内 `fail-fast: false`，一个组合失败不取消其他组合。
 
+除 [ci.yml](../.github/workflows/ci.yml) 外，还有两个独立 workflow：
+
+- [gates.yml](../.github/workflows/gates.yml)（**P0 regression gates**）包含两个 job：其一是**静态边界门禁**（`scripts/check_boundary.py`，stdlib 实现，无需构建）：扫描 `src/` 执行三条可 grep 规则——R-a：`src/nodes/**` 与 `src/compile.rs` 不得对非精确对象使用 `extract`/`repr`/协议性 `getattr`/`PyBuffer`/`RichCompare` 等（精确内置门与 L7 两扇门只允许在 `src/value_gate.rs`、`src/call_user.rs`）；R-b：禁止 `impl From<PyErr> for ConstructError` 隐式折叠与 `src/nodes/**` 中丢弃 PyErr 的 `map_err(|_|`；R-c：禁止协议名字符串字面量探测。例外必须为固定文件清单或行内 `boundary-allow(R-x)` 注释；其二是下述四个具名 P0 回归 step。这些测试文件与全量 `python-tests` 重叠——该 job 的价值是把 P0 回归呈现为独立、具名的门禁结果，而不是淹没在全量矩阵里；平台覆盖仍由全量矩阵承担（gate job 只跑 ubuntu）。错误边界的参数化测试（`tests/errors/test_error_boundary_taxonomy.py`、`test_boundary_value_gate_regressions.py`、`test_normalize_contract.py`）目前随全量 `python-tests` 运行，尚未作为具名 gate step；Context/VM 编译期门禁与性能回归阻断未实现，此处不伪造。
+- [nightly.yml](../.github/workflows/nightly.yml)（**Nightly benchmarks**）：每日定时（UTC 21:30）+ 手动触发，做基准**记录**而非阈值门禁：Rust Context 微基准（`cargo test --release --locked --test bench_context_ops -- --nocapture --ignored`）与两个无 gate 逻辑的记录型脚本（`bench_stages.py`、`bench_breakdown.py`），结果作为 artifact 上传。没有已批准、与版本绑定的共享 runner 性能预算，因此不设阈值；带加速比 gate 的 bench 脚本（`bench_struct.py` 等）因阈值针对本地/专用硬件、未在共享 runner 上验证，不接入 CI。parity / system 不在此重复——`python-tests` 每次 push/PR 已全量运行。
+
 发布流程（[release.yml](../.github/workflows/release.yml)，tag `v*` 触发）把 CI 作为发布前的门禁之一：
 
 1. `check-version`：tag 必须等于 `v` + `Cargo.toml` 的 `[package] version`，否则不构建。
@@ -180,6 +185,6 @@ npx commitlint --from origin/main --to HEAD --verbose
 | 中 | Python 侧无 lint / type gate | 无 ruff / mypy / pyright 配置，CI 不运行 | 引入 ruff 与 mypy（或 pyright）检查 `python/`，加入 CI |
 | 中 | parity / system 环境缺失时不跳过 | 回退 `sys.executable` 后以失败收场，本地易误判为回归 | conftest 探测参考实现可导入性，缺失时 skip 并醒目提示；CI 用开关禁止 skip |
 | 中 | 无覆盖率度量 | 无 coverage 配置或上报 | 本地 `pytest-cov` 报告；新节点的覆盖率作为评审参考 |
-| 中 | 性能回归无门禁 | `bench/results/` 不入库；[performance.md](performance.md) 的数字为历史快照，无版本绑定；bench 门禁只在本地脚本 | bench 报告带版本与 commit；CI 定时运行子集并比较阈值 |
+| 中 | 性能回归无阻断门禁 | `bench/results/` 不入库；[performance.md](performance.md) 的数字为历史快照。nightly.yml 已定时记录 Rust 微基准与 `bench_stages` / `bench_breakdown`（见 §4），但仅记录、无阈值：共享 runner 上无已批准预算，带加速比 gate 的 bench 脚本未在共享 runner 上验证，不接入 | bench 报告带版本与 commit；在专用/固定环境 runner 上验证现有加速比 gate 后接入定时阻断 |
 | 低 | 测试文件位置 / 自述不一致 | `test_checksum_bench.py` 是脚本却位于 `tests/integration/`；`test_repeat_until_descriptor.py` 自述"无 pytest"但由 pytest 收集 | 迁移到 `bench/` 或更正说明 |
 | 低 | Rust doc-tests 为空 | 仅一个 `sh` 代码块被忽略 | 为 Rust 公开 API 的 `///` 示例补 doctest |

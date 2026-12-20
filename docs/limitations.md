@@ -13,8 +13,9 @@
 
 ## 异常、控制流与调试
 
-- **控制流只认精确异常类**（⚠️）：只有精确的 `ExplicitError` 在 `Select`/`Peek` 透传、精确的 `CancelParsing` 让顶层 `parse` 返回 `None`。它们的用户子类会被当普通异常包装成 `GenericConstructError`，在 `Select` 中还会被吞；`KeyboardInterrupt`/`SystemExit` 在字段根也会被包装为 `GenericConstructError`，在 `Select`/`Peek` 候选内会被吞。普通异常转成 `GenericConstructError` 后 `__cause__`/`__context__` 为 `None`，原始信息只在消息文本里。
-- **`Select` / `Peek` / `GreedyRange` 的容错边界**：`Select`/`Peek` 会把除精确 `ExplicitError` 外的所有失败（含程序错误、普通 Python 异常、BaseException、`CancelParsing`）当候选失败吞掉；全部失败只有 `SelectError("no subconstruct matched")` 一类消息，**没有候选错误/原因链**。`Peek` 普通失败返回 `None`。`GreedyRange` 按容器语义吞掉子错误并回退终止。不要用它们传播程序错误或 Ctrl-C；需要诊断时先在候选外套检查或自行记录日志。
+- **错误边界按 isinstance 分类**：`ExplicitError`/`CancelParsing`（含用户子类）在 `Select`/`Peek`/`GreedyRange` 透传，`CancelParsing` 让顶层 `parse` 返回 `None`；`KeyboardInterrupt`/`SystemExit` 原样传播；普通用户异常包装为带 `__cause__`/`call_site`/`path` 的 `GenericConstructError`。
+- **`Select` / `Peek` / `GreedyRange` 只重试 DataMismatch**：数据/类型不匹配（含输入类型不支持的 Mismatch）是候选失败——`Select` 回退重试、全部失败抛带 `candidates` 候选链的 `SelectError`，`Peek` 返回 `None`，`GreedyRange` 回退终止；Control/Host/User/Program 类错误直接传播。
+- **输入值契约**：声明期参数在构造器归一化（不支持 → 构造器 `TypeError`）；运行期非精确值经 Python 归一化（`call_site="value_normalize"`），`str`/`bytes`/`dict` 不是序列值，`__int__`/`__trunc__` 不作为数值途径；`parse` 接受 bytes-like 并归一化为精确 `bytes`；`Bytes`/`BytesInteger` 是 Python 工厂函数（`Bytes is BytesDescriptor` 不再成立）；元类级动态属性对协议探测的影响不支持。详见 [API 已知问题页](api/known-issues.md#input-contract)。
 - `Select`/`If`/`Switch` 选择到 `Pass`（`Switch(default=None)` 也等价 `Pass`）时返回 `None` 且不写/不消费字节；这不是某项失败。
 - `Probe` 向 stdout 输出是其文档化用途，不是未声明副作用；目前没有注入输出流的参数。
 - 异常 `message`/`path`/`str(e)` 是公开契约面；`args`/`repr` 可能因内核 fast path 与手工构造不同，不作为稳定契约。
@@ -24,7 +25,7 @@
 - **必须使用 `@dataclass`**：缺少装饰器时类定义仍成功，但首次 `parse`/`build` 以带原因的 `CompilationError` 拒绝；作为嵌套字段时在外层编译期拒绝。类没有生成的 `__init__`/`repr`/`eq`。
 - **`InitVar` / 带必需参数的 `__post_init__` / `slots=True` 不支持**：parse 在字段填充后无参调用 `__post_init__()`；这些写法在类定义期以带原因的 `CompilationError` 拒绝（`InitVar` 含字符串注解；带默认值参数、`*args`/`**kwargs`、无必需参数的 `staticmethod`/`classmethod` 可用）。需要解析派生字段用无参 `__post_init__` 或 `rfield(Computed(...))`。
 - **没有公共 `sizeof`**：`SizeofError` 是预留异常；内部 `sizeof` 实现不接收 GIL，嵌套 `StructMixin` 的静态大小求值恒失败，因而含嵌套用户结构时没有基于静态大小的构建预分配。这只影响内部预分配能力，不影响 parse/build 正确性；需要尺寸请按协议自行计算或记录 `Tell`。
-- **生命周期（已验收的最小修复，BL-02）**：动态定义的 `StructMixin`/`AlignedStruct`/含 Adapter/嵌套/自引用/互引用类，以及计划持有任意 Python 对象回指类形成的环，在无外部强引用时经 `gc.collect()` 回收；`CompiledSchema` 参与 GC 跟踪，未实现 `__clear__`（保护共享计划）。限制：仅持有 `CompiledSchema` 而类已回收时，内部 `_parse_raw`/嵌套 `StructRef` 抛 `UnresolvedReferenceError`；长期方案（`ExecutionPlan`/`SchemaResolver`，BL-10）与 CI GC 门禁仍在进行。
+- **生命周期（已验收的最小 GC 生命周期修复）**：动态定义的 `StructMixin`/`AlignedStruct`/含 Adapter/嵌套/自引用/互引用类，以及计划持有任意 Python 对象回指类形成的环，在无外部强引用时经 `gc.collect()` 回收；`CompiledSchema` 参与 GC 跟踪，未实现 `__clear__`（保护共享计划）。限制：仅持有 `CompiledSchema` 而类已回收时，内部 `_parse_raw`/嵌套 `StructRef` 抛 `UnresolvedReferenceError`；长期方案（`ExecutionPlan`/`SchemaResolver`）与 CI GC 门禁仍在进行。
 - **公开前向引用 / 延迟编译没有语法**：公开类体不能引用尚未定义的类（会得到 `NameError`），`compile_schema` 正常路径不会产生 `UnresolvedReferenceError`（DEC-11 待决）；该错误当前只在内部路径可达——仅持有 `CompiledSchema` 而其类已被 GC 回收时。应先定义被引用的类，再用字段嵌套组合。
 
 ## Adapter、宏与类型细节

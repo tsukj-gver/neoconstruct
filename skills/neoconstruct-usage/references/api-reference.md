@@ -4,7 +4,7 @@
 
 本文按当前仓库的公开 API 整理。用户入口是 `@dataclass` 的 `StructMixin` 子类：`Cls.parse(data)` / `instance.build()`。**多数描述符对象本身没有 `.parse()`/`.build()`**（`Adapter` 只在其 subcon 自身有这两个方法时可独立调用）；请把它们放进 Struct 字段，不要照搬 Python construct 的独立描述符调用。
 
-> **⚠️ 当前已知问题（非承诺）**：表达式在 `Enum`/`FlagsEnum`/`Mapping`/`OneOf`/`NoneOf`/`NamedTuple` 的 inner 丢失、精确类异常子类/BaseException、Context 快照与不回滚、VM 32 槽仅在运行期报错等见仓库 [docs/api/known-issues.md](../../../docs/api/known-issues.md)（已修复项以 ✅ 标注）。这份速查以常规可用路径为主，遇到边界先核对那里。
+> **⚠️ 当前已知问题（非承诺）**：表达式在 `Enum`/`FlagsEnum`/`Mapping`/`OneOf`/`NoneOf`/`NamedTuple` 的 inner 丢失、Context 快照与不回滚、VM 32 槽仅在运行期报错等见仓库 [docs/api/known-issues.md](../../../docs/api/known-issues.md)（已修复项以 ✅ 标注）。这份速查以常规可用路径为主，遇到边界先核对那里。
 
 ## 1. 声明结构：字段模式与值语义
 
@@ -133,7 +133,7 @@ class P(StructMixin):
 |------|------|
 | `Array(count, subcon, discard=False)` | 固定次数数组；`count` 为整数或前序字段表达式；`discard=True` 只消费不收集。 |
 | `PrefixedArray(countfield, subcon)` | 先解析 `countfield`，它表示**元素个数**，再重复解析该数量的元素。 |
-| `GreedyRange(subcon, discard=False)` | 反复解析直到当前流结束或某元素解析失败；失败项回退到元素起点并停止（错误被吞掉），没有哨兵语义（需要哨兵用 `RepeatUntil`）。 |
+| `GreedyRange(subcon, discard=False)` | 反复解析直到当前流结束或某元素以 DataMismatch 失败；失败项回退到元素起点并停止；`ExplicitError`/`CancelParsing`（含子类）、KBI/SystemExit、用户/程序错误直接传播。没有哨兵语义（需要哨兵用 `RepeatUntil`）。 |
 | `RepeatUntil(terminator, subcon, discard=False)` | 解析元素直到 `terminator` 表达式非零（最后元素包含）；终止式必须引用 `rfield(Element())` 字段。不接受 callable。若 EOF 前没有满足终止式的元素，parse 抛 `StreamError`；build 的列表若没有满足元素则 `RepeatError`。 |
 | `Index()` | 当前数组迭代下标；放在元素 Struct 内用 `rfield(Index())`。 |
 | `StopIf(condfunc)` | 条件为真时早停当前 Struct/GreedyRange；不是 `Array` 的早停工具。通常 `rfield(StopIf(...))`。 |
@@ -147,7 +147,7 @@ class P(StructMixin):
 | `Check(func)` | 表达式断言，假则 `CheckError`；`func` 是字段表达式而非 callable。 |
 | `Rebuild(subcon, func)` | build 时按表达式重算并写入；parse 保留 inner 结果。 |
 | `Computed(expr)` | 表达式求值（不写字节）；通常 `rfield(Computed(...))`。 |
-| `Peek(subcon)` | 预读但不消费流；当前 `field()`/`rfield()` 皆可，`rfield(Peek(...))` 也能 build（no-op）。后继表达式若要读预读值，注意从零 build 时该值是 `None`。**⚠️ 除精确 `ExplicitError` 外的失败（含子类、BaseException、程序错误）都会被吞成 `None`**。 |
+| `Peek(subcon)` | 预读但不消费流；当前 `field()`/`rfield()` 皆可，`rfield(Peek(...))` 也能 build（no-op）。后继表达式若要读预读值，注意从零 build 时该值是 `None`。DataMismatch 失败返回 `None`；`ExplicitError`/`CancelParsing`（含子类）、User/Program/Host 类错误透传。 |
 | `RawCopy(subcon)` | parse 返回记录原始字节的 dict（包含 `data`）；不要当普通 bytes 字段用。 |
 | `Subconstruct(subcon)` | 纯转发包装。 |
 | `Hex(subcon)` / `HexDump(subcon)` | 解析结果的 Hex / HexDump 显示包装（分别面向数值/字节等，具体显示类型见当前实现）。 |
@@ -174,7 +174,7 @@ class P(StructMixin):
 | `If(condfunc, subcon)` | macro：`IfThenElse(condfunc, subcon, Pass)`；条件假时字段值为 None。 |
 | `IfThenElse(condfunc, thensubcon, elsesubcon)` | 双分支；`condfunc` 可为常量 bool 或前序字段表达式。 |
 | `Switch(keyfunc, cases, default=None)` | 多分支；`keyfunc` 可为 int/bool 常量或前序字段表达式，**不接受 callable**。`cases` 是 `{int: subcon}`。`default=None` 表示内部用 `Pass`；可显式传 `default=GreedyBytes` 等。未命中的 Pass 分支 parse 得 None、不消费字节，放在 `Prefixed` 等子流内时要确保剩余字节可处理。 |
-| `Select(*subcons)` | 按顺序尝试，首个成功者胜出；全部失败 `SelectError`（**没有候选错误列表/原因链**）。只有**精确** `ExplicitError` 透传；子类、`CancelParsing`、普通异常、程序错误、BaseException 都会被当作候选失败吞掉。失败候选不回滚 context。多个不同同名表达式参数会编译失败（如 `Select(Bytes(a), Bytes(b))`）。 |
+| `Select(*subcons)` | 按顺序尝试，首个成功者胜出；全部候选以 DataMismatch 失败时 `SelectError`，其 `candidates` 带候选链（序号/类别/path/cause）。`ExplicitError`/`CancelParsing`（含子类）、普通异常、程序错误、BaseException 都透传，不被当作候选失败吞掉。失败候选不回滚 context。多个不同同名表达式参数会编译失败（如 `Select(Bytes(a), Bytes(b))`）。 |
 | `FocusedSeq(parsebuildfrom, *subcons)` | 聚焦字段序列：parse 返回焦点字段值（不是整个 dict/对象），build 接受单个焦点值。焦点字段用 `Renamed("焦点名", subcon)`；非焦点字段 build 时不带值（常用 `Pass` 占位）。`parsebuildfrom` 必须是 str，不接受 lambda。 |
 
 ### 流、长度前缀与地址
@@ -203,7 +203,7 @@ StreamRange 的起止必须在该 checksum 字段构建之前已写入流；位�
 | `ProcessXor(padfunc, subcon)` | 读取 inner 字节后 XOR（对合，parse/build 同变换）；`padfunc` 可为 int、bytes 或前序字段表达式，不接受 callable。bytes pad 会循环使用。 |
 | `ProcessRotateLeft(amount, group, subcon)` | 按 `amount` 位、`group` 字节组旋转；`amount` 可为表达式；group/amount 非法或长度不对齐时 `RotationError`。 |
 | `Timestamp(subcon, unit, epoch)` | 时间戳宏。`unit` 是每 tick 秒数（如 `1.0` 秒、`0.001` 毫秒）或 `"msdos"`；`epoch` 是年份 int、Arrow 实例或 `"msdos"`。需要可选依赖 `arrow`（`pip install 'neoconstruct[timestamp]'`）。**⚠️ msdos 模式当前只可 parse，build 会报 `FieldValueMissingError`**，未见自动化覆盖。 |
-| `Adapter(subcon)` | 用户继承并实现 `_decode(self, obj, context, path)` / `_encode(...)`；嵌入字段时走 Python 回调，适合任意自定义转换。独立 `adapter.parse/build` 要求 subcon 自身有 `.parse`/`.build`，原子描述符请放进 Struct 使用。**两条路径语义不同**：嵌入时 context 可能为 `None`/实例 dict/独立 dict，普通异常被包成 `GenericConstructError`（`__cause__` 为 None）；仅精确 `ExplicitError`/`CancelParsing` 保控制流语义，子类与 BaseException 不保真。 |
+| `Adapter(subcon)` | 用户继承并实现 `_decode(self, obj, context, path)` / `_encode(...)`；嵌入字段时走 Python 回调，适合任意自定义转换。独立 `adapter.parse/build` 要求 subcon 自身有 `.parse`/`.build`，原子描述符请放进 Struct 使用。**两条路径语义不同**：嵌入时 context 可能为 `None`/实例 dict/独立 dict，普通异常被包成 `GenericConstructError`（`__cause__` 为原异常，`call_site` 为 `adapter_decode`/`adapter_encode`）；`ExplicitError`/`CancelParsing`（含子类）保控制流语义，KBI/SystemExit 原样传播。 |
 | `SymmetricAdapter(subcon)` | 只实现 `_decode`，`_encode` 复用同一变换（用于对合/对称转换）。 |
 | `Validator(subcon)` | 继承 `SymmetricAdapter`，实现 `_validate(...)->bool`；返回假时 `_decode` 直接抛 `ValidationError`，但**嵌入 Struct 字段时该异常会被回调边界包成 `GenericConstructError`**（捕获时可用 `ConstructError` 基类）。要纯表达式校验用 `Check`。 |
 
@@ -303,5 +303,5 @@ from neoconstruct import (
 ## 7. 异常与排查入口
 
 - 所有库异常继承 `ConstructError`；带 `path` 的错误可用于定位嵌套字段。常见基类：`CompilationError`（类定义/表达式编译）、`StreamError`（字节不足、位域不对齐等）、`ChecksumError`、`ConstError`、`CheckError`、`MappingError`、`UnionError`、`ValidationError`。
-- **控制流精确类**：仅精确 `ExplicitError` 在 Select/Peek 透传、精确 `CancelParsing` 在顶层 parse 返回 `None`；子类和 BaseException 会变 `GenericConstructError` 或被吞，且 Generic 没有 `__cause__`/`__context__`。`SelectError` 不带候选错误链。详见仓库 `docs/api/known-issues.md#exceptions`。
+- **控制流**：`ExplicitError`/`CancelParsing`（含子类）在 Select/Peek/GreedyRange 透传，`CancelParsing` 在顶层 parse 返回 `None`；KBI/SystemExit 原样传播；普通异常包成带 `__cause__`/`call_site` 的 `GenericConstructError`。`Select`/`Peek` 只重试 DataMismatch，`SelectError.candidates` 带候选链。`Bytes`/`BytesInteger` 是 Python 工厂函数（`type(Bytes(4)) is BytesDescriptor`，但 `Bytes is BytesDescriptor` 不成立）；int/bytes/集合参数在构造时归一化，不支持 → 构造器 `TypeError`。详见仓库 `docs/api/errors.md`。
 - 先看错误 `path`，再对照 [debugging.md](debugging.md) 的排查顺序与 [pitfalls.md](pitfalls.md) 的症状表。

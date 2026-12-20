@@ -208,7 +208,7 @@ crc: bytes = rfield(Checksum(Bytes(2), fn, start=body_start, end=body_end))
 - **Enum**：未知整数 parse 返回整数 fallback（不报错），未知标签 build 抛 `MappingError`；**Mapping** 无 fallback，未知值/对象都抛 `MappingError`。**⚠️ `Enum`/`Mapping`（以及 `FlagsEnum`/`OneOf`/`NoneOf`/`NamedTuple`）的 inner 当前不能携带表达式**：`Enum(Bytes(n))` 会报误导性的“no expression program”；只能放常量 inner。内部 `EnumInteger*` 未导出，不要依赖。
 - **FlagsEnum**：parse 返回全键 bool dict；build 支持部分键 dict、整数或 `"A\|B"` 字符串；未知标签抛 `MappingError`。`*merge` 只展开 dict，传 IntEnum 类不会得到 flags（当前限制）；inner 表达式会丢失。
 - **Union**：parse 从回退点（fallback）对每个视角都尝试解析并把**所有命名视角**写入 dict；`parsefrom=None` 时流停在回退点（后续字段会从同一点继续读），`parsefrom=int`（视角索引）或 `str`（视角名）时流前进到该视角消费后的位置；越界/未知视角会 `UnionError`。build 接收 dict，按 dict 中第一个命中的命名 subcon 写出；没有命中名 `UnionError`。为让 parse→build 可预测，使用**关键字命名视角**（如 `Union(None, raw=Bytes(4), num=Int32ub)`）；匿名位置视角不会自动成为可寻址的名字。`Union` **分支内部**的表达式可以读外层字段；只有 `parsefrom` 不接受表达式。
-- **Select**：候选按顺序尝试，首个成功即返回；全部失败 `SelectError`（**没有候选错误列表/原因链**）。只有**精确的** `ExplicitError` 才透传；它的用户子类、`CancelParsing`、普通异常、程序错误、`KeyboardInterrupt`/`SystemExit` 都会被当作候选失败吞掉。失败候选的 context 修改不回滚；多个不同同名表达式消费者（如 `Select(Bytes(a), Bytes(b))`）会编译失败。要避免短候选（如单字节 `Byte`）抢先匹配，把更具体/更长的候选放前面。见 [known-issues.md](../../../docs/api/known-issues.md#exceptions)。
+- **Select**：候选按顺序尝试，首个成功即返回；全部候选以 DataMismatch 失败时 `SelectError`，其 `candidates` 带候选链（序号/类别/path/cause）。`ExplicitError`/`CancelParsing`（含子类）、普通异常、程序错误、`KeyboardInterrupt`/`SystemExit` 都透传，不会被当作候选失败吞掉。失败候选的 context 修改不回滚；多个不同同名表达式消费者（如 `Select(Bytes(a), Bytes(b))`）会编译失败。要避免短候选（如单字节 `Byte`）抢先匹配，把更具体/更长的候选放前面。见 [known-issues.md](../../../docs/api/known-issues.md#exceptions)。
 - **FocusedSeq**：parse 只返回焦点字段，build 只接收焦点值；非焦点字段没有值，常用 `Pass`；`parsebuildfrom` 是 str，不是 lambda。
 
 ## 8. 当前版本不要照搬的旧结论（速记）
@@ -221,7 +221,8 @@ crc: bytes = rfield(Checksum(Bytes(2), fn, start=body_start, end=body_end))
 | `field(..., context=...)` 只是保留参数、会被忽略 | 当前编译期明确抛 `CompilationError`。 |
 | BitStruct 未对齐会抛 `BitFieldError` | 当前映射/抛出 `StreamError`（消息说明 bit stream not byte-aligned）。 |
 | 描述符对象可直接 `d.parse(...)`/`d.build(...)` | 多数不行；请放进 `StructMixin` 子类（`Adapter` 仅当其 subcon 支持时才可独立）。 |
-| `ExplicitError` / `CancelParsing` 的任意子类都保持控制流语义 | 仅精确类；子类、`KeyboardInterrupt`/`SystemExit` 会被包成 `GenericConstructError` 或被 Select/Peek 吞。 |
-| `Select` 会保留候选错误，至少能看到失败原因 | 不会；全部失败只有 `SelectError("no subconstruct matched")` 一类消息，无候选链；程序错误也会被吞。 |
-| `GenericConstructError` 的 `__cause__` 可拿原异常 | 当前 `__cause__`/`__context__` 都是 `None`，原异常只在消息文本。 |
+| `ExplicitError` / `CancelParsing` 的任意子类都保持控制流语义 | 成立：按 `isinstance` 识别；`KeyboardInterrupt`/`SystemExit` 原样传播。 |
+| `Select` 会保留候选错误，至少能看到失败原因 | 成立：`SelectError.candidates` 带每个 DataMismatch 候选的序号/类别/path/cause；非 DataMismatch 错误直接传播。 |
+| `GenericConstructError` 的 `__cause__` 可拿原异常 | 成立：用户代码异常的 `__cause__` 为原异常，`call_site` 标识调用点。 |
+| `Bytes is BytesDescriptor` / 任意对象都能当长度参数 | `Bytes`/`BytesInteger` 是 Python 工厂函数（`type(Bytes(4)) is BytesDescriptor`）；长度参数接受 int/`IntEnum`/`__index__` 对象，其它在构造器抛 `TypeError`。 |
 | 只能靠旧资料中的固定性能倍数/FFI 次数判断实现 | 以当前 [README](../../../README.md)、[docs/features.md](../../../docs/features.md)、[docs/limitations.md](../../../docs/limitations.md) 与基准说明为准，不在使用指南里作性能保证。 |

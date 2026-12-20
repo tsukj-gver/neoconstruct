@@ -64,7 +64,7 @@ assert parsed.start == 0
 当前导出分成以下几类：
 
 1. **声明与结构**：`StructMixin`、`BitStructMixin`、`field`、`rfield`、`wfield`、`Tell`、`Computed`。
-2. **构造器工厂与单例**：`Bytes`、`GreedyBytes`、数值/字符串/位域/数组/流/条件/映射等函数或预定义对象。
+2. **构造器工厂与单例**：`Bytes`、`GreedyBytes`、数值/字符串/位域/数组/流/条件/映射等函数或预定义对象；int/bytes/集合型参数在构造时归一化，不支持的类型在构造器抛 `TypeError`。
 3. **描述符类型**：名称通常以 `Descriptor` 结尾，与同名工厂配对；多数可直接构造，但推荐使用工厂函数；它们仍不能单独 `.parse()` / `.build()`。
 4. **用户 Adapter 扩展点**：`Adapter`、`SymmetricAdapter`、`Validator`、`AdapterDescriptor`。
 5. **宏与辅助类型**：`AlignedStruct`、`Timestamp`、`HashAlgo`。
@@ -83,7 +83,7 @@ assert parsed.start == 0
 | **高级/实验** | 公开导出，供类型标注、扩展、自建描述符或调试使用；不是首选调用路径，兼容性关注点比主 API 窄。 | `*Descriptor` 类型、`AdapterDescriptor`、`CompiledSchema`；没有单独的“纯实验”构造器 |
 | **预留** | 已导出并属于异常层次，但当前没有面向普通用户的正触发路径。 | `SizeofError`、`UnresolvedReferenceError`（以及仅作内部哨兵的 `StopFieldError`） |
 | **不支持** | 明确拒绝、忽略或不属于 API 的写法；不能以“当前未报错”推断为契约。 | 单独描述符 `.parse()`、表达式 `/` 与 `**`、`Union(parsefrom=表达式)`、`Pointer(stream=非 None)`、位域 `Padding` 表达式长度、`StringEncoded` 等；完整清单见 [compatibility.md](compatibility.md) |
-| **⚠️ 已知问题（非承诺）** | 已确认的当前实现偏差或缺陷；修复前不应依赖，也不代表目标设计。 | 表达式在六类包装器中丢失、精确异常类子类/BaseException 边界、Context 快照与失败不回滚、VM 32 槽只在运行期报错等；已修复项（声明协议、常量参数、内部类型单源、GC 回收）在 known-issues 中标注 ✅；见 [known-issues.md](known-issues.md) |
+| **⚠️ 已知问题（非承诺）** | 已确认的当前实现偏差或缺陷；修复前不应依赖，也不代表目标设计。 | 表达式在六类包装器中丢失、Context 快照与失败不回滚、VM 32 槽只在运行期报错等；已修复项（声明协议、常量参数、内部类型单源、GC 回收、错误边界与候选链、输入值契约）在 known-issues 中标注 ✅；见 [known-issues.md](known-issues.md) |
 
 **未验证**：某些实现路径当前没有自动化断言（例如缺 `arrow` 依赖时的 `Timestamp` 分支）；随文单独标注，不作为“支持”承诺。
 

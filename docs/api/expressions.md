@@ -141,13 +141,13 @@ class Bad(StructMixin):
 | `/` / `**` / 反射位运算 | 构造表达式时 Python `TypeError`（还没有进入类编译） |
 | 未知字段、引用后序/自身/WO 字段、同名参数冲突、`context=` 注入、`Union(parsefrom=表达式)` | 类创建时 `CompilationError`；普通类体里引用尚未绑定的名字可能是 Python `NameError` |
 | `Computed`（或条件/校验节点直接求值）除零 / 溢出 / 栈/类型错误 | `ConstructError` 族；`Computed(n // 0)`、溢出测试中直接得到基类 `ConstructError`，`path` 指向该字段 |
-| `Bytes(n // 0)`、`Array(...)` 等消费者求值失败 | 可能被包装为 `GenericConstructError`（保留原始原因文本），而不是暴露内部表达式异常；见 [test_expression_arithmetic.py](../../tests/unit/test_expression_arithmetic.py) |
+| `Bytes(n // 0)`、`Array(...)` 等消费者求值失败 | 基类 `ConstructError`（Program 类，`path` 指向站点如 `root.b.length`，消息含 `expression division by zero`）；不参与 `Select`/`Peek` 候选重试；见 [test_expression_arithmetic.py](../../tests/unit/test_expression_arithmetic.py)、[test_error_boundary_taxonomy.py](../../tests/errors/test_error_boundary_taxonomy.py) |
 | 表达式结果为负的 `Bytes` 长度 | `FieldLengthError`（不是表达式栈异常） |
 | 表达式结果为负的 `Array` count | `RangeError` |
 | 表达式结果为负的 `Aligned` modulus | `PaddingError`（常量 `< 2` 则在类编译时报 `CompilationError`） |
 | 表达式结果超出 `i64` / 移位量过大 / 负移位 | 显式 `ConstructError` 族；不静默回绕。具体类取决于消费者（`Computed` 与 `Bytes` 的测试断言不同） |
 | 表达式程序需要超过 VM 的 32 个槽位 | 类创建时**不**报错；首次求值才 `GenericConstructError`（如 `max_stack 41 exceeds VM_STACK_SLOTS 32`），见 [known-issues.md](known-issues.md#vm-and-declarations) |
-| Adapter 回调中抛普通/程序异常（包括无法识别的子类、BaseException） | 在字段根被包成 `GenericConstructError`；在 `Select`/`Peek` 候选内被吞；没有结构化 `__cause__`，见 [errors.md](errors.md#special-control-flow) 与 [known-issues.md](known-issues.md#exceptions) |
+| Adapter 回调中抛普通异常 / `ExplicitError`/`CancelParsing` 子类 / `KeyboardInterrupt` | 普通异常在字段根被包成 `GenericConstructError`（`__cause__`/`call_site` 保留）；Control/Host 类原样传播；`Select`/`Peek` 只重试 DataMismatch，见 [errors.md](errors.md#special-control-flow) |
 
 `path` 会定位到触发表达式的字段（例如 `root.c`、`root.data` 或 `root.items[1].n`）。表达式错误文案是诊断信息，不应逐字匹配；应捕获异常类并读取 `path`。
 

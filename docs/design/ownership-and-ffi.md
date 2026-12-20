@@ -5,18 +5,19 @@
 | 文档编号 | FEAT-OWN-001 |
 | 特性名称 | 所有权、GC 与 FFI 边界 |
 | 文档状态 | 设计基线（规范性正文；实现状态见[实现证据](../architecture-evidence.md)） |
-| 版本 | 2.3 |
+| 版本 | 2.4 |
 | 负责人 | 架构维护者（协作规则见[贡献指南](../../CONTRIBUTING.md)） |
 | 读者 | 实现者、维护者、测试者、评审者、AI 编码代理 |
-| 关联架构 | [架构说明书](../architecture.md)（L5a/L6d/L7、L2c 回调端口；DEC-05、DEC-06、DEC-08） |
+| 关联架构 | [架构说明书](../architecture.md)（L5a/L6d/L7、L2c 回调端口；DEC-05、DEC-06、DEC-08、DEC-18） |
 | 架构视图对应 | 本文件是架构说明书 **V-08 代码/详细设计视图**的共享 view component；遵循 **VP-08**，使用 **MK-08、MK-09**。本文 §7.1（数据结构/所有权规则/GC 强边）、§7.5（不变量）与 §8（错误分类/回调）也被架构 **V-05** 列为共享组件。 |
-| 关联文档 | [表达式设计](expressions.md)、[描述符设计](descriptors-and-extensibility.md)、[API 参考](../api/README.md)、[测试策略](../testing.md)、[验收标准](../acceptance-criteria.md) |
+| 关联文档 | [公共输入类型与接口契约设计](interface-contract.md)（值契约、归一化门、公共类型词汇）、[表达式设计](expressions.md)、[描述符设计](descriptors-and-extensibility.md)、[API 参考](../api/README.md)、[测试策略](../testing.md)、[验收标准](../acceptance-criteria.md) |
 | 规范用语 | 必须 / 必须不 / 应当 / 不应当 / 可以；附录 A 仅为迁移指针、非规范 |
 
 ### 修订记录
 
 | 版本 | 说明 |
 |------|------|
+| 2.4 | 修订 FR-OWN-08/13、AC-OWN-05/13 的职责边界（显式回调 vs 隐式协议/输入归一化）；新增 FR-OWN-16 值契约、AC-OWN-15、INV-OWN-13、R-OWN-13 与追溯；引用接口契约设计（DEC-18） |
 | 2.3 | 将原附录 A 的现状/证据/测量迁至 architecture-evidence.md；正文引用改链，保留目标设计与 V-08 映射 |
 | 2.2 | 补充架构视图对应：本文件是架构说明书 V-08 代码/详细设计视图的共享组件（遵循 VP-08；使用 MK-08、MK-09） |
 | 2.0 | 按特性设计说明书模板重写；增加需求/验收/视点/追溯；规范正文与原附录 A（已迁出）分离 |
@@ -54,7 +55,7 @@ neoconstruct 的 Rust 内核在每次 `parse`/`build` 中创建、读写和丢�
 - 所有跨越一次 Python 调用存活的 Python 对象都由 Rust **owned** 持有；借用只在当前调用/GIL 作用域内有效。
 - 每次 `parse`/`build` 的 Context 只持有本次操作状态；操作结束或出错时释放所有 owned 引用；没有指向已释放对象的槽位。
 - Rust→Python 强引用边与 Python→Rust 属性边不组成 GC 看不见的环；无法拆环的 pyclass 明确实现 `__traverse__`/`__clear__`。
-- 所有可能执行用户代码的 Rust→Python 调用经唯一 `call_user` 边界；控制流异常保持类型；其他异常带 `CallSite`/path 包装并保留原因链。
+- 所有显式用户回调经唯一 `call_user` 边界；隐式 Python 协议不在 Rust 执行，非精确值只经 L7 归一化门（[接口契约设计](interface-contract.md)）；控制流异常保持类型；其他异常带 `CallSite`/path 包装并保留原因链。
 - `import neoconstruct` 的扩展依赖是显式的：缺扩展、ABI 不匹配或异常类初始化失败时导入立即失败并给出可操作提示。
 - 用户数据不导致 panic；正常错误全部返回 `Result`/`ConstructError`。
 
@@ -67,7 +68,7 @@ neoconstruct 的 Rust 内核在每次 `parse`/`build` 中创建、读写和丢�
 ## 3. 范围与术语
 
 ### 3.1 范围
-- 包含：`Py<T>`/`Bound<'py,T>` 的所有权规则；Context/`EnvFrame` 槽位与作用域生命周期；`EvalView` 约束；GC 强引用边与类/计划生命周期；`CompiledSchema` 句柄与 `SchemaResolver`；FFI 入口；`call_user` 回调端口与异常分类；导入契约；CPython 互操作/错误映射层的职责。层归属：**L5a（FFI 入口/生命周期）、L6d（Context/槽位）、L7（CPython 互操作/错误/call_user）、L2c（用户回调的 Python 接口）**。
+- 包含：`Py<T>`/`Bound<'py,T>` 的所有权规则；Context/`EnvFrame` 槽位与作用域生命周期；`EvalView` 约束；GC 强引用边与类/计划生命周期；`CompiledSchema` 句柄与 `SchemaResolver`；FFI 入口；`call_user` 回调端口、归一化门与异常分类；L5b/L6 的值契约；导入契约；CPython 互操作/错误映射层的职责（公共类型词汇与归一化函数本身由[接口契约设计](interface-contract.md)定义）。层归属：**L5a（FFI 入口/生命周期）、L6d（Context/槽位）、L7（CPython 互操作/错误/call_user/normalize）、L2c（用户回调的 Python 接口）**。
 - 不包含：表达式求值算法（[表达式设计](expressions.md)）、构造器/节点语义（[描述符设计](descriptors-and-extensibility.md)及 API）、部署/构建细节（架构第 7 章）。
 
 ### 3.2 术语
@@ -81,7 +82,9 @@ neoconstruct 的 Rust 内核在每次 `parse`/`build` 中创建、读写和丢�
 | `ExecutionPlan` / `CompiledSchema` | 不可变执行计划 / 绑定到用户类的 Python 句柄（计划 + 类弱引用/类令牌）。 |
 | `SchemaResolver` | 嵌套类型/计划解析器；弱引用或类型键解析，不作为强根。 |
 | GC 协议 | CPython 循环 GC 的对象协议：`__traverse__`/`__clear__`（`Py_TPFLAGS_HAVE_GC`、`tp_traverse`/`tp_clear`）。 |
-| `call_user` / `CallSite` | 用户 Python 回调的唯一调用与错误分类入口 / 回调类别标签（Adapter decode/encode、PostInit、hashfunc、factory、属性读取等）。 |
+| `call_user` / `CallSite` | 显式用户 Python 回调的唯一调用与错误分类入口 / 调用点类别标签（AdapterDecode/AdapterEncode、PostInit、Hashfunc、NamedTupleFactory、EnumInteger、HexDisplay、AttributeRead、ProbePrint、InstanceCreate 等显式回调站点，以及归一化门 `ValueNormalize`）；集合与异常穿透参数化测试行相等。 |
+| 归一化门 / `normalize` | L7 的第二扇门：L6 对非精确内置对象唯一允许的操作；只调用同属 L7 的 Python 侧 helper（`neoconstruct._normalize`，包内叶子模块），不实现任何 Python 协议。 |
+| 规范值 / Mismatch | 精确内置对象或 opaque 对象（L5b/L6 只接收此形态）/ “类型不支持、协议不存在”的判定结果，是节点的 DataMismatch 错误而非异常。 |
 | `ExplicitError` / `CancelParsing` | 用户控制流异常：前者透传并被 Select/Peek 等容错路径保留；后者由顶层 parse 转为 `None`（build 不转）。 |
 | `PyErr` | CPython/PyO3 的 Python 异常对象；进入 Rust 后必须被分类/包装为 `ConstructError`。 |
 | GIL | CPython 全局解释器锁；所有 Python 对象/引用计数操作必须在 GIL 下进行。 |
@@ -99,14 +102,15 @@ neoconstruct 的 Rust 内核在每次 `parse`/`build` 中创建、读写和丢�
 | FR-OWN-05 | Rust→Python 强引用不得与 Python 属性边组成 GC 不可见环：执行计划必须不持有用户类强引用；类→句柄强、句柄→类弱或由入口传入类令牌；嵌套引用经 `SchemaResolver` 弱解析/缓存；无法拆环的 pyclass 必须实现 `__traverse__`/`__clear__`，且不得随意清空共享不可变计划。 | PyO3 pyclass 默认不被 GC 跟踪；环导致类/schema 泄漏 | 高 | `weakref` + `gc.collect()` 生命周期测试；GC 边/缓存审查；多持有者测试 |
 | FR-OWN-06 | 执行入口必须使用不可变计划（目标共享用 `Arc<ExecutionPlan>`）；`CompiledSchema` 句柄必须绑定计划并安全关联类；计划发布后不可变；缓存不得成为新的强根或改变执行语义；嵌套类型通过 `SchemaResolver` 解析。 | 可重复执行/并发共享/GC | 高 | 句柄/解析器测试；计划只读审查；嵌套/类型引用解析测试 |
 | FR-OWN-07 | FFI 入口必须限于：`compile_schema`、`CompiledSchema._parse_raw(data)`、`_build_raw(obj)`、`_init_defaults()`（及版本/调试辅助）；公共 `parse`/`build` 只调用扩展入口一次；输入借用仅限调用，返回值 owned；编译不调用用户回调、不解析字节。 | 清晰边界与可审查的数据所有权 | 高 | 入口审查；借用/返回所有权审查；调用路径测试 |
-| FR-OWN-08 | 所有可能执行用户 Python 代码的 Rust→Python 调用必须经唯一的 `call_user(py, site, path, f)`；按 Python `isinstance`/子类型语义（而非精确类指针/消息子串）识别 `ExplicitError`/`CancelParsing` 及其用户子类并保真；`BaseException`（`KeyboardInterrupt`、`SystemExit` 等非 `Exception` 派生）原样传播、不包装、不参与重试；其他 `Exception` 包装为带 `CallSite`/path 的构造错误并保留原始异常为 `__cause__`。覆盖 Adapter、`__post_init__`、hashfunc、factory、EnumInteger、Hex/HexDump、用户属性 getattr、Probe print 等所有回调点。 | 控制流异常不能被子类/精确类型判断/BaseException 处理破坏；原因可追踪 | 高 | 参数化回调清单覆盖测试（子类/KBI/SystemExit/普通异常/`__cause__`）；Select/Peek/Cancel/Explicit 回归 |
+| FR-OWN-08 | 所有显式用户回调的 Rust→Python 调用必须经唯一的 `call_user(py, site, path, f)`；隐式 Python 数据模型协议不属于回调清单，非精确值只经 L7 归一化门（`normalize`）；按 Python `isinstance`/子类型语义（而非精确类指针/消息子串）识别 `ExplicitError`/`CancelParsing` 及其用户子类并保真；`BaseException`（`KeyboardInterrupt`、`SystemExit` 等非 `Exception` 派生）原样传播、不包装、不参与重试；其他 `Exception` 包装为带 `CallSite`/path 的构造错误并保留原始异常为 `__cause__`。覆盖 Adapter、`__post_init__`、hashfunc、factory、EnumInteger、Hex/HexDump、用户实例属性读取（`AttributeRead`，唯一允许对 opaque 用户实例 `getattr` 的站点）、Probe print 等所有显式回调点。隐式数据模型协议（`__index__`/`__float__`/buffer/`__iter__`/`__hash__`/`__eq__`/`__repr__` 等）不属于回调清单：Rust 不探测、不执行；非精确值只能经 L7 归一化门，其异常按同一分类表处理（见 FR-OWN-16 与[接口契约设计](interface-contract.md)）。 | 控制流异常不能被子类/精确类型判断/BaseException 处理破坏；原因可追踪；协议适配进 Rust 使入口清单开放 | 高 | 参数化回调清单覆盖测试（子类/KBI/SystemExit/普通异常/`__cause__`）；`CallSite` 集合与参数化行相等门禁；Select/Peek/Cancel/Explicit 回归；归一化门参数化测试 |
 | FR-OWN-09 | 顶层返回策略必须集中：parse 顶层 `CancelParsing` 返回 `None`；build 不转 `None`、按异常传播。`Select`/`Peek` 只重试 DataMismatch 类候选错误；Program/Control/Host/User 类错误不得被吞/重试；`SelectError` 必须携带候选错误链。策略不得散落到各节点。 | 公开控制流语义一致、候选失败可诊断 | 高 | parse/build 顶层语义测试；Select/Peek 负例/候选链回归；入口审查 |
 | FR-OWN-10 | 正常错误路径不得 panic：用户输入/回调返回/`getattr`/dict/数值转换返回 `Err`；不得对可能变化的数据做“先查后 `expect`”；`Drop` 中不调用可能失败的 Python API（仅引用计数）；Rust panic 不作为 API 错误语义。 | 防止崩溃/UB/不可恢复状态 | 高 | 对抗性用户对象/异常/变更 hash/eq 测试；错误路径审查；fuzz 候选 |
 | FR-OWN-11 | 扩展 `_neoconstruct_core` 必须是 `import neoconstruct` 的硬依赖：缺失、ABI 不匹配或异常类初始化失败时导入立即失败并给出构建/安装提示；不得保留半可用导入或运行时再失败；异常类必须在执行前缓存/校验。 | 避免半可用状态与错误类型降级 | 高 | 无扩展/ABI/异常初始化失败导入测试；模块初始化审查 |
 | FR-OWN-12 | 所有 Python 对象访问/引用计数在 GIL 下进行；计划可只读共享，但每次调用使用独立 Context/Stream/Path；回调重入 `parse`/`build` 使用新的独立 Context，不共享外层可变状态。 | 并发/重入正确性 | 高 | 重入回调测试；并发共享计划测试；GIL/线程审查 |
-| FR-OWN-13 | 系统必须维护唯一的错误分类学（DataMismatch/Program/Control/Host/User，见 DEC-09）；分类由 L7 的映射表给出，节点不得按消息/局部异常类型猜测。`Select`/`Peek` 仅对 DataMismatch 重试/返回空；其他类别传播；`SelectError` 包含每个候选的序号、类别、path、消息与原始原因。 | 错误类别与容错行为可预测、可审计 | 高 | 分类表覆盖测试；Select/Peek/KBI/子类/普通异常参数化测试 |
+| FR-OWN-13 | 系统必须维护唯一的错误分类学（DataMismatch/Program/Control/Host/User，见 DEC-09）；分类由 L7 的映射表给出，节点不得按消息/局部异常类型猜测。输入归一化产生的结果按同一分类表处理：类型不支持（Mismatch）是节点自己的 DataMismatch；归一化器内抛出的 `BaseException`/`ExplicitError`/`CancelParsing` 及子类/普通异常分别为 Host/Control/User。`Select`/`Peek` 仅对 DataMismatch 重试/返回空；其他类别传播；`SelectError` 包含每个候选的序号、类别、path、消息与原始原因。 | 错误类别与容错行为可预测、可审计 | 高 | 分类表覆盖测试；Select/Peek/KBI/子类/普通异常参数化测试 |
 | FR-OWN-14 | `Select`/`Peek` 候选必须作为事务处理：任一步失败（DataMismatch 或其它类别）时，除了恢复 Stream 位置，还必须回滚该候选造成的 Context 副作用（本层槽位、投影/可见映射）；成功候选提交；不得出现实例字段与表达式槽位值不一致的“parse 成功”。 | 消除候选污染导致的对象不一致 | 高 | 候选改写 context 后失败的回滚测试；实例/槽位一致性断言 |
 | FR-OWN-15 | 静态大小/`sizeof` 计算必须能访问 Python 上下文：`sizeof`/大小计算接口接受 `py`/Context，或由 L5a/L5b 在计划构建期以类令牌/`SchemaResolver` 解析嵌套引用得到 plan 级 `static_size`；无法确定时必须显式返回未知并放弃预分配，不得使用虚假大小；公共用户 `sizeof` API 只有独立决策后才开放。 | 嵌套结构预分配与大小语义自洽（DEC-15） | 中 | 嵌套 `StructRef` 大小测试；未知大小不预分配；公共 API 评审 |
+| FR-OWN-16 | 系统必须维持值契约：L5b/L6 只对精确内置对象执行 C 级转换/比较/查找/迭代；非精确对象只能经 L7 归一化门（Python 归一化）或作为 opaque 持有/传递；Rust 必须不探测/执行隐式 Python 协议（协议名字符串、`hasattr` 式探测、`__index__` 之外的数值途径），必须不存在 `PyErr`→`ConstructError` 的隐式转换或丢弃 `PyErr` 的映射；内置/计划对象的 pyo3 调用失败是 Program 类内部错误；声明期参数在 L3 Python 构造器内归一化，编译器不执行用户代码。公共类型词汇与归一化函数由接口契约设计定义。 | 协议适配进 Rust 使入口清单开放；“是否执行用户代码”是 Python 语义，Rust 判定必错（DEC-18） | 高 | 静态门禁（禁用 API/协议字符串/隐式转换只允许在 L7 固定文件）；对抗性对象（覆写 `__float__` 的 int 子类、`__buffer__`、一次性 `__index__`）参数化测试；`CallSite` 集合门禁 |
 
 ### 4.2 非功能需求
 
@@ -116,7 +120,7 @@ neoconstruct 的 Rust 内核在每次 `parse`/`build` 中创建、读写和丢�
 | NFR-OWN-02 | GC/资源 | 动态创建并丢弃用户类/句柄后，重复 `gc.collect()` 必须回收（`weakref` 失效）；重复定义不线性泄漏；缓存不成为强根。 | **CI 门禁**中的 `weakref` + 多次 `gc.collect()` 生命周期测试；内存增长观察 |
 | NFR-OWN-03 | 可诊断性 | 错误带可区分的类别/调用点/path；用户控制流异常保持类别；普通异常包装保留原始原因。 | 错误路径测试；异常类别断言 |
 | NFR-OWN-04 | 性能 | 槽位存储使用内联+溢出避免常态堆分配；公共入口单次扩展调用；用户回调跨层成本按次计量；owned 写入的引用计数成本被记录、不得回退借用指针。 | 基准/剖析；[性能](../performance.md)、[基准套件](../../bench/README.md) |
-| NFR-OWN-05 | 兼容性 | 公开异常类别、parse/build 的 `CancelParsing` 策略、`Adapter`/`__post_init__` 用户接口保持；导入 fail-fast、context 只读投影、`Select`/`Peek` 策略等有意变更须在 API/安装/限制文档中说明并进入唯一 parity 分歧登记（QA-06/AC-ARCH-08）；未登记差异不得宣称兼容。 | [API 参考](../api/README.md)、[验收标准](../acceptance-criteria.md)、回归测试 |
+| NFR-OWN-05 | 兼容性 | 公开异常类别、parse/build 的 `CancelParsing` 策略、`Adapter`/`__post_init__` 用户接口保持；精确内置、`int` 子类/`IntEnum`、具备 `__index__` 的标量、bytes-like、可迭代对象作为输入继续可用，值契约带来的有意变更（`call_site` 收敛、声明期错误前移到构造器、公开构造器形态、`parse` 接受 bytes-like 并归一化为精确 bytes）按接口契约设计 §9 登记；导入 fail-fast、context 只读投影、`Select`/`Peek` 策略等有意变更须在 API/安装/限制文档中说明并进入唯一 parity 分歧登记（QA-06/AC-ARCH-08）；未登记差异不得宣称兼容。 | [API 参考](../api/README.md)、[验收标准](../acceptance-criteria.md)、回归测试 |
 
 ## 5. 验收标准
 
@@ -126,7 +130,7 @@ neoconstruct 的 Rust 内核在每次 `parse`/`build` 中创建、读写和丢�
 | AC-OWN-02 | Given RepeatUntil 的 Index/Element 在 >256 下标、`discard=True` 或非缓存对象场景，When parse/build 或中途出错，Then 无悬空读取，循环后槽位不指向失效临时值。 | FR-OWN-02、FR-OWN-04、FR-OWN-12 |
 | AC-OWN-03 | Given Adapter 收到 context 并试图通过该映射写值（或制造堆 churn），When 后续表达式/实例读取，Then 映射为一致形态的只读快照/投影：写不改变权威槽位与实例字段，表达式继续读原快照，无 UAF/随机值；`Select` 候选回滚见 AC-OWN-11。 | FR-OWN-03 |
 | AC-OWN-04 | Given 一个结构有 >16 字段，When 重置/清空/注入/取出槽位或完成 parse/build，Then 所有内联/溢出槽位被正确释放，后续读取不再返回旧对象。 | FR-OWN-02 |
-| AC-OWN-05 | Given 用户回调在 Adapter、post-init、hashfunc、factory、EnumInteger、Hex/HexDump、属性读取、Probe print 等路径抛出 `ExplicitError`/`CancelParsing` 的**子类**、`KeyboardInterrupt`、`SystemExit`、普通 `ValueError`，When 执行，Then 子类控制流保真、BaseException 原样传播且不包装、普通异常带 `CallSite`/path 且 `__cause__` 保留；该参数化测试必须作为自动 CI 门禁。 | FR-OWN-08、FR-OWN-13 |
+| AC-OWN-05 | Given 用户回调在 Adapter、post-init、hashfunc、factory、EnumInteger、Hex/HexDump 显示、属性读取、Probe print、实例创建等显式回调站点（`CallSite` 全集须与参数化测试行集合相等）抛出 `ExplicitError`/`CancelParsing` 的**子类**、`KeyboardInterrupt`、`SystemExit`、普通 `ValueError`，When 执行，Then 子类控制流保真、BaseException 原样传播且不包装、普通异常带 `CallSite`/path 且 `__cause__` 保留；该参数化测试必须作为自动 CI 门禁。 | FR-OWN-08、FR-OWN-13 |
 | AC-OWN-06 | Given parse 顶层或 build 顶层遇到 `CancelParsing`（含子类），When 返回/抛出到用户代码，Then parse 返回 `None`、build 传播异常；`Select`/`Peek` 不吞 `ExplicitError`/`CancelParsing` 与 Program/Host/User 类错误，只对 DataMismatch 返回空/重试。 | FR-OWN-09、FR-OWN-13 |
 | AC-OWN-07 | Given 用户对象在两次查找间改变 `__hash__`/`__eq__`、返回异常或触发重入，When 执行 parse/build，Then 不 panic、不出现二次查找 `expect` 崩溃；重入使用独立 Context。 | FR-OWN-10、FR-OWN-12 |
 | AC-OWN-08 | Given 无扩展、ABI 不匹配或异常类初始化失败的安装环境，When `import neoconstruct`，Then 导入立即失败并给出可操作提示；成功后所有公共入口可用。 | FR-OWN-11 |
@@ -134,8 +138,9 @@ neoconstruct 的 Rust 内核在每次 `parse`/`build` 中创建、读写和丢�
 | AC-OWN-10 | Given 实现 `EvalView` 的版本，When 把 overlay 带出求值作用域，Then 编译期/借用检查阻止逃逸；关闭 overlay 的 owned 路径仍满足 AC-OWN-02/AC-OWN-03。 | FR-OWN-04 |
 | AC-OWN-11 | Given `Select`/`Peek` 的候选在失败前已改写可见映射/槽位并制造堆 churn，When 候选失败并回退到下一候选或最终返回 `SelectError`，Then Stream 与 Context 的所有该候选副作用被回滚，后续候选/后续字段看到候选前状态；不得出现实例 `x=99` 而表达式槽位仍为 7 的“parse 成功”；测试纳入 CI 门禁。 | FR-OWN-14、FR-OWN-03 |
 | AC-OWN-12 | Given 同一 Struct 分别只有原子字段/含表达式字段，并在 parse 与 build 中调用 Adapter，When 回调读取 `context`，Then 四种路径的 context 都是同一种已定义的映射形态（非 `None`、非按路径不同的实例 dict/独立 dict），可见字段一致且为只读快照/投影；直接写入不改变权威值。 | FR-OWN-03、FR-OWN-08 |
-| AC-OWN-13 | Given 各错误类别经过 `Select`/`Peek` 和顶层入口，When 执行，Then 只有 DataMismatch 被重试/返回空，Program/Control/Host/User 按 DEC-09 传播；最终 `SelectError` 的候选链包含索引/类别/path/原因；分类表覆盖测试与参数化测试进门禁。 | FR-OWN-09、FR-OWN-13 |
+| AC-OWN-13 | Given 各错误类别（含归一化门产生的 Mismatch=DataMismatch 与协议内异常=Host/Control/User）经过 `Select`/`Peek` 和顶层入口，When 执行，Then 只有 DataMismatch 被重试/返回空，Program/Control/Host/User 按 DEC-09 传播；最终 `SelectError` 的候选链包含索引/类别/path/原因；分类表覆盖测试与参数化测试进门禁。 | FR-OWN-09、FR-OWN-13 |
 | AC-OWN-14 | Given 一个含嵌套 `StructRef` 的结构与一个未知大小结构，When 计划构建/大小计算，Then 可解析的大小通过 `py`/Context 或计划级解析得到（嵌套不再恒 Err）；未知大小明确放弃预分配且不伪造数值；公共用户 API 未决前不暴露。 | FR-OWN-15 |
+| AC-OWN-15 | Given 覆写 `__float__` 的 `int` 子类、一次性 `__index__` 对象、`__buffer__` 抛 `KeyboardInterrupt` 的对象与 `Bytes(EvilIndex())`（`__index__` 抛 KBI），When 作为运行期字段值或构造器参数并执行构造/parse/build，Then Rust 不执行协议：运行期类型不支持为 DataMismatch、协议内异常为 Host/Control/User（`call_site="value_normalize"`、cause 保留），声明期异常在构造器原样穿出且编译器不接触该对象；`Select(Int8ub, CString)` build 仍能按类型拆分候选。 | FR-OWN-16、FR-OWN-13 |
 
 ## 6. 总体设计
 
@@ -146,7 +151,7 @@ neoconstruct 的 Rust 内核在每次 `parse`/`build` 中创建、读写和丢�
 - 数据统一用 PyO3 类型表达所有权：`Bound<'py,T>` 借用（调用内）、`Py<T>` owned（可保存）、`Option<Py<PyAny>>` 可空槽位；裸指针只在经过 SAFETY 审查的极少数热点出现。
 - 每次 parse/build 在 L5a 入口创建 L6d 的 Context/Stream/Path；L6 节点读写槽位和流，只持有本次调用状态；L7 提供 CPython 互操作和 `call_user`，在调用用户代码后把结果/异常带回。
 - GC 环通过架构而不是 GC 收割：执行计划不持有用户类强引用；用户类经 `CompiledSchema` 句柄关联计划，句柄对类弱引用/由入口传入类令牌；嵌套类型通过 `SchemaResolver` 弱解析；只有无法拆环的 pyclass 才上 GC 协议（`__traverse__`/`__clear__`）。
-- 用户回调只经 `call_user`；异常按 Python `isinstance`/子类型语义分类（不按消息文本或精确类指针）；`ExplicitError`/`CancelParsing` 的子类保持语义，`BaseException`（如 `KeyboardInterrupt`）不包装、不吞；普通异常保留 `__cause__`。`CancelParsing` 的顶层策略在 parse/build 入口集中决定。
+- 用户回调只经 `call_user`；非精确值只经 L7 归一化门（Python 归一化，Rust 不执行协议）；异常按 Python `isinstance`/子类型语义分类（不按消息文本或精确类指针）；`ExplicitError`/`CancelParsing` 的子类保持语义，`BaseException`（如 `KeyboardInterrupt`）不包装、不吞；普通异常保留 `__cause__`。`CancelParsing` 的顶层策略在 parse/build 入口集中决定。
 
 ### 6.2 备选方案与取舍
 
@@ -158,6 +163,7 @@ neoconstruct 的 Rust 内核在每次 `parse`/`build` 中创建、读写和丢�
 | D 所有 pyclass 上 GC 协议 | 给所有相关 pyclass 实现 `__traverse__`/`__clear__` | 可回收强环 | 共享不可变计划被 `__clear__` 清理的风险；性能/复杂度；仍可能有跨语言边难枚举 | 不采用；仅在无法拆环时兜底 |
 | E 计划/类解耦 + 弱引用/入口类令牌（选定） | 计划不持类；类→句柄强、句柄→类弱/入口令牌；`SchemaResolver` 弱缓存 | 环从结构上消失、可预测回收 | 需要解析器/类令牌；类型前向引用按 DEC-11 | **采用（设计基线）** |
 | F 各节点直接 `map_err` 包装 `PyErr` | 每个调用点自行决定异常类别 | 实现直接 | 控制流异常被降级；语义/分类不一致；难以覆盖 | 不采用 |
+| H Rust 逐点适配 Python 协议并判断“是否执行用户代码” | 每个协议入口接 `call_user` 并判定协议 | 不改 Python 侧 | 入口清单开放；判定本身是 Python 语义；用户异常易被折叠 | 不采用（见接口契约设计 §6.2） |
 | G 统一 `call_user` + isinstance/子类语义分类（选定） | 唯一端口、`CallSite` 数据；`BaseException` 直通；先分类再包装并保留 cause | 语义一致、可审查、可测试 | 每个回调点需声明 site；需要覆盖清单 | **采用（设计基线）** |
 
 ### 6.3 组件与数据流
@@ -174,14 +180,15 @@ ExecutionPlan（不可变，Arc 共享） ──► L6 节点树（原子/复合
   │                                     ▼
 SchemaResolver / 类令牌              L7 CPython 互操作与错误诊断
                                         ├─ CPython 类/实例/属性/dict/PyLong 等辅助
-                                        ├─ call_user：调用 Python；按 isinstance/子类语义分类；BaseException 直通
+                                        ├─ call_user：显式回调；按 isinstance/子类语义分类；BaseException 直通
+                                         ├─ normalize：归一化门，只调用 L7 Python helper _normalize；不实现协议
                                         ├─ ConstructError ↔ PyErr 的单一映射；异常类缓存
                                         └─ 不 import L5b/L6 内部（仅作为服务被调用）
 ```
 
 - **入口（L5a）**：持有 `CompiledSchema` 句柄；解析/取类令牌/`SchemaResolver`；创建 Stream/Context/Path；调用 L6；将结果/错误返回 Python（错误映射由 L7 提供）。不解释节点语义。
 - **运行时基础（L6d）**：Context/EnvFrame 持有 owned 值；Stream 纯 Rust；Path 纯值；一次操作结束/错误时释放；不得跨操作复用。
-- **CPython 互操作/错误诊断（L7）**：所有 CPython 辅助/用户回调/异常映射的集中地；使用它的 L5a/L6 只负责传入 callable 与参数，不自行分类 `PyErr`。
+- **CPython 互操作/错误诊断（L7）**：所有 CPython 辅助/显式用户回调/归一化门/异常映射的集中地；使用它的 L5a/L6 只负责传入 callable/非精确值与参数，不自行分类 `PyErr`，不对非精确对象执行协议。
 
 ## 7. 详细设计
 
@@ -231,9 +238,12 @@ struct SchemaResolver {            // 弱解析/缓存；不作为强根
     // TypeKey/weak ref -> Arc<ExecutionPlan>（缓存不得强持有类）
 }
 
-enum CallSite {                    // L7 数据标签：仅标识调用类别，不决定业务语义
+enum CallSite {                    // L7 数据标签：与实现的唯一表一致；集合须与异常穿透参数化测试行相等
+    // A 类：显式回调
     AdapterDecode, AdapterEncode, PostInit, Hashfunc, NamedTupleFactory,
-    EnumInteger, HexFormat, UserAttr, ProbePrint, /* … */
+    EnumInteger, HexDisplay, AttributeRead, ProbePrint, InstanceCreate,
+    // B 类：隐式协议的唯一入口（调用 L7 Python helper `_normalize`）
+    ValueNormalize,
 }
 
 enum ErrorCategory {               // L7 唯一分类表（DEC-09）
@@ -247,6 +257,11 @@ struct CandidateFailure {          // SelectError 的候选链元素（示意）
     message: String,
     // 原始异常/cause 的保存方式由实现定义，但不得丢失
 }
+
+// L7 归一化门（示意）：L6 对非精确内置对象唯一允许的操作；只调用 L7 的 Python 侧 helper `_normalize`
+// enum NormalizeKind { Int, Float, BytesLike, Sequence, Mapping, EnumValue, Repr }
+// enum NormalizeOutcome<T> { Value(T), Mismatch }   // Mismatch → 节点 DataMismatch
+// fn normalize<T>(py, kind, obj, path) -> Result<NormalizeOutcome<T>, UserCallError>
 
 // 本基线：Adapter context 是每次回调的只读映射快照/投影（不是 None、不是活 __dict__）
 // 由 L6d 生成，由 L7 传给用户 callable；回调不能经它写权威槽位。
@@ -313,7 +328,8 @@ fn user_pyerr_to_user_error(e: PyErr, py: Python<'_>, site: CallSite, path: &Pat
 ```
 
 - **FFI 入口契约**：`compile_schema` 校验并编译计划，不解析字节/不调用用户回调；`_parse_raw`/`_build_raw` 使用已发布计划，不重新编译；返回 owned 对象/bytes；输入 `Bound` 只在调用内有效。`_parse_raw` 的顶层 `CancelParsing` 返回 `None`；`_build_raw` 不捕获为 `None`。入口对 Host 异常（`UserCallError::Host`）直接还原为原 `PyErr`/traceback，不转为 `ConstructError`。
-- **`call_user` 前置/后置**：`f` 只包含一次用户 Python 调用；`site` 必须准确标明类别；`path` 为当前字段/索引路径。`ExplicitError`/`CancelParsing` 必须按 `isinstance`/子类型（含用户子类）保真，不得包装为其他错误或重试；`BaseException` 必须走 Host 直通，不包装、不吞；其他 `Exception` 必须包装为带 `CallSite`/path 的构造错误并把原异常保存为 `__cause__`（traceback 可追溯）。`call_user` 不保存 `f` 的调用期借用到返回之后。
+- **归一化门契约**：`normalize` 只调用包内 Python 归一化函数；输入借用仅限调用；返回规范值（owned）或 Mismatch；函数内异常按 `call_user` 同一分类表处理（`call_site="value_normalize"`）。L6 必须先做精确类型判断，只有非精确对象才调用；不得以 `hasattr`/协议字符串探测对象。
+- **`call_user` 前置/后置：`f` 只包含一次用户 Python 调用；`site` 必须准确标明类别；`path` 为当前字段/索引路径。`ExplicitError`/`CancelParsing` 必须按 `isinstance`/子类型（含用户子类）保真，不得包装为其他错误或重试；`BaseException` 必须走 Host 直通，不包装、不吞；其他 `Exception` 必须包装为带 `CallSite`/path 的构造错误并把原异常保存为 `__cause__`（traceback 可追溯）。`call_user` 不保存 `f` 的调用期借用到返回之后。
 - **错误分类与候选策略**：`UserCallError` 进入统一的分类表（DataMismatch/Program/Control/Host/User）；`Select`/`Peek` 只对 DataMismatch 重试/返回空，Program/Control/Host/User 传播；`SelectError` 以有序 `CandidateFailure` 列表报告每个候选的类别/path/原因（DEC-09）。
 - **`SchemaResolver`**：`resolve(TypeKey) -> Result<Arc<ExecutionPlan>, UnresolvedReference>`；缓存弱/可清理；不得强持有类或 schema 使其无法回收；解析失败应给出可诊断的 `UnresolvedReference`（其是否为当前功能取决于 DEC-11；不得据此把类型前向引用当承诺）。
 - **`sizeof`/静态大小接口**：大小计算必须能访问 Python 上下文（`sizeof(py, ctx)`），或由 L5a/L5b 在计划构建期用类令牌/`SchemaResolver` 解析嵌套引用得到 `static_size`；无法确定时必须显式未知并放弃预分配。`Node::sizeof` 当前无 `py` 的签名不满足嵌套/类解析需求（DEC-15）；公共用户 `sizeof` API 仅在独立决策后开放。接口变化必须同步大小测试与预分配说明。
@@ -322,8 +338,8 @@ fn user_pyerr_to_user_error(e: PyErr, py: Python<'_>, site: CallSite, path: &Pat
 
 **A. 一次 parse/build 的 Context 生命周期**
 
-1. L5a 入口接收 Python 输入（借用仅限调用），取得计划/类令牌，创建 `ParseStream`/`BuildStream`、`Context`（内含 `EnvFrame`）、`Path`。
-2. L6 节点按计划执行；每次字段写入/值解析通过槽位 API 立即 clone 成 owned；表达式读取槽位；临时循环绑定用 RAII guard（owned 或受约束 `EvalView`）。
+1. L5a 入口接收 Python 输入（借用仅限调用；`parse(data)` 的输入已在 L1 归一化为精确 bytes），取得计划/类令牌，创建 `ParseStream`/`BuildStream`、`Context`（内含 `EnvFrame`）、`Path`。
+2. L6 节点按计划执行；每次字段写入/值解析通过槽位 API 立即 clone 成 owned；遇到非精确内置的值时只交 L7 归一化门（或作为 opaque 传递），不对它执行协议；表达式读取槽位；临时循环绑定用 RAII guard（owned 或受约束 `EvalView`）。
 3. 用户回调：L6 → L7 `call_user` → Python 代码 → 返回值/异常 → L7 分类/包装 → L6。
 4. 成功返回：返回值 owned 移交 Python；Context Drop 释放槽位/临时绑定。错误返回：同样释放；L7 将 `ConstructError` 映射为 Python 异常（parse 顶层 `CancelParsing` 例外为 `None`）。
 
@@ -336,7 +352,7 @@ fn user_pyerr_to_user_error(e: PyErr, py: Python<'_>, site: CallSite, path: &Pat
 
 **C. 用户回调错误分类**
 
-1. L6 在回调点构造 `CallSite` 与 `Path`，将 Python callable 与参数交给 L7 `call_user`；L6 不自行分类异常。
+1. L6 在回调点构造 `CallSite` 与 `Path`，将 Python callable 与参数交给 L7 `call_user`（非精确值则交 `normalize`）；L6 不自行分类异常，也不在 Rust 执行 Python 协议。
 2. L7 在 GIL 下调用；若返回 `PyErr`：
    - 非 `Exception` 的 `BaseException`（`KeyboardInterrupt`、`SystemExit` 等）→ 作为 **Host** 原样直通（保留 traceback，不包装、不吞、不重试）；
    - `isinstance` 为 `ExplicitError`/`CancelParsing` 的异常（含用户子类）→ 作为 **Control** 保真；`ExplicitError` 不被容错节点吞，`CancelParsing` 由解析顶层转 `None`/build 传播；
@@ -364,7 +380,8 @@ fn user_pyerr_to_user_error(e: PyErr, py: Python<'_>, site: CallSite, path: &Pat
 - **槽位**：空槽（None）与“值就是 None”的语义由字段模式/类型决定；清空/重置必须释放全部内联与溢出槽位；超过 16 字段不得截断；错误提前返回/panic 隔离路径也必须清理（RAII）。
 - **借用失效**：调用结束、Drop、数组重分配、dict 改写、临时对象 drop 后不得保留/解引用旧地址；`Bound` 不存字段。
 - **GC**：计划/节点不得持有类强引用；句柄不得同时强持类（否则成环）；解析器缓存不得成为强根；`__clear__` 不得清空共享不可变计划；环无法避免时实现 `__traverse__`/`__clear__` 并测试多持有者。
-- **回调异常**：`ExplicitError`/`CancelParsing` 及其用户子类在任意回调路径都必须按 `isinstance`/子类型语义保真；`KeyboardInterrupt`/`SystemExit` 等非 `Exception` 的 `BaseException` 必须原样直通（保留 traceback），不得被当普通 `Exception` 包装、吞掉或参与候选重试；普通 `Exception` 包装必须带 `CallSite`/site/path 且保留 `__cause__`。`Select`/`Peek` 只重试 DataMismatch，其他类别传播；`SelectError` 带候选链（DEC-06/09）。
+- **值契约**：L5b/L6 只对精确内置对象执行协议 API；非精确对象只经 L7 归一化门或 opaque 传递；不存在 `PyErr`→`ConstructError` 隐式转换；声明期参数在 Python 构造器归一化，Rust 载体非精确即 Program（DEC-18、FR-OWN-16）。
+- **回调异常**：`ExplicitError`/`CancelParsing` 及其用户子类在任意回调路径（含归一化门）都必须按 `isinstance`/子类型语义保真；`KeyboardInterrupt`/`SystemExit` 等非 `Exception` 的 `BaseException` 必须原样直通（保留 traceback），不得被当普通 `Exception` 包装、吞掉或参与候选重试；普通 `Exception` 包装必须带 `CallSite`/site/path 且保留 `__cause__`。`Select`/`Peek` 只重试 DataMismatch，其他类别传播；`SelectError` 带候选链（DEC-06/09）。
 - **Context 权威/形态/回滚**：编译消费者只用 owned 槽位权威值；Adapter context 为形态一致（非 `None`）的只读快照/投影，不得暴露会分叉的活 dict；回调不能经 context 写权威值；`Select`/`Peek` 候选失败必须回滚 Stream 与 Context（槽位/投影），成功才提交。`Probe.into`/`Checksum` 等按名读取与表达式共享可见性（含只读父环境），不得静默 missing（DEC-10）。
 - **重入**：回调重新调用 `parse`/`build` 必须使用新 Context/Stream/Path；不得复用外层可变状态或破坏外层 RAII 绑定。
 - **类型前向引用**：是否支持、采用何种用户语法是开放决策 DEC-11；在决定前不得把 lazy/延迟解析当规范性义务或已承诺能力，也不得要求 `UnresolvedReference` 的“可重试”路径。决定支持时须先定义显式惰性语法、计划发布规则与单管线 AC；不支持则删除延迟机制/测试并修正文档。
@@ -377,7 +394,8 @@ fn user_pyerr_to_user_error(e: PyErr, py: Python<'_>, site: CallSite, path: &Pat
 | INV-OWN-02 | 槽位替换/清空/重置正确释放旧值；操作结束/错误后无残留引用；字段数不截断。 | RAII/Drop 审查；重置/错误路径测试 |
 | INV-OWN-03 | 表达式读取的值来自 owned 槽位或不逃逸 `EvalView`；dict 改写不制造悬空。 | Context API 唯一入口；循环/Adapter 改写测试 |
 | INV-OWN-04 | 不存在 GC 不可见的强引用环；若强环存在，相关 pyclass 实现 GC 协议；计划不持类强引用。 | 弱引用 + `gc.collect()` 测试；GC 边审查 |
-| INV-OWN-05 | 所有用户回调经 `call_user`；`ExplicitError`/`CancelParsing` 及子类按 `isinstance` 语义保真；`BaseException` 直通不包装；普通异常可追溯（site/path/`__cause__`）；不按消息或精确类型指针分类。 | 回调参数化/子类/KBI/原因链测试；Select/Peek 回归 |
+| INV-OWN-05 | 所有显式用户回调经 `call_user`；`ExplicitError`/`CancelParsing` 及子类按 `isinstance` 语义保真；`BaseException` 直通不包装；普通异常可追溯（site/path/`__cause__`）；不按消息或精确类型指针分类；隐式协议不在 Rust 执行，非精确值只经归一化门。 | 回调参数化/子类/KBI/原因链测试；Select/Peek 回归；归一化门参数化测试 |
+| INV-OWN-13 | L5b/L6 只对精确内置对象执行协议 API；Rust 无协议探测、无隐式 `PyErr` 转换；声明期参数在构造器归一化；`AttributeRead` 是唯一 opaque 实例 `getattr` 站点、`safe_repr` 是唯一获得对象表示的途径。 | 静态门禁（文件清单/禁用 API/协议字符串）；对抗性对象测试；构造器异常测试 |
 | INV-OWN-06 | 正常错误不 panic；用户数据不触发 `expect`/二次查找/越界/UB；`Drop` 不做失败的 Python 调用。 | 对抗性对象测试；错误路径/审查 |
 | INV-OWN-07 | 扩展缺失/初始化失败时导入立即失败；异常类在执行前已校验；运行期不降级错误类型。 | 导入失败测试；初始化审查 |
 | INV-OWN-08 | 每次操作使用独立 Context/Stream/Path；计划/缓存不可变或弱持有；重入不共享可变状态。 | 重入/并发测试；计划只读审查 |
@@ -396,6 +414,9 @@ fn user_pyerr_to_user_error(e: PyErr, py: Python<'_>, site: CallSite, path: &Pat
 | 用户回调抛 `ExplicitError`/`CancelParsing`（含用户子类） | 运行期 L7 | **Control**：按 `isinstance` 语义保真；`ExplicitError` 不被容错节点吞，`CancelParsing` 由 parse 顶层转 `None`/build 传播 | 用户提供的 path（若有）、控制流类别 |
 | 用户回调抛普通 `Exception` | 运行期 L7 | **User**：带 `CallSite`/site/path 的构造错误；原异常必须保留为 `__cause__`（traceback 可追溯） | CallSite、path、原因链、回调类 |
 | 读取用户属性失败/`getattr` 抛异常 | 运行期 L7 | 按普通异常边界处理；语义异常不降级 | 字段、CallSite、原因 |
+| 运行期值类型不支持（归一化门 Mismatch） | 运行期 L7 → L6 节点 | **DataMismatch**：节点自己的错误（可被 Select/Peek 重试）；不是包装异常 | 字段 path、期望契约、实际类型 |
+| 归一化器内用户代码抛 `BaseException`/Control/普通异常 | 运行期 L7 | **Host/Control/User**：与回调异常同一分类表，`call_site="value_normalize"` | call_site、path、原因链、traceback（Host） |
+| L5b 载体出现非精确参数 | L5b 编译 | **Program**：`CompilationError`（内部不变量破坏）；声明期用户错误已在构造器抛出 | 字段、参数、实际类型 |
 | `Select`/`Peek` 候选失败 | 运行期 L6b | 仅 DataMismatch 重试/返回空；Program/Control/Host/User 传播；`SelectError` 带候选错误链 | 候选序号、类别、字段 path、每个候选的原因 |
 | 引用计数/槽位/GC 约束违反 | 运行期/测试 | 不返回给用户的 UB/泄漏；以断言/测试暴露；生产错误应结构化 | 调试信息（不泄漏用户敏感数据） |
 
@@ -403,11 +424,11 @@ fn user_pyerr_to_user_error(e: PyErr, py: Python<'_>, site: CallSite, path: &Pat
 
 | 类别 | 定义与例子 | Select/Peek 行为 | 对外表现 |
 |------|------------|------------------|----------|
-| **DataMismatch** | 候选输入与候选构造器不匹配的数据校验失败（如流不足数据、格式/范围/检查不符） | 唯一允许重试/返回空的类别；记录 `CandidateFailure` | 候选全败 → `SelectError`（带链）；`Peek` → `None` |
+| **DataMismatch** | 候选输入与候选构造器不匹配的数据校验失败（如流不足数据、格式/范围/检查不符），以及输入类型不支持（归一化门返回的 Mismatch） | 唯一允许重试/返回空的类别；记录 `CandidateFailure` | 候选全败 → `SelectError`（带链）；`Peek` → `None` |
 | **Program** | 编译、未解析引用（若支持）、表达式不变量破坏、内部程序错误 | 不重试、不吞，传播 | 构造错误带 path/site |
 | **Control** | `ExplicitError`、`CancelParsing` 及用户子类 | 不重试、不吞，传播；`CancelParsing` 顶层策略见入口 | 原控制流类别；parse 顶层可为 `None` |
 | **Host** | `KeyboardInterrupt`、`SystemExit` 等非 `Exception` 的 `BaseException` | 不重试、不包装、不吞，原样传播 | 原 Python 异常/traceback |
-| **User** | 回调中抛出的普通 `Exception`（如 `ValueError`） | 包装后不参与候选重试，传播 | 带 `CallSite`/path 的构造错误，`__cause__` 为原异常 |
+| **User** | 回调或归一化器（Python 协议方法）中抛出的普通 `Exception`（如 `ValueError`） | 包装后不参与候选重试，传播 | 带 `CallSite`/path 的构造错误，`__cause__` 为原异常 |
 
 - `ConstructError` 到 Python 异常类的映射只有一张表（L7 错误层与公共异常类契约）；新增错误类别必须补分类表/映射/测试。`Expr*` 等具体映射以[API 参考](../api/README.md)为准。
 - 错误文案用于定位，不是逐字契约；调用方应按错误类别、path、`CallSite`、原因链断言。
@@ -429,7 +450,7 @@ fn user_pyerr_to_user_error(e: PyErr, py: Python<'_>, site: CallSite, path: &Pat
 
 ## 11. 安全与可靠性
 - **FFI 安全**：跨边界的输入/输出所有权明确；不保存跨调用借用；不手写未审查的 CPython 计数/内存操作；unsafe 处必须有 SAFETY 说明、限定已验证的 PyO3/CPython 布局并配测试。
-- **错误边界**：唯一 `call_user`；不按消息文本或精确类型指针分类；`ExplicitError`/`CancelParsing` 按 `isinstance`（含子类）保真；`BaseException` 原样直通、不包装/不吞；普通 `Exception` 带 `__cause__`；`Select`/`Peek` 只重试 DataMismatch，`SelectError` 带候选链；顶层策略仅在入口决定。
+- **错误边界**：显式回调唯一 `call_user`、非精确值唯一归一化门；Rust 不探测/执行隐式协议，无隐式 `PyErr` 转换；不按消息文本或精确类型指针分类；`ExplicitError`/`CancelParsing` 按 `isinstance`（含子类）保真；`BaseException` 原样直通、不包装/不吞；普通 `Exception` 带 `__cause__`；`Select`/`Peek` 只重试 DataMismatch，`SelectError` 带候选链；顶层策略仅在入口决定。
 - **Context 安全**：权威值只在 owned 槽位；回调得到的是只读映射快照/投影；失败候选不得留下实例/槽位不一致的副作用；按名读取与表达式使用同一父环境可见性（DEC-10）。
 - **GC/生命周期**：计划不持类、句柄弱引用/类令牌、解析器弱缓存；无法拆环时 GC 协议谨慎使用；共享不可变计划不得被 `__clear__` 破坏。
 - **输入/重入/并发**：用户对象/回调可能改变行为或重入；不依赖两次查找一致，使用结果值而不是 `expect`；每次调用状态隔离。GIL 下的并发/重入测试目前未验证，列入自动门禁差距；不得宣称已验证。
@@ -445,6 +466,7 @@ fn user_pyerr_to_user_error(e: PyErr, py: Python<'_>, site: CallSite, path: &Pat
 | 生命周期/所有权 | 槽位写入/替换/清空/重置、>16 字段、>256 下标、Element discard、Adapter context 只读/形态一致、错误提前返回 | AC-OWN-02/03/04/10/12 |
 | GC/类生命周期 | 动态类 + weakref + `gc.collect()`、嵌套/引用、解析器弱缓存、多持有者/`__clear__`（若实现） | AC-OWN-01/09 |
 | 错误/回调 | Adapter/post-init/hashfunc/factory/Enum/Hex/属性读取/Probe 的 Explicit/Cancel 子类、KeyboardInterrupt、SystemExit、普通异常、`__cause__`；parse/build 顶层策略 | AC-OWN-05/06/07/13 |
+| 值契约/归一化门 | 非精确值（int 子类覆写 `__float__`、一次性 `__index__`、`__buffer__` 抛 KBI）、构造器参数归一化、`CallSite` 集合、静态门禁（禁用 API/协议字符串/隐式转换） | AC-OWN-15、AC-IFC-01–07 |
 | 错误分类/候选链 | 分类表、Select/Peek 只重试 DataMismatch、Program/Control/Host/User 传播、SelectError 候选链、KBI 不被吞 | AC-OWN-06/13 |
 | Context/候选回滚 | Adapter context 形态一致（非 None/只读）、候选改写后失败回滚（流+槽位+投影）、实例/槽位一致 | AC-OWN-03/11/12 |
 | 声明/接口（`sizeof`） | 嵌套 StructRef 大小可解析、未知大小不预分配、公共 API 未决 | AC-OWN-14 |
@@ -464,12 +486,13 @@ fn user_pyerr_to_user_error(e: PyErr, py: Python<'_>, site: CallSite, path: &Pat
 | FR-OWN-05 | AC-OWN-01/09 | 7.1、7.3 | GC 生命周期测试 |
 | FR-OWN-06 | AC-OWN-01/09 | 7.1–7.3 | 句柄/解析器/共享测试 |
 | FR-OWN-07 | AC-OWN-02/06 | 7.2–7.3 | 入口/顶层策略测试 |
-| FR-OWN-08 | AC-OWN-05/12 | 7.2–7.3、8 | 参数化回调子类/KBI/cause 覆盖 |
+| FR-OWN-08 | AC-OWN-05/12/15 | 7.2–7.3、8 | 参数化回调子类/KBI/cause 覆盖；`CallSite` 集合门禁 |
+| FR-OWN-16 | AC-OWN-15、AC-ARCH-11 | 6.1、7.1–7.5、8、11；[接口契约设计](interface-contract.md) | 静态门禁/对抗性对象/归一化门参数化 |
 | FR-OWN-09 | AC-OWN-05/06/13 | 7.3、8 | Select/Peek/Cancel/Explicit/候选链 |
 | FR-OWN-10 | AC-OWN-07 | 7.4、11 | 对抗性对象/错误路径 |
 | FR-OWN-11 | AC-OWN-08 | 7.3、8、11 | 导入失败测试 |
 | FR-OWN-12 | AC-OWN-02/07/09 | 7.3–7.5 | 重入/并发/GIL 审查 |
-| FR-OWN-13 | AC-OWN-05/06/13 | 7.2、8 | 分类表/候选链参数化测试 |
+| FR-OWN-13 | AC-OWN-05/06/13/15 | 7.2、8 | 分类表/候选链/归一化门参数化测试 |
 | FR-OWN-14 | AC-OWN-11、AC-ARCH-10 | 7.1、7.3、7.4 | Select 回滚/实例-槽位一致性 |
 | FR-OWN-15 | AC-OWN-14 | 7.2、10 | 嵌套大小/不预分配测试 |
 | NFR-OWN-01/02/03/04/05 | AC-OWN 对应项 | 第 8、10、11 章 | 测试/基准/API 契约 |
@@ -490,11 +513,12 @@ fn user_pyerr_to_user_error(e: PyErr, py: Python<'_>, site: CallSite, path: &Pat
 | R-OWN-10 | `sizeof` 缺少 Python 令牌、嵌套恒 Err、无公共 API；预分配覆盖与性能说明可能不准确 | 性能/能力 | DEC-15；带 `py`/plan 级大小计算；基准验证预分配收益 | 大小/性能相关变更 |
 | R-OWN-11 | 质量门禁未建立：无 GC weakref/异常穿透/bench CI；并发/重入未验证 | 回退/控制流/并发缺陷无法阻断 | DEC-17；CI/nightly 门禁与失败基线；当前缺口见[实现证据](../architecture-evidence.md) | 每个发布周期 |
 | R-OWN-12 | CPython 互操作边界（L7）仍只是部分隔离：unsafe/私有 ABI/运行期 import/回调散落在节点 | 审计点分散/分类遗漏 | 按[实现证据](../architecture-evidence.md)的 L7 互操作清单集中到 L7；SAFETY/allowlist；测试覆盖；不得以“use pyo3 计数”代替清单 | 新节点/依赖升级 |
+| R-OWN-13 | 值契约改造把声明期错误前移到构造器、公开构造器变为 Python 门面，并把多个 `call_site` 并入 `value_normalize`；`parse` 正式接受 bytes-like 并归一化为精确 bytes | 兼容性/文档 | 接口契约设计 §9 登记；API 参考/限制文档同步；parity 分歧登记（QA-06） | 构造器归一化/`_normalize` 落地 |
 
 ## 14. 参考与修订记录
 
 ### 14.1 参考文档
-- 架构与相邻特性：[架构说明书](../architecture.md)、[表达式设计](expressions.md)、[描述符设计](descriptors-and-extensibility.md)。
+- 架构与相邻特性：[架构说明书](../architecture.md)、[公共输入类型与接口契约设计](interface-contract.md)、[表达式设计](expressions.md)、[描述符设计](descriptors-and-extensibility.md)。
 - 公开契约/验证：[API 参考](../api/README.md)（尤其 `errors.md`）、[测试策略](../testing.md)、[验收标准](../acceptance-criteria.md)、[性能](../performance.md)、[基准套件](../../bench/README.md)。
 - 参考标准/模型：[ISO/IEC/IEEE 42010:2022](https://www.iso.org/standard/74393.html)、[IEEE 1016-2009](https://standards.ieee.org/ieee/1016/4502/)、[ISO/IEC/IEEE 29148:2018](https://www.iso.org/standard/72089.html)、[ISO/IEC/IEEE 29119-3:2021](https://standards.ieee.org/ieee/29119-3/7499/)、[arc42](https://arc42.org/)、[C4 model](https://c4model.com/)、[SEI Views and Beyond](https://insights.sei.cmu.edu/documents/2546/2018_010_001_513864.pdf)。
 
@@ -502,6 +526,7 @@ fn user_pyerr_to_user_error(e: PyErr, py: Python<'_>, site: CallSite, path: &Pat
 
 | 版本 | 变更说明 | 作者/评审 |
 |------|----------|-----------|
+| 2.4 | 职责边界修订（显式回调 vs 隐式协议/归一化门）；新增 FR-OWN-16/AC-OWN-15/INV-OWN-13/R-OWN-13；引用接口契约设计 | 架构维护者 |
 | 2.3 | 原附录 A 的现状/证据迁出至 architecture-evidence.md；保留目标设计与风险 | 架构维护者 |
 | 2.1 | 回灌独立审视：isinstance/BaseException/cause、错误分类学、Select 回滚、Context 权威、sizeof、测试门禁与 FR/AC 追溯；附录 A 证据 | 架构维护者 |
 | 2.0 | 按特性设计说明书模板重写；FR/NFR/AC、IEEE 1016 视点映射、标准与追溯、规范正文/原附录 A（已迁出）分离 | 架构维护者 |

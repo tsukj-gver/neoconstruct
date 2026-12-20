@@ -11,7 +11,7 @@
 
 | 名称 | 签名 / 形态 | 返回 / 取值 | 关键约束 | 详述 |
 |---|---|---|---|---|
-| `StructMixin` | `class X(StructMixin)`；`X.parse(data)`、`instance.build()` | `parse` → 实例；`build` → `bytes` | 必须配 `@dataclass`（缺少装饰器时首次 `parse`/`build` 以带原因 `CompilationError` 拒绝）；数据必须是 `bytes`；不支持继承业务结构类；多余输入被忽略 | [结构与字段](struct.md#entry-points) |
+| `StructMixin` | `class X(StructMixin)`；`X.parse(data)`、`instance.build()` | `parse` → 实例；`build` → `bytes` | 必须配 `@dataclass`（缺少装饰器时首次 `parse`/`build` 以带原因 `CompilationError` 拒绝）；`data` 接受 bytes-like（`bytes`/`bytearray`/`memoryview`/定义 `__bytes__`/`__buffer__` 的对象，归一化为精确 `bytes`；`str`/`None`/非 bytes-like → `TypeError`）；不支持继承业务结构类；多余输入被忽略 | [结构与字段](struct.md#entry-points) |
 | `BitStructMixin` | 同上，根自动包入 bit 域 | 同上 | 字段是 bit 级；总消耗 bit 必须是 8 的倍数，否则 parse/build `StreamError` | [结构与字段](struct.md#entry-points) |
 | `field` | `field(subcon, *, default=<省略>, context=None)` | 字段描述符（RW） | 进入 `__init__`；显式 `default` → keyword-only；`context` 非 `None` → 编译期 `CompilationError` | [模式](struct.md#modes) |
 | `rfield` | `rfield(subcon, *, context=None)` | 字段描述符（RO） | `init=False`；parse 写入；build 不总是自动计算，普通值字段仍需已解析值 | [模式](struct.md#modes) |
@@ -25,14 +25,14 @@
 
 | 名称 | 签名 / 形态 | 返回 / 取值 | 关键约束 | 详述 |
 |---|---|---|---|---|
-| `Bytes` / `BytesDescriptor` | `Bytes(length)`；两名字指向同一可构造类型 | 描述符；parse → `bytes` | `length` 为 int 或表达式；不足 → `StreamError`；build 长度不等 → `FieldLengthError`；build 接受 bytes-like（str → `GenericConstructError`） | [数值与字节](descriptors.md#primitives) |
+| `Bytes` / `BytesDescriptor` | `Bytes(length)`（Python 工厂函数）；`BytesDescriptor` 是返回的描述符类型 | 描述符；parse → `bytes` | `length` 为 int/`IntEnum`/`__index__` 对象（构造时归一化，不支持 → `TypeError`）或表达式；不足 → `StreamError`；build 长度不等 → `FieldLengthError`；build 接受 bytes-like（str → DataMismatch） | [数值与字节](descriptors.md#primitives) |
 | `GreedyBytes` / `GreedyBytesDescriptor` | 单例 `GreedyBytes`；类 `GreedyBytesDescriptor()` | 描述符；parse → 剩余 `bytes` | **单例不可调用**；build 接受 bytes-like；无静态长度，读到当前流末尾 | [数值与字节](descriptors.md#primitives) |
 | `FormatFieldDescriptor` | 类型；没有用户构造器 | 固定格式整数/浮点单例的类型 | **高级/实验**；使用下方预定义单例，不能 `FormatFieldDescriptor(...)` | [数值与字节](descriptors.md#primitives) |
 | `Int8ub`, `Int8ul`, `Int8sb`, `Int8sl`, `Int16ub`, `Int16ul`, `Int16sb`, `Int16sl`, `Int32ub`, `Int32ul`, `Int32sb`, `Int32sl`, `Int64ub`, `Int64ul`, `Int64sb`, `Int64sl` | 16 个无参数单例；`ub/ul` 无符号，`sb/sl` 有符号，`b/l` 大小端 | 描述符；parse → int | **不可加括号调用**；build 超范围/类型错 → `FormatFieldError`；读不足 → `StreamError` | [数值与字节](descriptors.md#primitives) |
 | `Float16b`, `Float16l`, `Float32b`, `Float32l`, `Float64b`, `Float64l` | 6 个浮点单例 | 描述符；parse → float | **不可加括号调用**；格式/范围错误 → `FormatFieldError` | [数值与字节](descriptors.md#primitives) |
 | `Byte`, `Short`, `Int`, `Long`, `Half`, `Single`, `Double` | 单例别名 | **兼容**：分别是 `Int8ub`, `Int16ub`, `Int32ub`, `Int64ub`, `Float16b`, `Float32b`, `Float64b` | 与目标为同一对象；新代码应优先使用规范名 | [数值与字节](descriptors.md#primitives) |
 | `Int24ub`, `Int24ul`, `Int24sb`, `Int24sl` | 3 字节整数预定义实例 | 描述符；parse → int | 对应 `BytesInteger(3, signed=…, swapped=…)`；越界 → `IntegerError` | [数值与字节](descriptors.md#primitives) |
-| `BytesInteger` / `BytesIntegerDescriptor` | `BytesInteger(length, signed=False, swapped=False)`；别名，指向同一可构造类型 | 描述符；parse → int | 正字节长度；`0` 在 parse/build → `IntegerError`；范围/类型错误 → `IntegerError`；`swapped` 为小端字节序 | [数值与字节](descriptors.md#primitives) |
+| `BytesInteger` / `BytesIntegerDescriptor` | `BytesInteger(length, signed=False, swapped=False)`（Python 工厂函数；`BytesIntegerDescriptor` 为返回类型） | 描述符；parse → int | 正字节长度；`0` 在 parse/build → `IntegerError`；范围/类型错误 → `IntegerError`；`swapped` 为小端字节序 | [数值与字节](descriptors.md#primitives) |
 | `VarInt` / `VarIntDescriptor` | 单例 `VarInt`；类 `VarIntDescriptor()` | 描述符；parse → 非负 int | **单例不可调用**；LEB128；parse 上限 u64（超出 → `IntegerError`），build 接受任意非负 Python int；负数/非整数 → `IntegerError` | [数值与字节](descriptors.md#primitives) |
 | `ZigZag` / `ZigZagDescriptor` | 单例 `ZigZag`；类 `ZigZagDescriptor()` | 描述符；parse → 有符号 int | **单例不可调用**；ZigZag + LEB128，当前限 i64；错误 → `IntegerError` | [数值与字节](descriptors.md#primitives) |
 
@@ -69,7 +69,7 @@
 | 名称 | 签名 / 形态 | 返回 / 取值 | 关键约束 | 详述 |
 |---|---|---|---|---|
 | `Array` / `ArrayDescriptor` | `Array(count, subcon, discard=False)` / `ArrayDescriptor(...)` | 描述符；parse → list | count 为 int 或表达式；负 count → `RangeError`（常量可能 `CompilationError`）；build 长度不符 → `RangeError`；`discard=True` 仅 parse 返回 `[]` | [数组](descriptors.md#arrays) |
-| `GreedyRange` / `GreedyRangeDescriptor` | `GreedyRange(subcon, discard=False)` / `GreedyRangeDescriptor(...)` | 描述符；parse → list | 读到失败/`StopIf` 为止并回退；吞掉所有子错误（含 `ExplicitError`）；build 逐元素失败即抛；`discard` 仅 parse 生效 | [数组](descriptors.md#arrays) |
+| `GreedyRange` / `GreedyRangeDescriptor` | `GreedyRange(subcon, discard=False)` / `GreedyRangeDescriptor(...)` | 描述符；parse → list | 读到 DataMismatch 失败/`StopIf` 为止并回退；仅以 DataMismatch 失败的元素触发回退终止；`ExplicitError`/`CancelParsing`（含子类）、`KeyboardInterrupt`/`SystemExit`、User/Program 类错误直接传播；build 逐元素失败即抛；`discard` 仅 parse 生效 | [数组](descriptors.md#arrays) |
 | `PrefixedArray` / `PrefixedArrayDescriptor` | `PrefixedArray(countfield, subcon)` / `PrefixedArrayDescriptor(...)` | 描述符；parse → list | 前缀是**元素数**；负计数 → `RangeError`，元素不足 → `StreamError`；build 用列表长度写前缀 | [数组](descriptors.md#arrays) |
 | `Index` / `IndexDescriptor` | `Index()` / `IndexDescriptor()` | 描述符；parse（迭代中）→ 下标 int | 迭代之外 → `IndexFieldError`；规范写法为声明 `rfield(Index())` 后在表达式中引用 | [数组](descriptors.md#arrays) |
 | `StopIf` / `StopIfDescriptor` | `StopIf(condfunc)` / `StopIfDescriptor(condfunc)` | 描述符；parse → `None`；真时早停 | cond 为 bool 常量/整数表达式，不接受 callable；`Struct`/`GreedyRange` 捕获，`Array` 不捕获；通常 `rfield` | [数组](descriptors.md#arrays) |
@@ -91,7 +91,7 @@
 | 名称 | 签名 / 形态 | 返回 / 取值 | 关键约束 | 详述 |
 |---|---|---|---|---|
 | `Subconstruct` / `SubconstructDescriptor` | `Subconstruct(subcon)` / `SubconstructDescriptor(subcon)` | 描述符；parse → 内部结果 | 纯透传包装；无转换 | [包装器](descriptors.md#value-control) |
-| `Peek` / `PeekDescriptor` | `Peek(subcon)` / `PeekDescriptor(subcon)` | 描述符；parse → 子结果或 `None` | 恢复流位置；普通失败吞掉；仅精确 `ExplicitError` 透传（⚠️ 子类/BaseException 也被吞）；build 无字节 | [包装器](descriptors.md#value-control) |
+| `Peek` / `PeekDescriptor` | `Peek(subcon)` / `PeekDescriptor(subcon)` | 描述符；parse → 子结果或 `None` | 恢复流位置；DataMismatch 失败返回 `None`；Explicit/Cancel（含子类）、User/Program/Host 类透传；build 无字节 | [包装器](descriptors.md#value-control) |
 | `RawCopy` / `RawCopyDescriptor` | `RawCopy(subcon)` / `RawCopyDescriptor(subcon)` | 描述符；parse → `{"data","value","offset1","offset2","length"}` | build 接受含 `data`（优先）或 `value` 的 dict；都没有 → `GenericConstructError`；不回填 dict | [包装器](descriptors.md#value-control) |
 | `Rebuild` / `RebuildDescriptor` | `Rebuild(subcon, func)` / `RebuildDescriptor(subcon, func)` | 描述符；parse → 内部结果 | build 忽略实例值并重算 `func`；只接受整数表达式/常量，不接受 callable | [包装器](descriptors.md#value-control) |
 | `Pass` / `PassDescriptor` | 单例 `Pass`；可构造类 `PassDescriptor()` | 描述符；parse → `None` | **单例不可调用**；build 不写字节 | [包装器](descriptors.md#value-control) |
@@ -109,7 +109,7 @@
 |---|---|---|---|---|
 | `Hex` / `HexDescriptor` | `Hex(subcon)` / `HexDescriptor(subcon)` | 描述符；parse → 显示子类 | int/bytes/dict 的显示包装；build 透明转发；显示类不导出 | [显示包装](descriptors.md#display) |
 | `HexDump` / `HexDumpDescriptor` | `HexDump(subcon)` / `HexDumpDescriptor(subcon)` | 描述符；parse → 显示子类（仅 bytes/dict） | int 不包装直接透传；build 透明转发 | [显示包装](descriptors.md#display) |
-| `Checksum` / `ChecksumDescriptor` | `Checksum(checksumfield, hashfunc, bytesfunc=None, start=None, end=None)` 及类型形式 | 描述符；parse → 校验字段值 | `bytesfunc` 与 `start+end` 严格二选一；`hashfunc` 为 `HashAlgo` 或 callable；bytesfunc 只接受直接 bytes 字段名；不匹配 → `ChecksumError` | [校验和](descriptors.md#checksum) |
+| `Checksum` / `ChecksumDescriptor` | `Checksum(checksumfield, hashfunc, bytesfunc=None, start=None, end=None)` 及类型形式 | 描述符；parse → 校验字段值 | `bytesfunc` 与 `start+end` 严格二选一；`hashfunc` 为 `HashAlgo` 或 callable；`bytesfunc` 接受值为 bytes-like（归一化为精确 bytes）的字段名，`RawCopy` 的 dict 不是 bytes 源；不匹配 → `ChecksumError` | [校验和](descriptors.md#checksum) |
 | `HashAlgo` | `HashAlgo.MD5/SHA1/SHA256/SHA512/CRC32/ADLER32` | 枚举成员 | 只用于 `Checksum.hashfunc`；CRC32/ADLER32 为 4 字节 big-endian | [HashAlgo](macros.md#hashalgo) |
 
 <a id="mapping"></a>
@@ -142,7 +142,7 @@
 | `If` | `If(condfunc, subcon)` | 返回 `IfThenElseDescriptor(cond, subcon, Pass)` | 宏；cond 为 bool 常量或整数表达式；不接受 callable；无 `IfDescriptor` 类型 | [条件](descriptors.md#conditional) |
 | `IfThenElse` / `IfThenElseDescriptor` | `IfThenElse(condfunc, thensubcon, elsesubcon)`；类型同名构造 | 描述符；parse → 所选分支结果 | 条件只接受 bool 常量/整数表达式；另一分支不消费 | [条件](descriptors.md#conditional) |
 | `Switch` / `SwitchDescriptor` | `Switch(keyfunc, cases, default=None)` / `SwitchDescriptor(keyfunc, cases, default=None)` | 描述符；parse → 所选分支结果 | key 为 int/bool 常量或整数表达式；callable 在类型构造时 `CompilationError`；`cases` 为 dict；`default=None` 变 `Pass` | [条件](descriptors.md#conditional) |
-| `Select` / `SelectDescriptor` | `Select(*subcons)`；类型版 `SelectDescriptor(subcons)`（列表参数） | 描述符；parse → 首个成功候选结果 | 失败回退；全部失败 → `SelectError`（⚠️ 无候选错误链）；仅精确 `ExplicitError` 透传；其余（含子类/BaseException/普通异常）当失败吞掉；失败候选不回滚 context | [条件](descriptors.md#conditional) |
+| `Select` / `SelectDescriptor` | `Select(*subcons)`；类型版 `SelectDescriptor(subcons)`（列表参数） | 描述符；parse → 首个成功候选结果 | DataMismatch 失败回退；全部候选 DataMismatch → `SelectError`（带 `candidates` 候选链）；Explicit/Cancel（含子类）、User/Program/Host 类透传；失败候选不回滚 context | [条件](descriptors.md#conditional) |
 | `FocusedSeq` / `FocusedSeqDescriptor` | `FocusedSeq(parsebuildfrom, *subcons)`；类型版 `FocusedSeqDescriptor(parsebuildfrom, subcons)` | 描述符；parse → 焦点字段单值 | `parsebuildfrom` 必须是匹配的 `Renamed` 名字（str）；build 只取焦点值，其余字段收到 `None` 后按自身语义处理 | [条件](descriptors.md#conditional) |
 | `Renamed` | `Renamed(name, subcon)` | 命名包装器 | 供 Union/Sequence/FocusedSeq 标记命名；不是通用 Adapter | [条件](descriptors.md#conditional) |
 
@@ -166,13 +166,13 @@
 | 名称 | 签名 / 形态 | 主要触发点 | 约束 / 备注 | 详述 |
 |---|---|---|---|---|
 | `ConstructError` | `ConstructError(message="", path=None)` | 所有库错误基类；部分表达式求值直用基类 | 属性 `message`/`path`；`str` 带 path 时两行 | [错误协议](errors.md#protocol) |
-| `StreamError` | 异常类，继承 `ConstructError` | 字节不足、流错误、bit 流非 8 倍数 | `GreedyRange` 会吞掉子错误 | [异常表](errors.md#hierarchy) |
+| `StreamError` | 异常类，继承 `ConstructError` | 字节不足、流错误、bit 流非 8 倍数 | `GreedyRange` 只把 DataMismatch 当正常终止 | [异常表](errors.md#hierarchy) |
 | `FormatFieldError` | 同上 | 固定格式整数/浮点类型、范围错误；分支实值收到 `None` | 与 `IntegerError` 区分 | [异常表](errors.md#hierarchy) |
 | `FieldLengthError` | 同上 | `Bytes` 长度不符/负长度；`PaddedString` 负长度 | 非 bytes-like 可能是 `GenericConstructError` | [异常表](errors.md#hierarchy) |
 | `SizeofError` | 同上 | **预留**；无公开 sizeof API | 当前没有面向普通用户的正触发路径 | [异常表](errors.md#hierarchy) |
 | `CompilationError` | 同上 | 编译期 schema/描述符/表达式拒绝 | 可无 path 或带字段 path | [异常表](errors.md#hierarchy) |
 | `UnresolvedReferenceError` | 同上 | **预留**：未解析类型引用/延迟桩分支 | 内部可达路径：仅持 `CompiledSchema` 且类已被 GC 回收时 `_parse_raw`/嵌套 StructRef 抛出；公开语法不能声明前向引用（DEC-11 待决） | [异常表](errors.md#hierarchy) |
-| `GenericConstructError` | 同上 | 回调普通异常/签名错（含无法识别的子类和 BaseException）、RawCopy 缺键、部分消费者包装 | 不等于“仅回调”；⚠️ 原始异常只在消息文本，`__cause__`/`__context__` 为 `None` | [异常表](errors.md#hierarchy) |
+| `GenericConstructError` | 同上 | 用户代码普通异常/签名错（回调或值归一化协议内；User 类）、RawCopy 缺键、部分消费者包装 | 不等于“仅回调”；`__cause__` 为原异常，`call_site` 标识调用点 | [异常表](errors.md#hierarchy) |
 | `FieldValueMissingError` | 同上 | build 时实例字段缺值/为 `None` | 错误时机=build 值使用点 | [异常表](errors.md#hierarchy) |
 | `IntegerError` | 同上 | BitsInteger/BytesInteger/VarInt/ZigZag 类型/范围/溢出错误 | 固定位宽整数不使用该类 | [异常表](errors.md#hierarchy) |
 | `PaddingError` | 同上 | bit 域非法 Padding pattern、PaddedString 过长、Aligned 运行期 modulus | `Aligned` 常量 <2 是 `CompilationError` | [异常表](errors.md#hierarchy) |
@@ -181,14 +181,14 @@
 | `StopFieldError` | 同上 | StopIf 的内部早停哨兵 | 正常被 Struct/GreedyRange 捕获；不应作为普通控制流使用 | [异常表](errors.md#hierarchy) |
 | `IndexFieldError` | 同上 | Index 在迭代上下文之外 | 当前实现显式报错，不返回 None | [异常表](errors.md#hierarchy) |
 | `StringError` | 同上 | 字符串编解码失败；`StringEncoded` 总是抛它 | 不支持编码名 → `CompilationError` | [异常表](errors.md#hierarchy) |
-| `ExplicitError` | 同上 | 用户回调显式抛出（仅精确类） | 仅精确类被 Select/Peek 透传；GreedyRange 会吞；⚠️ 用户子类按普通异常处理 | [控制流](errors.md#special-control-flow) |
-| `SelectError` | 同上 | Select 全部候选失败/空 Select | ⚠️ 消息/对象不含候选错误列表；`CancelParsing`、子类和 BaseException 都可能算候选失败 | [异常表](errors.md#hierarchy) |
+| `ExplicitError` | 同上 | 用户回调显式抛出（含用户子类） | Select/Peek/GreedyRange 透传、不重试；类型/消息保留 | [控制流](errors.md#special-control-flow) |
+| `SelectError` | 同上 | Select 全部候选以 DataMismatch 失败/空 Select | `candidates` 候选链（序号/类别/path/消息/cause）；Control/Host/User/Program 不作为候选失败 | [异常表](errors.md#hierarchy) |
 | `StringEncoded` | `StringEncoded(subcon=None, encoding=None)`（函数，非异常类） | **总是** raise `StringError` | **兼容/已弃用**；改用具体字符串构造器或 Adapter | [StringEncoded](errors.md#stringencoded) |
 | `ConstError` | 异常类 | Const parse 不等；build 非 None 且不等 | `None` 构建由节点补常量 | [异常表](errors.md#hierarchy) |
 | `CheckError` | 同上 | Check 表达式为 0（parse/build） | 非零通过；无字节 | [异常表](errors.md#hierarchy) |
 | `ChecksumError` | 同上 | Checksum 不匹配、区间越界、源非 bytes 等 | build 重算并忽略实例校验值 | [异常表](errors.md#hierarchy) |
 | `TerminatedError` | 同上 | Terminated parse 有剩余字节 | EOF 正好通过 | [异常表](errors.md#hierarchy) |
-| `CancelParsing` | 同上 | 用户代码主动取消解析（仅精确类） | 仅精确类在 parse 顶层返回 `None`；build 顶层传播；Select/Peek 吞而继续/返回 None；⚠️ 子类/BaseException 无此语义 | [控制流](errors.md#special-control-flow) |
+| `CancelParsing` | 同上 | 用户代码主动取消解析（含用户子类） | parse 顶层返回 `None`；build 顶层传播；Select/Peek/GreedyRange 透传不重试 | [控制流](errors.md#special-control-flow) |
 | `MappingError` | 同上 | Enum/FlagsEnum 未知 label、Mapping 无映射 | Enum parse 未知 int 不抛 | [异常表](errors.md#hierarchy) |
 | `ValidationError` | 同上 | OneOf/NoneOf 失败；Validator 的 `_decode` 直接调用返回假 | 嵌入 Struct 的 Validator 错会被包成 `GenericConstructError`；CheckError 是另一条断言路径 | [异常表](errors.md#hierarchy) |
 | `UnionError` | 同上 | Union build 无匹配/非 dict；parsefrom 下标越界 | parsefrom 表达式是 `CompilationError` | [异常表](errors.md#hierarchy) |

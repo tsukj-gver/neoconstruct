@@ -13,13 +13,13 @@ class Packet(StructMixin):
     n: int = field(Int8ub)
     payload: bytes = field(Bytes(n))
 
-pkt = Packet.parse(b"\x02ab")   # 类方法；输入必须是 bytes
+pkt = Packet.parse(b"\x02ab")   # 类方法；输入为 bytes-like，归一化为精确 bytes
 raw = pkt.build()               # 实例方法；返回 bytes
 ```
 
 | 入口 | 签名 | 返回 | 约束 |
 |---|---|---|---|
-| `StructMixin.parse` | `Class.parse(data)` | 本类实例 | `data` 必须是精确的 `bytes`（`bytearray` / `memoryview` / `str` / `None` → `TypeError`）；解析失败抛 `ConstructError` 子类 |
+| `StructMixin.parse` | `Class.parse(data)` | 本类实例 | `data` 接受 bytes-like（`bytes`/`bytearray`/`memoryview`/定义 `__bytes__`/`__buffer__` 的对象），在入口归一化为精确 `bytes`；`str`/`None`/非 bytes-like → `TypeError`；解析失败抛 `ConstructError` 子类 |
 | `StructMixin.build` | `instance.build()` | `bytes` | 只读取实例字段；失败抛 `ConstructError` 子类；不调用 `__post_init__` |
 
 `parse` / `build` 不接受 context、stream 或额外 keyword。`StructMixin.parse(data, **kw)` 不是支持的签名。
@@ -138,7 +138,7 @@ class Msg(StructMixin):
 
 ### `parse(data)`
 
-1. 直接从 `bytes` 建立内存流（不复制、不修改输入）。
+1. 把 bytes-like 输入归一化为精确 `bytes`（精确 `bytes` 不复制、不修改输入），建立内存流。
 2. 按字段顺序执行；每个字段的路径段压入错误路径。
 3. `RW` / `RO` 字段写入实例；`WO` 字段丢弃结果；普通 dataclass 字段不走二进制。
 4. 若类定义了 `__post_init__`，**在全部字段填充后**调用一次无参 `__post_init__()`。
@@ -161,8 +161,8 @@ class Msg(StructMixin):
 
 - 当前只在 **parse** 后由内核调用（**无参**）；正常 `__init__` 也会按 dataclass 规则调用它。带 `InitVar` 或必需参数的 `__post_init__`（含 `staticmethod`/`classmethod`）在类定义期以带原因的 `CompilationError` 拒绝；带默认值参数或 `*args`/`**kwargs` 的形式可用。当前没有 `InitVar` 传参的公开路径。
 - 此时字段已全部写入实例（RW/RO 值，不含 WO）。可读取这些字段计算普通派生字段。
-- **只有精确的 `CancelParsing` / `ExplicitError` 类**遵循控制流语义：`CancelParsing` 在顶层 `parse` 返回 `None`（不是实例）；`ExplicitError` 类型和消息保留并向上传播。它们的用户子类，以及 `KeyboardInterrupt`/`SystemExit` 等 BaseException，会被当普通异常包成 `GenericConstructError`；见 [known-issues.md](known-issues.md#exceptions) 和 [errors.md](errors.md#special-control-flow)。
-- `__post_init__` 抛普通异常（如 `ValueError`）：包装成 `GenericConstructError`，消息包含 `__post_init__ raised: ...`，`path` 指向当前结构实例（根结构为 `root`）。
+- `CancelParsing` / `ExplicitError`（含用户子类）遵循控制流语义：`CancelParsing` 在顶层 `parse` 返回 `None`（不是实例）；`ExplicitError` 类型和消息保留并向上传播。`KeyboardInterrupt`/`SystemExit` 等非 `Exception` 的 `BaseException` 原样传播；普通异常包成带 `__cause__`/`call_site="post_init"` 的 `GenericConstructError`。见 [errors.md](errors.md#special-control-flow)。
+- `__post_init__` 抛普通异常（如 `ValueError`）：包装成 `GenericConstructError`（`__cause__` 为原异常，`call_site="post_init"`），消息包含 `__post_init__ raised: ...`，`path` 指向当前结构实例（根结构为 `root`）。
 - `build()` 不重新调用该方法；直接修改实例后再 `build` 不会自动重新校验派生字段。
 
 测试：[test_edge_cases.py](../../tests/integration/test_edge_cases.py)、[test_struct_post_init_error_classification.py](../../tests/errors/test_struct_post_init_error_classification.py)。
