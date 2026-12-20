@@ -1270,6 +1270,9 @@ def _remove_lazy_stubs(cls):
             delattr(cls, method_name)
         except AttributeError:
             pass
+    # 桩已通过声明协议校验（_lazy_parse/_lazy_build 首行）：删除桩后直接绑快路径。
+    if cls.__dict__.get(_DECLARATION_VALIDATED_ATTR) is _DECLARATION_VALIDATED:
+        _bind_fast_path(cls)
 
 
 # ---------------------------------------------------------------------------
@@ -1339,29 +1342,11 @@ class StructMixin:
         声明契约：parse 绕过 ``__init__``，只调用无参 ``__post_init__()``。
         """
         # 声明协议校验快路径（内联 sentinel 检查，避免每次 parse 的函数调用开销）；
-        # miss 时走 _ensure_declaration_protocol 做完整校验并写标记。
+        # miss 时走 _ensure_declaration_protocol 做完整校验、写标记并把无检查的
+        # 快路径 parse/build 绑到类上（之后本方法不再被调用）。
         if cls.__dict__.get(_DECLARATION_VALIDATED_ATTR) is not _DECLARATION_VALIDATED:
             _ensure_declaration_protocol(cls)
-        schema = cls._construct_compiled
-        if schema is None:
-            raise ConstructError(
-                "{} 尚未完成编译（可能存在未解析的前向引用），"
-                "请确保所有被引用的类型已定义后再调用 parse".format(cls.__name__)
-            )
-        # BL-03b（L1 入口归一化，设计 §2.3）：Rust 侧只接收精确 bytes；其它
-        # bytes-like（bytearray/memoryview/__bytes__/buffer）在这里一次拷贝。
-        # 协议内的用户异常原样传播；类型不支持（str/int/…）抛 TypeError。
-        if type(data) is not bytes:
-            try:
-                data = to_bytes(data)
-            except Mismatch as exc:
-                raise TypeError(
-                    "{}.parse() expects bytes-like data, got {}. {}".format(
-                        cls.__name__, type(data).__name__, exc.reason
-                    )
-                ) from None
-        # Rust 内部直接构造实例，不再 cls(**raw_fields)
-        return schema._parse_raw(data)
+        return _fast_parse(cls, data)
 
     def build(self):
         """从本实例构造字节。
@@ -1377,12 +1362,50 @@ class StructMixin:
         # 声明协议校验快路径（同 parse：内联 sentinel 检查，miss 时完整校验）。
         if cls.__dict__.get(_DECLARATION_VALIDATED_ATTR) is not _DECLARATION_VALIDATED:
             _ensure_declaration_protocol(cls)
-        schema = cls._construct_compiled
-        if schema is None:
-            raise ConstructError(
-                "{} 尚未完成编译".format(cls.__name__)
+        return _fast_build(self)
+
+
+def _normalize_parse_data(cls, data):
+    """BL-03b（L1 入口归一化，设计 §2.3）：非精确 bytes 的 bytes-like 一次拷贝。
+
+    Rust 侧只接收精确 bytes；协议内的用户异常原样传播；类型不支持
+    （str/int/…）抛 ``TypeError``。仅在 ``type(data) is not bytes`` 时调用。
+    """
+    try:
+        return to_bytes(data)
+    except Mismatch as exc:
+        raise TypeError(
+            "{}.parse() expects bytes-like data, got {}. {}".format(
+                cls.__name__, type(data).__name__, exc.reason
             )
-        return schema._build_raw(self)
+        ) from None
+
+
+def _fast_parse(cls, data):
+    """已通过声明协议校验的类的 parse 快路径（无 sentinel 检查）。
+
+    首次成功校验后以 ``classmethod`` 绑到用户类上，语义与 ``StructMixin.parse``
+    校验通过后的部分完全一致（schema 未编译 → ConstructError；bytes-like 归一化）。
+    """
+    schema = cls._construct_compiled
+    if schema is None:
+        raise ConstructError(
+            "{} 尚未完成编译（可能存在未解析的前向引用），"
+            "请确保所有被引用的类型已定义后再调用 parse".format(cls.__name__)
+        )
+    if type(data) is not bytes:
+        data = _normalize_parse_data(cls, data)
+    # Rust 内部直接构造实例，不再 cls(**raw_fields)
+    return schema._parse_raw(data)
+
+
+def _fast_build(self):
+    """已通过声明协议校验的类的 build 快路径（无 sentinel 检查）。"""
+    cls = type(self)
+    schema = cls._construct_compiled
+    if schema is None:
+        raise ConstructError("{} 尚未完成编译".format(cls.__name__))
+    return schema._build_raw(self)
 
 
 # ---------------------------------------------------------------------------
@@ -1631,7 +1654,20 @@ def _ensure_declaration_protocol(cls):
     try:
         setattr(cls, _DECLARATION_VALIDATED_ATTR, _DECLARATION_VALIDATED)
     except AttributeError:  # pragma: no cover - 无 __dict__ 的类：退化为每次校验
-        pass
+        return
+    _bind_fast_path(cls)
+
+
+def _bind_fast_path(cls):
+    """把无 sentinel 检查的快路径绑到已校验的类上（parse 为 classmethod、
+    build 为实例方法），后续调用不再经过 StructMixin.parse/build 的校验分支。
+
+    不覆盖用户自己的 override：类体里定义了 parse/build（或仍是 lazy 桩）时
+    保留原样，走内联 sentinel 快路径。
+    """
+    if "parse" not in cls.__dict__ and "build" not in cls.__dict__:
+        cls.parse = classmethod(_fast_parse)
+        cls.build = _fast_build
 
 
 def _reject_dataclasses_field_shadowing(cls):

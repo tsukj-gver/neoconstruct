@@ -106,8 +106,10 @@ def test_lazy_stub_retry_compiles_and_removes_stubs(monkeypatch):
     assert parsed.x == 5
     assert attempts == ["Deferred", "Deferred"]
     assert Deferred._construct_compiled is not None
-    assert "parse" not in Deferred.__dict__
-    assert "build" not in Deferred.__dict__
+    # 延迟桩已删除：类上的 parse/build 不再是 _lazy_*；阶段 A 性能修复后
+    # 桩删除即绑定无声明检查的快路径（_fast_parse/_fast_build）。
+    assert Deferred.__dict__["parse"].__func__ is mixin._fast_parse
+    assert Deferred.__dict__["build"] is mixin._fast_build
     assert parsed.build() == b"\x05"
 
 

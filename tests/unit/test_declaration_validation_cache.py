@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 from neoconstruct import CompilationError, Int8ub, StructMixin, field
 from neoconstruct import _mixin
+from neoconstruct import _errors as neoconstruct_errors
 
 
 @dataclass
@@ -104,6 +105,10 @@ def test_hot_path_does_not_call_ensure_once_marked(monkeypatch):
         x: int = field(Int8ub)
 
     P.parse(b"\x01")
+    # 校验成功后无 sentinel 检查的快路径已绑到类上（parse=classmethod，build=实例方法）。
+    assert isinstance(P.__dict__["parse"], classmethod)
+    assert P.__dict__["parse"].__func__ is _mixin._fast_parse
+    assert P.__dict__["build"] is _mixin._fast_build
     calls = []
 
     def fail_if_called(cls):
@@ -114,6 +119,51 @@ def test_hot_path_does_not_call_ensure_once_marked(monkeypatch):
     assert P.parse(b"\x02").x == 2
     assert P(x=3).build() == b"\x03"
     assert calls == []
+
+
+def test_fast_path_keeps_bytes_like_and_type_error_semantics():
+    @dataclass
+    class P(StructMixin):
+        x: int = field(Int8ub)
+
+    P.parse(b"\x01")  # 绑定快路径
+    assert P.parse(bytearray(b"\x02")).x == 2
+    assert P.parse(memoryview(b"\x03")).x == 3
+    with pytest.raises(TypeError, match=r"P\.parse\(\) expects bytes-like data, got str"):
+        P.parse("x")
+    with pytest.raises(neoconstruct_errors.StreamError):
+        P.parse(b"")
+
+
+def test_unbound_structmixin_parse_still_works_after_binding():
+    @dataclass
+    class P(StructMixin):
+        x: int = field(Int8ub)
+
+    P.parse(b"\x01")
+    unbound_parse = StructMixin.__dict__["parse"].__func__
+    assert unbound_parse(P, b"\x05").x == 5
+    assert StructMixin.__dict__["build"](P(x=6)) == b"\x06"
+
+
+def test_user_override_of_parse_or_build_is_not_clobbered():
+    @dataclass
+    class P(StructMixin):
+        x: int = field(Int8ub)
+
+        @classmethod
+        def parse(cls, data):
+            return ("user", data)
+
+        def build(self):
+            return b"user"
+
+    assert P.parse(b"\x01") == ("user", b"\x01")
+    # 用户 override 未被校验/替换；通过 unbound 入口仍可完成校验并走正常路径。
+    unbound_parse = StructMixin.__dict__["parse"].__func__
+    assert unbound_parse(P, b"\x07").x == 7
+    assert P.__dict__["parse"].__func__ is not _mixin._fast_parse
+    assert P.__dict__["build"] is not _mixin._fast_build
 
 
 def test_validation_smoke_no_repeated_signature_work():
