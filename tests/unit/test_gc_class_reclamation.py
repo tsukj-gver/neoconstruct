@@ -1,7 +1,7 @@
 """BL-02 GC 生命周期回归：动态 StructMixin 类 / 计划强引用环可回收。
 
 旧实现：``CompiledSchema.cls``、``StructNode.cls``、``StructRefNode.cls`` 以及
-``StructRefNode.schema_cache`` 在 Rust 侧强持用户类 / 对端计划，与 Python 类的
+``StructRefNode`` 曾在 Rust 侧强持用户类 / 对端计划（现为弱类引用 + `Weak<Node>` 根缓存），与 Python 类的
 ``_construct_compiled`` 组成 GC 不可见强环；没有外部引用的动态类经多次
 ``gc.collect()`` 仍存活（AlignedStruct 批量生成、含 Adapter 的类同样泄漏）。
 

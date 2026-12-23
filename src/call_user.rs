@@ -219,6 +219,7 @@ impl ConstructError {
 ///
 /// `wrap` 只决定节点结构化包装（Python 类/消息/path），**不能改变类别**——
 /// `User` 恒为 [`ErrorCategory::User`]，不参与候选重试。
+#[inline]
 pub fn call_user_with<T>(
     py: Python<'_>,
     site: CallSite,

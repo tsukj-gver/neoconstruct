@@ -145,8 +145,19 @@ impl WeakClass {
 
     /// 升级为 owned 用户类引用；类已被回收时返回 `None`。
     pub fn upgrade<'py>(&self, py: Python<'py>) -> Option<Py<PyType>> {
-        let obj = self.weak.as_ref()?.upgrade(py)?;
-        obj.downcast_into::<PyType>().ok().map(|b| b.unbind())
+        Some(self.upgrade_bound(py)?.unbind())
+    }
+
+    /// 升级为 `Bound<PyType>`（热路径：不做 unbind/rebind 与重复类型检查）。
+    ///
+    /// `WeakClass::new` 只接受 `&Bound<PyType>`，弱引用目标恒为类型对象；用
+    /// `downcast_unchecked` 跳过 `PyType_Check`。仍 INCREF 保活：返回的 `Bound`
+    /// 存活期间类不会被回收（持 GIL，期间 GC 亦安全）。
+    #[inline]
+    pub fn upgrade_bound<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyType>> {
+        let bound = self.weak.as_ref()?.upgrade(py)?;
+        // SAFETY: 目标由 `new` 保证是 PyType（见文档）；downcast_unchecked 仅重解释。
+        Some(unsafe { bound.downcast_unchecked::<PyType>().to_owned() })
     }
 
     /// 升级为一个可 `name()`/`is_instance()` 的 `Bound<PyType>`（测试/调试访问器）。

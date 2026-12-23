@@ -603,6 +603,14 @@ fn extract_int<T>(obj: &Bound<'_, PyAny>, desc: &str, path: &Path) -> Result<T, 
 where
     T: TryFrom<i64>,
 {
+    // 热路径（精确 int）：一次 PyLong_CheckExact + 一次 PyLong_AsLongLong，不经过
+    // NormalizeError（大枚举）移动；越界/非精确再走慢路径。
+    if is_exact_int(obj) {
+        let n: i64 = obj
+            .extract() // boundary-allow(R-a): 前一行 is_exact_int 已保证精确 int（PyLong_CheckExact），extract 为 C 级，不执行用户协议
+            .map_err(|_| make_build_error(desc, obj, path))?; // boundary-allow(R-b): 精确 int 越界（pyo3 OverflowError 文本仅诊断）；make_build_error 对 repr 可抛错的值会返回 repr_user 的 User/Host 错误（如 10**5000 repr 超限 → GenericConstructError 带 cause），并非总返回 FormatFieldError
+        return n.try_into().map_err(|_| make_build_error(desc, obj, path));
+    }
     let n = int_value(obj, path).map_err(|e| e.or_else(|_| make_build_error(desc, obj, path)))?;
     n.try_into().map_err(|_| make_build_error(desc, obj, path))
 }

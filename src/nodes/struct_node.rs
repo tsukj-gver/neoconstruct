@@ -562,19 +562,25 @@ impl StructNode {
     }
 }
 
-/// build 方向读取实例属性（经 L7 `call_user`，回调点 `AttributeRead`）。
+/// build 方向读取实例属性（回调点 `AttributeRead`）。
 ///
-/// - 成功 → `Some(value)`（值可为 `None`，由调用方按值来源决定缺省补值）；
-/// - Python `AttributeError`（含用户 property 抛出的 AttributeError）≡ 缺值 → `None`；
+/// - 成功 → 属性值（`Bound`）；
+/// - Python `AttributeError`（含用户 property 抛出的 AttributeError）≡ 缺值 →
+///   **返回 `None` 单例**（调用方按值来源决定缺省补值：Instance → BuildValueMissing、
+///   Const/Default → 补常量/求值、Control/Conditional → 透传 None）；
 /// - 其余普通异常 → [`ConstructError::User`]（Generic，带 `__cause__`/`call_site`/path）；
 /// - `KeyboardInterrupt` / `SystemExit` 等 BaseException → Host 直通；
 /// - `ExplicitError` / `CancelParsing` 子类 → Control 保真。
+///
+/// 经 L7 唯一边界 `call_user_with(AttributeRead)`（AttributeRead 是显式回调站点，
+/// 不得在节点内直调 getattr 绕过）；成功路径返回 `Bound`（无 `Option` 嵌套）。
+#[inline]
 fn read_instance_attr<'py>(
     py: Python<'py>,
     obj: &Bound<'py, PyAny>,
     name: &Py<PyString>,
     path: &Path,
-) -> Result<Option<Bound<'py, PyAny>>, ConstructError> {
+) -> Result<Bound<'py, PyAny>, ConstructError> {
     let name_bound = name.bind(py);
     match call_user_with(
         py,
@@ -586,12 +592,12 @@ fn read_instance_attr<'py>(
             path: p.to_string(),
         },
     ) {
-        Ok(v) => Ok(Some(v)),
+        Ok(v) => Ok(v),
         // 用户 property / __getattribute__ 抛出的 AttributeError ≡ 缺值（统一语义）。
         Err(ConstructError::User { cause, .. })
             if cause.is_instance_of::<pyo3::exceptions::PyAttributeError>(py) =>
         {
-            Ok(None)
+            Ok(py.None().into_bound(py))
         }
         Err(e) => Err(e),
     }
@@ -608,23 +614,23 @@ impl Construct for StructNode {
         // 步骤 1：先把弱类引用 upgrade 为 owned 类引用（调用期间保活），再创建实例
         // （tp_new，实例自带空 __dict__）。
         // 若类已被回收（只剩计划引用，极罕见），返回结构化错误而非悬空指针/panic。
-        let cls = self
-            .cls
-            .upgrade(py)
-            .ok_or_else(|| ConstructError::UnresolvedReference {
-                message: format!(
-                    "class '{}' referenced by this schema is no longer alive \
+        let cls =
+            self.cls
+                .upgrade_bound(py)
+                .ok_or_else(|| ConstructError::UnresolvedReference {
+                    message: format!(
+                        "class '{}' referenced by this schema is no longer alive \
                      (weak reference was cleared)",
-                    self.cls.name()
-                ),
-            })?;
+                        self.cls.name()
+                    ),
+                })?;
         // 错误路径：实例创建失败时无 dict 需清理，Rust RAII 保证安全。
         // 实例创建可能执行用户代码（__new__ / __init_subclass__），经 L7 边界。
         let instance = call_user_with(
             py,
             CallSite::InstanceCreate,
             path,
-            || create_class(cls.bind(py)),
+            || create_class(&cls),
             |e, p| ConstructError::Generic {
                 message: format!("failed to create instance via tp_new: {}", e),
                 path: p.to_string(),
@@ -784,8 +790,8 @@ impl Construct for StructNode {
                     // 其余 getattr 错误经 L7 call_user（AttributeRead）分类传播
                     // （Host/Control 保真，普通异常为 User 带 __cause__）。
                     // 属性不存在（AttributeError）或值为 None 均为缺值。
-                    let v = match read_instance_attr(py, obj, field.name.py_name(), path)? {
-                        Some(v) if !v.is_none() => v,
+                    match read_instance_attr(py, obj, field.name.py_name(), path)? {
+                        v if !v.is_none() => v,
                         _ => {
                             let mut err = ConstructError::BuildValueMissing {
                                 field: field.name.rust_name().to_string(),
@@ -794,15 +800,14 @@ impl Construct for StructNode {
                             err.push_path_segment(field.name.rust_name());
                             return Err(err);
                         }
-                    };
-                    v
+                    }
                 }
                 ValueKind::Const(c) => {
                     // RW/RO 均取实例属性（校验留给节点）；None → 就地补编译期常量。
                     // 属性不存在 ≡ 缺省（RO 面 init=False 的从零实例无该属性）
                     // → 同样补常量（resolve 缺省补值语义对属性缺失的统一）。
                     match read_instance_attr(py, obj, field.name.py_name(), path)? {
-                        Some(v) if !v.is_none() => v,
+                        v if !v.is_none() => v,
                         _ => c.bind(py).to_owned().into_any(),
                     }
                 }
@@ -810,7 +815,7 @@ impl Construct for StructNode {
                     // None → 求值；非 None → 用显式值。属性不存在 ≡ 缺省
                     // （RO 面 init=False 的从零实例无该属性）→ 求值表达式。
                     match read_instance_attr(py, obj, field.name.py_name(), path)? {
-                        Some(v) if !v.is_none() => v,
+                        v if !v.is_none() => v,
                         _ => {
                             let n = crate::expr::eval_expr_int(p, ctx, py)?;
                             n.into_py(py).into_bound(py)
@@ -840,10 +845,7 @@ impl Construct for StructNode {
                     //   给节点 build，分支自治——Pass 分支不写字节；实值分支收到
                     //   None 由分支节点自然报错（防"改了条件没给值"的静默不一致）。
                     //   ctx 写透传值（含 None），与 parse 对称。
-                    match read_instance_attr(py, obj, field.name.py_name(), path)? {
-                        Some(v) => v,
-                        None => py.None().into_bound(py),
-                    }
+                    read_instance_attr(py, obj, field.name.py_name(), path)?
                 }
                 ValueKind::Index => ctx.index().into_py(py).into_bound(py),
             };

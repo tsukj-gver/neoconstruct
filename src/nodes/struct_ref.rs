@@ -18,7 +18,7 @@
 //!   Python 描述符中的强引用保持存活，见 `lifecycle` 模块说明）。
 //! - **运行时解析**：首次 `NodeA.parse(data)` 时，NodeB 已完成编译，
 //!   [`StructRefNode::resolve_schema`] 通过 `cls._construct_compiled` 获取 NodeB 产物。
-//! - **弱缓存**：`OnceLock<WeakPy>` 首次解析后缓存 schema 的弱引用（不是强根）；
+//! - **弱缓存**：`OnceLock<Weak<Node>>` 首次解析后缓存对方执行树根的 Rust 侧弱引用（不是强根，
 //!   schema 仍存活时后续调用复用，已回收时回退到类属性重新解析。
 //!
 //! ## parse 委托
@@ -30,7 +30,8 @@
 
 use crate::context::Context;
 use crate::error::ConstructError;
-use crate::lifecycle::{WeakClass, WeakPy};
+use crate::lifecycle::WeakClass;
+use crate::nodes::Node;
 use crate::path::Path;
 use crate::schema::CompiledSchema;
 use crate::stream::{BuildStream, ParseStream};
@@ -44,7 +45,7 @@ use super::{Construct, PyTraverseError, PyVisit};
 ///
 /// 存储类的**弱引用**（[`WeakClass`]），运行时 upgrade 后通过 `cls._construct_compiled`
 /// 动态获取对方的 [`CompiledSchema`]。首次解析后把 schema 的**弱引用**缓存到
-/// `schema_cache`（不是强根；schema 回收后回退类属性解析）。
+/// `root_cache`（`Weak<Node>`，不是强根；schema 回收后回退类属性解析）。
 ///
 /// # parse 行为
 ///
@@ -76,12 +77,14 @@ pub struct StructRefNode {
     /// BL-02：节点不持类强引用。类仍被外层类的 `_cached_descriptors`（描述符树）
     /// 保活；没有外部引用时类可被 Python 回收，计划随之释放。
     cls: WeakClass,
-    /// 对方 [`CompiledSchema`] 的**弱**缓存（首次 parse/build 时填充）。
+    /// 对方执行树根节点的 **Rust 侧弱缓存**（`Weak<Node>`，首次 parse/build 填充）。
     ///
-    /// `OnceLock` 提供线程安全的"一次写入"语义；缓存存的是弱引用，不成为强根，
-    /// 也不会与对端计划/类形成 GC 不可见强环。schema 被回收后 upgrade 返回 None，
-    /// `resolve_schema` 回退到 `cls._construct_compiled`。
-    schema_cache: OnceLock<WeakPy>,
+    /// `CompiledSchema.root` 以 `Arc<Node>` 持有执行树；这里只存 `Arc::downgrade`：
+    /// 不是强根、不是 Python 引用（无需 GC traverse），schema 被回收后
+    /// `Arc::upgrade` 失败，`resolve_root` 回退到 `cls._construct_compiled` 重新解析。
+    /// 命中时直接拿 `Arc<Node>` 调 `root.parse/build`，省去 Python weakref 升级与
+    /// `PyRef<CompiledSchema>` 借用。
+    root_cache: OnceLock<std::sync::Weak<Node>>,
 }
 
 impl StructRefNode {
@@ -102,7 +105,7 @@ impl StructRefNode {
         }
         Self {
             cls: cls_weak,
-            schema_cache: OnceLock::new(),
+            root_cache: OnceLock::new(),
         }
     }
 
@@ -112,26 +115,22 @@ impl StructRefNode {
         &self.cls
     }
 
-    /// 运行时动态解析对方的 [`CompiledSchema`]。
+    /// 运行时解析对方的执行树根（`Arc<Node>`，调用期间保活）。
     ///
-    /// 优先从 `schema_cache` 读取弱引用并 upgrade（命中则直接返回）；缓存未命中/
-    /// 已失效时 upgrade 弱类引用并通过 `cls._construct_compiled` 获取，随后把
-    /// schema 的弱引用写入缓存。
+    /// 1. `root_cache` 命中（`Arc::upgrade`）→ 直接返回；
+    /// 2. 未命中/已失效 → upgrade 弱类引用，读 `cls.tp_dict["_construct_compiled"]`
+    ///    （不触发用户 `__getattribute__`），取其 `root_arc()` 并把 `Arc::downgrade`
+    ///    写入缓存。
     ///
     /// # 错误
     ///
-    /// - [`ConstructError::UnresolvedReference`]：对方类未编译
-    ///   （`_construct_compiled` 为 `None` 或属性不存在或类型错误）。
-    fn resolve_schema<'py>(&self, py: Python<'py>) -> Result<Py<CompiledSchema>, ConstructError> {
-        // 1. 弱缓存命中：schema 仍被类（或调用方）强持时复用；已回收则继续解析。
-        if let Some(cached) = self.schema_cache.get() {
-            if let Some(obj) = cached.upgrade(py) {
-                if let Ok(schema) = obj.extract::<Py<CompiledSchema>>() {
-                    return Ok(schema);
-                }
+    /// - [`ConstructError::UnresolvedReference`]：对方类未编译 / 已回收。
+    fn resolve_root(&self, py: Python<'_>) -> Result<std::sync::Arc<Node>, ConstructError> {
+        if let Some(cached) = self.root_cache.get() {
+            if let Some(root) = cached.upgrade() {
+                return Ok(root);
             }
         }
-
         // 2. 弱类引用 upgrade：类已被回收（只剩计划引用）→ 结构化错误，不悬空。
         let cls_name = self.cls.name().to_string();
         let cls = self
@@ -191,41 +190,30 @@ impl StructRefNode {
         }
 
         // pyclass downcast（类型检查，不执行协议）；失败文本保留 PyErr。
-        let schema: Py<CompiledSchema> = compiled
-            .downcast::<CompiledSchema>()
+        let schema: Bound<'_, CompiledSchema> = compiled
+            .clone()
+            .downcast_into::<CompiledSchema>()
             .map_err(|e| ConstructError::UnresolvedReference {
                 message: format!(
                     "'_construct_compiled' of class '{}' is not a CompiledSchema: {}",
                     cls_name, e
                 ),
-            })?
-            .clone()
-            .unbind();
-
-        // 3. 只缓存弱引用（OnceLock::set 失败说明并发已被填充，无碍）。
-        //    schema 被回收后缓存 upgrade 返回 None，回到步骤 2 重新解析。
-        if let Ok(weak) = WeakPy::new(py, compiled.as_any()) {
-            let _ = self.schema_cache.set(weak);
-        }
-        Ok(schema)
+            })?;
+        // 借用 CompiledSchema 取 root 的 Arc 克隆（调用期间保活执行树），缓存其弱引用。
+        let root = schema.borrow().root_arc();
+        let _ = self.root_cache.set(std::sync::Arc::downgrade(&root));
+        Ok(root)
     }
 }
 
 impl StructRefNode {
-    /// GC traverse：访问弱类引用持有的 weakref 对象与弱 schema 缓存对象。
-    ///
-    /// 二者都是本节点 own 的普通 Python 对象（不是被弱引用的目标类/schema），
-    /// 必须 visit 才能让 GC 正确计算引用计数；目标本身按弱引用语义不计强边。
+    /// GC traverse：访问弱类引用持有的 weakref 对象。`root_cache` 是 Rust 侧
+    /// `Weak<Node>`（不是 Python 引用），无需 traverse。
     pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
-        let Self { cls, schema_cache } = self;
-        cls.visit_py(visit)?;
-        if let Some(weak) = schema_cache.get() {
-            weak.visit_py(visit)?;
-        }
-        Ok(())
+        let Self { cls, root_cache: _ } = self;
+        cls.visit_py(visit)
     }
 }
-
 impl Construct for StructRefNode {
     fn parse<'py>(
         &self,
@@ -234,9 +222,8 @@ impl Construct for StructRefNode {
         ctx: &mut Context<'py>,
         path: &mut Path,
     ) -> Result<Py<PyAny>, ConstructError> {
-        let schema = self.resolve_schema(py)?;
-        let schema_bound = schema.bind(py);
-        let root = schema_bound.get().root();
+        let root = self.resolve_root(py)?;
+        let root: &Node = &root;
 
         // 当内层结构含表达式时，创建 child context 隔离 dict/expr_values，
         // 避免内层表达式污染外层的 context（expr_values、PyDict 字段）。
@@ -262,9 +249,8 @@ impl Construct for StructRefNode {
         ctx: &mut Context<'_>,
         path: &mut Path,
     ) -> Result<(), ConstructError> {
-        let schema = self.resolve_schema(py)?;
-        let schema_bound = schema.bind(py);
-        let root = schema_bound.get().root();
+        let root = self.resolve_root(py)?;
+        let root: &Node = &root;
 
         // 同 parse 方向，内层含表达式时创建 child context。
         let inner_has_expr = root.has_expressions();
@@ -699,8 +685,8 @@ class {name}:
     // ======================================================================
 
     #[test]
-    fn schema_cache_avoids_repeated_lookup() {
-        // 首次 resolve_schema 后弱缓存命中：在 schema 仍被调用方强持的前提下，
+    fn root_cache_avoids_repeated_lookup() {
+        // 首次 resolve_root 后弱缓存命中：在 schema 仍被调用方强持的前提下，
         // 删除 _construct_compiled 属性后再次 parse 仍应成功（用弱缓存 upgrade）。
         with_py(|py| {
             let inner_cls = define_test_class(py, "Cached", &["x"]);

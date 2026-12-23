@@ -65,12 +65,12 @@ use pyo3::types::{PyAny, PyBytes, PyType};
 ///
 /// `CompiledSchema` 是 frozen pyclass，内部 [`Node`] 不可变，可被多线程安全共享
 /// （在 GIL 约束下）。parse/build 调用无副作用，可并发。
-// `weakref`：允许 `StructRefNode.schema_cache` 以 WeakPy 弱缓存本句柄（不成为强根）。
+// `weakref`：允许调用方（含测试）对本句柄建弱引用；`StructRefNode` 现以 `Weak<Node>` 缓存执行树根（不成为强根）。
 #[pyclass(frozen, name = "CompiledSchema", module = "neoconstruct", weakref)]
 #[derive(Debug)]
 pub struct CompiledSchema {
     /// 执行树根节点（通常是 [`Node::Struct`]）。
-    root: Node,
+    root: std::sync::Arc<Node>,
     /// 缓存：根 StructNode 是否含表达式（创建时计算一次）。
     ///
     /// 决定 `_build_raw` 入口使用 `Context::new_root`（有表达式）还是
@@ -123,7 +123,7 @@ impl CompiledSchema {
             None
         };
         Self {
-            root,
+            root: std::sync::Arc::new(root),
             has_expressions,
             static_size,
             init_defaults,
@@ -136,6 +136,15 @@ impl CompiledSchema {
     /// 递归遍历以处理嵌套结构。
     pub fn root(&self) -> &Node {
         &self.root
+    }
+
+    /// 执行树根的共享句柄（`StructRefNode` 以 `Weak<Node>` 缓存，命中时直接
+    /// `Arc::upgrade`，不再经 Python weakref 与 `PyRef` 借用）。
+    ///
+    /// `Arc` 只在 Rust 侧共享：强引用存在期间节点树（含其 owning Py 引用）存活，
+    /// 不改变 GC 可见性——`CompiledSchema::__traverse__` 仍访问同一棵树。
+    pub fn root_arc(&self) -> std::sync::Arc<Node> {
+        std::sync::Arc::clone(&self.root)
     }
 
     /// 判断根节点（StructNode）是否含有表达式字段。
