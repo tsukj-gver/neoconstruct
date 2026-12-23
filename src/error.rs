@@ -582,10 +582,15 @@ pub struct CandidateFailure {
     pub index: usize,
     /// 候选失败的错误类别（链中只会是 DataMismatch）。
     pub category: ErrorCategory,
-    /// 候选失败的路径。
-    pub path: String,
-    /// 候选失败的原始错误（完整保留，含原因链）。
+    /// 候选失败的原始错误（完整保留，含原因链；path 由其 `path()` 派生，不再复制）。
     pub error: Box<ConstructError>,
+}
+
+impl CandidateFailure {
+    /// 候选失败的路径（派生自原始错误；编译期错误无 path 时为空串）。
+    pub fn path(&self) -> &str {
+        self.error.path().unwrap_or("")
+    }
 }
 
 impl std::fmt::Display for CandidateFailure {
@@ -593,7 +598,10 @@ impl std::fmt::Display for CandidateFailure {
         write!(
             f,
             "[{}] {} at {}: {}",
-            self.index, self.category, self.path, self.error
+            self.index,
+            self.category,
+            self.path(),
+            self.error
         )
     }
 }

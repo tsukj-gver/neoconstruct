@@ -253,7 +253,8 @@ def _const_value(value):
     """
     import enum
 
-    while isinstance(value, enum.Enum):
+    # 基于真实类型判定，不读实例 __class__（伪装 Enum 的对象不能冒充成员）。
+    while issubclass(type(value), enum.Enum):
         value = value.value
     cls = type(value)
     if cls in (int, float, str, bytes, bool, type(None), list, tuple, dict):

@@ -204,6 +204,18 @@ def test_to_int_int_subclass_becomes_exact_int():
         assert type(result) is int and result == int(value)
 
 
+def test_to_int_int_subclass_follows_operator_index_semantics():
+    """int 子类快路径与 ``operator.index`` 语义一致：CPython 对 int 子类直接走
+    nb_index 槽（不调用 Python 层覆写的 __index__），结果为精确 int。"""
+
+    class WeirdInt(int):
+        def __index__(self):
+            raise AssertionError("not consulted by operator.index for int subclasses")
+
+    assert to_int(WeirdInt(1)) == 1 and type(to_int(WeirdInt(1))) is int
+    assert operator.index(WeirdInt(1)) == 1  # 基线对照：与内置行为一致
+
+
 def test_to_int_mismatch_is_not_a_user_exception_subclass():
     # Mismatch 不得与任何用户/控制流/宿主异常层次重叠。
     for cls in (ValueError, TypeError, KeyboardInterrupt, SystemExit, ExplicitError, CancelParsing):
@@ -302,6 +314,20 @@ def test_to_float_custom_protocol_overflow_like_exceptions_still_propagate(kind)
     with pytest.raises(type(exc)) as exc_info:
         to_float(BadIndex())
     assert exc_info.value is exc
+
+
+def test_to_float_int_and_float_subclasses_use_overridden_dunder_float():
+    class IntSub(int):
+        def __float__(self):
+            return 2.5
+
+    class FloatSub(float):
+        def __float__(self):
+            return 3.5
+
+    assert to_float(IntSub(1)) == 2.5 and type(to_float(IntSub(1))) is float
+    assert to_float(FloatSub(1.0)) == 3.5
+    assert to_float(IntSub(4)) == 2.5  # 不走 __index__
 
 
 def test_to_float_custom_overflow_error_propagates_unchanged():
@@ -453,6 +479,24 @@ def test_to_sequence_list_or_tuple_subclass_materializes_to_exact_list():
 
     assert type(to_sequence(MyList([1, 2]))) is list and to_sequence(MyList([1, 2])) == [1, 2]
     assert type(to_sequence(MyTuple((3,)))) is list and to_sequence(MyTuple((3,))) == [3]
+
+
+def test_to_bytes_subclass_uses_dunder_bytes():
+    class BytesSub(bytes):
+        def __bytes__(self):
+            return b"overridden"
+
+    assert to_bytes(BytesSub(b"x")) == b"overridden"
+
+
+def test_to_sequence_builtin_iterables_keep_mismatch_not_typeerror():
+    """内置不可迭代类型仍走 __iter__ 存在性检查 → Mismatch（不是 list() 的 TypeError）。"""
+    for value in (1, None, True, object.__new__(object)):
+        with pytest.raises(Mismatch):
+            to_sequence(value)
+    assert to_sequence(range(3)) == [0, 1, 2]
+    assert to_sequence(map(int, "12")) == [1, 2]
+    assert sorted(to_sequence(zip("ab", "cd"))) == [("a", "c"), ("b", "d")]
 
 
 def test_to_sequence_unsupported_type_raises_mismatch():
@@ -638,6 +682,67 @@ def test_to_bool_without_truth_protocol_is_python_type_error_not_mismatch():
     with pytest.raises(TypeError) as exc_info:
         to_bool(NoBool())
     assert not isinstance(exc_info.value, Mismatch)
+
+
+# ---------------------------------------------------------------------------
+# __class__ 伪装：快路径必须基于真实类型，不读实例 __class__
+# ---------------------------------------------------------------------------
+
+
+class FakeInt:
+    __class__ = int
+
+
+class FakeFloat:
+    __class__ = float
+
+
+class FakeBytes:
+    __class__ = bytes
+
+
+class FakeEnum:
+    __class__ = IntKind
+
+
+@pytest.mark.parametrize(
+    ("func", "spoof", "contract"),
+    [
+        (to_int, FakeInt(), "Int"),
+        (to_float, FakeInt(), "Float"),
+        (to_float, FakeFloat(), "Float"),
+        (to_bytes, FakeBytes(), "Bytes"),
+        (enum_value, FakeInt(), "EnumValue"),
+        (enum_value, FakeEnum(), "EnumValue"),
+    ],
+    ids=["to_int", "to_float:int", "to_float:float", "to_bytes", "enum_value:int", "enum_value:enum"],
+)
+def test_class_spoofing_does_not_enter_fast_paths(func, spoof, contract):
+    assert isinstance(spoof, type(spoof).__dict__["__class__"])  # isinstance 确实会被伪装
+    with pytest.raises(Mismatch) as exc_info:
+        func(spoof)
+    assert exc_info.value.contract == contract
+
+
+def test_enum_value_with_enum_cls_ignores_spoofed_class():
+    with pytest.raises(Mismatch):
+        enum_value(FakeEnum(), IntKind)
+
+
+def test_class_spoofing_in_public_api_is_data_mismatch_not_user():
+    import neoconstruct
+    from dataclasses import dataclass
+    from neoconstruct import Int8ub, StructMixin, field
+
+    @dataclass
+    class P(StructMixin):
+        x: int = field(Int8ub)
+
+    with pytest.raises(neoconstruct.ConstructError) as exc_info:
+        P(x=FakeInt()).build()
+    err = exc_info.value
+    assert getattr(err, "category", "data_mismatch") == "data_mismatch"
+    assert getattr(err, "call_site", None) is None
 
 
 # ---------------------------------------------------------------------------

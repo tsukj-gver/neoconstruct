@@ -25,8 +25,8 @@ use crate::path::Path;
 use pyo3::prelude::*;
 use pyo3::sync::GILOnceCell;
 use pyo3::types::{
-    PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyList, PyLong, PyMemoryView, PyString, PyTuple,
-    PyType,
+    PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyFrozenSet, PyList, PyLong, PyMemoryView,
+    PyModule, PySet, PyString, PyTuple, PyType,
 };
 use pyo3::PyTypeInfo;
 use std::borrow::Cow;
@@ -557,6 +557,90 @@ fn normalize_handles(py: Python<'_>) -> Option<&'static NormalizeHandles> {
         .as_ref()
 }
 
+/// 精确内置类型枚举（`type(obj) is X`，一次指针比较；**不含子类**）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExactBuiltin {
+    Int,
+    Bool,
+    Float,
+    Str,
+    Bytes,
+    ByteArray,
+    MemoryView,
+    NoneType,
+    List,
+    Tuple,
+    Dict,
+    Set,
+    FrozenSet,
+}
+
+/// 识别精确内置类型；子类 / 自定义类返回 `None`（不得在 Rust 侧探测其协议）。
+fn exact_builtin(obj: &Bound<'_, PyAny>) -> Option<ExactBuiltin> {
+    let py = obj.py();
+    let ty = obj.get_type();
+    macro_rules! chk {
+        ($t:ty, $v:expr) => {
+            if ty.is(&<$t as PyTypeInfo>::type_object_bound(py)) {
+                return Some($v);
+            }
+        };
+    }
+    // bool 必须先于 int 检查（bool 是 int 子类，但 `type(True) is bool`，不是精确 int）。
+    chk!(PyBool, ExactBuiltin::Bool);
+    chk!(PyLong, ExactBuiltin::Int);
+    chk!(PyFloat, ExactBuiltin::Float);
+    chk!(PyString, ExactBuiltin::Str);
+    chk!(PyBytes, ExactBuiltin::Bytes);
+    chk!(PyByteArray, ExactBuiltin::ByteArray);
+    chk!(PyMemoryView, ExactBuiltin::MemoryView);
+    chk!(PyList, ExactBuiltin::List);
+    chk!(PyTuple, ExactBuiltin::Tuple);
+    chk!(PyDict, ExactBuiltin::Dict);
+    chk!(PySet, ExactBuiltin::Set);
+    chk!(PyFrozenSet, ExactBuiltin::FrozenSet);
+    if obj.is_none() {
+        return Some(ExactBuiltin::NoneType);
+    }
+    None
+}
+
+/// 负向精确内置快路径：按 `_normalize.py` 契约，该 kind 对此精确内置类型**必然**
+/// 不支持时直接返回 Mismatch 原因文本（与 Python helper 逐字一致），不调用 helper。
+///
+/// 只对精确内置类型生效；子类 / 自定义对象一律返回 `None`（交给 Python 执行协议）。
+/// 无法静态判定（例如 Bool 对任何对象都可 `bool(v)`）时返回 `None`。
+fn exact_builtin_mismatch(kind: NormalizeKind, b: ExactBuiltin) -> Option<&'static str> {
+    use ExactBuiltin::*;
+    match (kind, b) {
+        // Int：精确 int / bool（operator.index(True)=1）可成功；其它精确内置无 __index__。
+        (NormalizeKind::Int, Int | Bool) => None,
+        (NormalizeKind::Int, _) => Some("type defines no __index__ (use int(x) explicitly)"),
+        // Float：精确 float / int（含 bool）可成功；其它精确内置既无 __float__ 也无 __index__。
+        (NormalizeKind::Float, Float | Int | Bool) => None,
+        (NormalizeKind::Float, _) => Some("type defines neither __float__ nor __index__ (use float(x) explicitly)"),
+        // Bytes：精确 bytes/bytearray/memoryview 可成功；其它精确内置无 __bytes__/__buffer__/buffer。
+        (NormalizeKind::Bytes, Bytes | ByteArray | MemoryView) => None,
+        (NormalizeKind::Bytes, _) => Some("type defines no __bytes__/__buffer__ and exposes no buffer protocol"),
+        // Sequence：精确 list/tuple 可成功；str/bytes/bytearray/memoryview/dict 被明确排除；其它无 __iter__。
+        (NormalizeKind::Sequence, List | Tuple | Set | FrozenSet) => None,
+        (NormalizeKind::Sequence, Str | Bytes | ByteArray | MemoryView | Dict) => {
+            Some("str/bytes/dict (or subclasses) are not accepted as a value sequence (pass a list/tuple)")
+        }
+        (NormalizeKind::Sequence, _) => Some("type defines no __iter__ (pass a list/tuple)"),
+        // Mapping：仅精确 dict 直接成功；其它精确内置不是 dict 亦无 keys/__getitem__。
+        (NormalizeKind::Mapping, Dict) => None,
+        (NormalizeKind::Mapping, _) => Some("type is not a dict and defines no keys/__getitem__ mapping protocol"),
+        // EnumValue：精确标量原样返回；容器/集合不是标量也无 __index__。
+        (NormalizeKind::EnumValue, Int | Bool | Float | Str | Bytes | NoneType) => None,
+        (NormalizeKind::EnumValue, _) => Some("type is neither an exact builtin scalar, an Enum member, nor int-like"),
+        // Bool：任何精确内置都可比 bool(v)；不做负向判定。
+        (NormalizeKind::Bool, _) => None,
+        // Repr：repr 对任何对象都有定义。
+        (NormalizeKind::Repr, _) => None,
+    }
+}
+
 /// L7 ② `normalize` 门：调用 `neoconstruct._normalize.<fn>(obj)`（句柄已缓存）。
 ///
 /// 调用经 `call_user_with(CallSite::ValueNormalize)`：归一化器抛出的一切异常先按
@@ -568,6 +652,10 @@ pub fn normalize(
     obj: &Bound<'_, PyAny>,
     path: &Path,
 ) -> Result<Py<PyAny>, NormalizeError> {
+    // 负向精确内置快路径：契约必然不支持 → 直接 Mismatch（不经 Python helper）。
+    if let Some(reason) = exact_builtin(obj).and_then(|b| exact_builtin_mismatch(kind, b)) {
+        return Err(NormalizeError::Mismatch(reason.to_string()));
+    }
     let Some(handles) = normalize_handles(py) else {
         // 包不可导入：无法归一化。按类型不支持处理（DataMismatch），不 panic。
         return Err(NormalizeError::Mismatch(format!(
@@ -575,9 +663,7 @@ pub fn normalize(
             kind.contract()
         )));
     };
-    let fns = &handles.fns;
-    let func = fns[NormalizeHandles::index(kind)].bind(py);
-    let mismatch = handles.mismatch.clone_ref(py);
+    let func = handles.fns[NormalizeHandles::index(kind)].bind(py);
     let result = call_user_with(
         py,
         CallSite::ValueNormalize,
@@ -590,9 +676,17 @@ pub fn normalize(
     );
     match result {
         Ok(v) => Ok(v),
-        Err(ConstructError::User { cause, .. })
-            if cause.is_instance_bound(py, mismatch.bind(py)) =>
-        {
+        Err(ConstructError::User { site, cause, error }) => {
+            // 仅在错误分支借用 Mismatch 类（成功路径无 clone_ref）；非 Mismatch 时原样
+            // 重组同一 User 错误（message/cause 不变）。
+            let mismatch = handles.mismatch.bind(py);
+            if !cause.is_instance_bound(py, mismatch) {
+                return Err(NormalizeError::Classified(ConstructError::User {
+                    site,
+                    cause,
+                    error,
+                }));
+            }
             let reason = cause
                 .value_bound(py)
                 .getattr("reason")
@@ -606,11 +700,38 @@ pub fn normalize(
 }
 
 /// 诊断 `repr`（经 ② 门，`safe_repr`）：失败即错误（Host / Control / User），不吞。
+///
+/// 快路径：**精确内置标量**（int/float/bool/str/bytes/bytearray/memoryview/NoneType）的
+/// `repr` 是 C 级实现、无用户代码，直接在 L7 内 `repr()`；用户对象与子类仍经 Python
+/// `safe_repr` 与分类。两种路径文本逐字一致（都是 `repr(value)`）。
 pub fn repr_user(
     py: Python<'_>,
     obj: &Bound<'_, PyAny>,
     path: &Path,
 ) -> Result<String, ConstructError> {
+    let scalar_repr = matches!(
+        exact_builtin(obj),
+        Some(ExactBuiltin::Int)
+            | Some(ExactBuiltin::Bool)
+            | Some(ExactBuiltin::Float)
+            | Some(ExactBuiltin::Str)
+            | Some(ExactBuiltin::Bytes)
+            | Some(ExactBuiltin::ByteArray)
+            | Some(ExactBuiltin::MemoryView)
+            | Some(ExactBuiltin::NoneType)
+    );
+    if scalar_repr {
+        // 精确内置标量：repr 通常为 C 实现且不会抛出；但**并非不可能失败**
+        // （如 int 超过 sys.get_int_max_str_digits() 时 repr 合法抛 ValueError）。
+        // 快路径失败不得当成 Invariant 吞掉：回退到 normalize(Repr) 的分类路径，
+        // 由 Python safe_repr 重新触发同一异常并按 User / Host / Control 分类
+        // （保留 path / __cause__ / call_site）。
+        if let Ok(r) = obj.repr() {
+            if let Ok(s) = r.extract::<String>() {
+                return Ok(s);
+            }
+        }
+    }
     // 包不可导入（如未安装包的 cargo 单元测试环境）：Rust 不得自行 repr，退化为类型名。
     if normalize_handles(py).is_none() {
         return Ok(obj

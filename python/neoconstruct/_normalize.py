@@ -104,6 +104,8 @@ def _defines(cls, name):
     """``cls`` 的 MRO 上是否有类在自己的 ``__dict__`` 里定义了 ``name``。
 
     只读类型对象的 ``__dict__``，不触发描述符、不调用元类 ``__getattr__``。
+    不缓存：用户类可动态增删协议，缓存会改变语义；内置类型 MRO 很短，扫描
+    本身已快于带键的字典查找。
     """
     for klass in cls.__mro__:
         if name in klass.__dict__:
@@ -130,6 +132,11 @@ def to_int(value):
     """
     if type(value) is int:
         return value
+    # 快路径：int 子类（bool / IntEnum / 用户 int 子类）必然继承 __index__，
+    # 跳过 MRO 扫描；用户覆写的 __index__ 仍由 operator.index 执行，异常原样传播。
+    # 用 type(value) 判定而不读实例 __class__：伪装 __class__ = int 的对象不能入快路径。
+    if issubclass(type(value), int):
+        return _exact_int(value)
     if not _defines(type(value), "__index__"):
         raise Mismatch(value, "Int", "type defines no __index__ (use int(x) explicitly)")
     return _exact_int(value)
@@ -151,6 +158,10 @@ def to_float(value):
         return value
     if cls is int:
         return _builtin_float(value, value)
+    # 快路径：int / float 子类必然定义（可覆写的）__float__，语义同下方 __float__ 分支。
+    # 基于真实类型判定，不读实例 __class__。
+    if issubclass(cls, (int, float)):
+        return float(value)
     if _defines(cls, "__float__"):
         return float(value)
     if _defines(cls, "__index__"):
@@ -203,6 +214,9 @@ def to_bytes(value):
     cls = type(value)
     if cls is bytes:
         return value
+    if issubclass(cls, bytes):
+        # bytes 子类必然定义（可覆写的）__bytes__，语义同下方协议分支。
+        return bytes(value)
     if cls is bytearray or cls is memoryview:
         return bytes(value)
     if _defines(cls, "__bytes__") or _defines(cls, "__buffer__"):
@@ -285,12 +299,14 @@ def enum_value(value, enum_cls=None):
     :return: 精确内置值（``int`` / ``str`` / ``bytes`` / ``float`` / ``bool`` / ``None``）。
     :raises Mismatch: 类型不支持。
     """
-    if enum_cls is not None and isinstance(value, enum_cls):
-        value = value.value
     cls = type(value)
+    # 全部基于真实类型判定，不读实例 __class__（伪装对象不能冒充 Enum 成员/int）。
+    if enum_cls is not None and issubclass(cls, enum_cls):
+        value = value.value
+        cls = type(value)
     if cls in _EXACT_LOOKUP_TYPES:
         return value
-    if isinstance(value, enum.Enum):
+    if issubclass(cls, enum.Enum):
         value = value.value
         cls = type(value)
         if cls in _EXACT_LOOKUP_TYPES:
@@ -298,6 +314,9 @@ def enum_value(value, enum_cls=None):
         raise Mismatch(value, "EnumValue", "enum member value is not an exact builtin scalar")
     if issubclass(cls, str):
         return str(value)
+    # 快路径：int 子类（EnumInteger / 用户 int 子类）→ 精确 int，跳过 MRO 扫描。
+    if issubclass(cls, int):
+        return _exact_int(value)
     if _defines(cls, "__index__"):
         return _exact_int(value)
     raise Mismatch(value, "EnumValue", "type is neither an exact builtin scalar, an Enum member, nor int-like")

@@ -36,6 +36,7 @@ use crate::error::{CandidateFailure, ConstructError};
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
+use std::fmt::Write;
 
 use super::{Construct, PyTraverseError, PyVisit};
 use crate::nodes::Node;
@@ -106,14 +107,17 @@ fn select_error(
     path: &Path,
     candidates: Vec<CandidateFailure>,
 ) -> ConstructError {
+    // 直接写入同一 String：无 Vec<String> 中间分配；消息格式与历史逐字一致。
     let mut message = base_message;
     if !candidates.is_empty() {
-        let summary: Vec<String> = candidates.iter().map(|c| c.to_string()).collect();
-        message.push_str(&format!(
-            " ({} candidates: {})",
-            candidates.len(),
-            summary.join("; ")
-        ));
+        message.push_str(&format!(" ({} candidates: ", candidates.len()));
+        for (i, c) in candidates.iter().enumerate() {
+            if i > 0 {
+                message.push_str("; ");
+            }
+            let _ = write!(message, "{}", c);
+        }
+        message.push(')');
     }
     ConstructError::Select {
         message,
@@ -127,7 +131,6 @@ fn record_candidate(candidates: &mut Vec<CandidateFailure>, index: usize, e: Con
     candidates.push(CandidateFailure {
         index,
         category: e.category(),
-        path: e.path().unwrap_or("").to_string(),
         error: Box::new(e),
     });
 }
