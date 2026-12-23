@@ -49,7 +49,7 @@ class Child(Base): ...
 
 ### 1.6 Context 是只读快照，按名引用在编译期解析
 
-- `Adapter` 的 `context` 是只读 `MappingProxyType` 快照（`neoconstruct.ContextView`），所有路径形态一致、从不为 `None`；写入抛 `TypeError`。独立 `Adapter.parse/build` 时是 `dict(kw)`。
+- `Adapter` 的 `context` 是只读 `MappingProxyType` 快照（`neoconstruct.ContextView`），所有路径形态一致、从不为 `None`；写入抛 `TypeError`。Adapter 不支持独立 `parse`/`build`（无条件 `TypeError`）。
 - Adapter 收到的 `context` 是只读 `MappingProxyType` 快照（`ContextView`，四路径一致、从不为 `None`；写入抛 `TypeError`），内容即表达式读取的权威值；`context["x"] = 99` 直接抛 `TypeError`（经回调边界分类为 User）。`Select`/`Peek`/`GreedyRange` 候选失败会回滚 Context 副作用。与 Python construct 的可写共享 dict 是有意差异。
 - `Select`/`Peek`/`GreedyRange` 候选失败会回滚流与 Context 副作用（事务语义）；context 本身只读，不能作为事务状态载体。
 - `Probe(into=...)`、`Checksum(bytesfunc=...)` 的字段名在**编译期**解析：可引用宿主 Struct 的前序字段与当前 `Sequence`/`Union`/`FocusedSeq` 的局部字段；缺失、宿主与局部同名歧义、前向或 WO 字段在类定义时报 `CompilationError`；嵌套 Struct 的字段不能跨层按名引用。
@@ -220,7 +220,7 @@ crc: bytes = rfield(Checksum(Bytes(2), fn, start=body_start, end=body_end))
 | 表达式只能位于顶层；包装器内不生效 | `Prefixed`/`PrefixedArray`/`Bitwise`/`Hex`/`Sequence`/`Union` 分支/`FocusedSeq`，以及单消费者 `Select` 可继承外层字段；⚠️ `Enum`/`FlagsEnum`/`Mapping`/`OneOf`/`NoneOf`/`NamedTuple` 的 inner 当前丢表达式；`Union(parsefrom=表达式)` 不支持。 |
 | `field(..., context=...)` 只是保留参数、会被忽略 | 当前编译期明确抛 `CompilationError`。 |
 | BitStruct 未对齐会抛 `BitFieldError` | 当前映射/抛出 `StreamError`（消息说明 bit stream not byte-aligned）。 |
-| 描述符对象可直接 `d.parse(...)`/`d.build(...)` | 多数不行；请放进 `StructMixin` 子类（`Adapter` 仅当其 subcon 支持时才可独立）。 |
+| 描述符对象可直接 `d.parse(...)`/`d.build(...)` | 不行，包括 `Adapter`（独立调用无条件 `TypeError`）；请放进 `StructMixin` 子类的字段。 |
 | `ExplicitError` / `CancelParsing` 的任意子类都保持控制流语义 | 成立：按 `isinstance` 识别；`KeyboardInterrupt`/`SystemExit` 原样传播。 |
 | `SelectError` 会保留每个候选的错误 | 不会：默认只含 base message/`path`/类别，无 `candidates` 属性；非 DataMismatch 错误直接传播。要定位候选失败原因，单独运行该候选。 |
 | `GenericConstructError` 的 `__cause__` 可拿原异常 | 成立：用户代码异常的 `__cause__` 为原异常，`call_site` 标识调用点。 |

@@ -21,7 +21,7 @@ P.parse(b"ab")                 # 支持
 Bytes(2).parse(b"ab")          # AttributeError：没有 .parse
 ```
 
-工厂函数返回的是**字段描述符**，只能传给 `field()` / `rfield()` / `wfield()`，或作为子构造器传给另一个构造器。除用户面 `Adapter` 的受限独立入口外，描述符对象没有 `.parse()` / `.build()` / `.sizeof()`。
+工厂函数返回的是**字段描述符**，只能传给 `field()` / `rfield()` / `wfield()`，或作为子构造器传给另一个构造器。包括 `Adapter` 在内，描述符对象都不支持独立 `.parse()` / `.build()` / `.sizeof()`（直接调用为 `AttributeError` 或 `TypeError`）。
 
 ### 工厂、类型与单例的区分
 

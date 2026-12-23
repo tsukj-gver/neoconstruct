@@ -30,7 +30,7 @@
 
 ## Adapter、宏与类型细节
 
-- **Adapter 独立调用与嵌入字段语义不同**：独立 `Adapter.parse/build` 只适用于自身带 `.parse/.build` 的 `subcon`（另一个 Adapter 或 Struct 类），会原样转发 `**kw`，普通 Python 异常直接传播；嵌入字段走 native 回调路径，context 为只读 `MappingProxyType` 快照、普通异常被包装、Validator 失败也可能被包装。详表见 [known-issues.md](api/known-issues.md#interfaces)。目标设计中的 [DEC-12](architecture.md) 将独立描述符 `parse`/`build` 划出支持面，只保留 `StructMixin` 入口与嵌入式 Adapter 回调；当前双路径是过渡行为，不是长期承诺。
+- **Adapter 不支持独立调用**：`Adapter`/`SymmetricAdapter`/`Validator`/`AdapterDescriptor` 及子类的独立 `parse`/`build` 无条件抛 `TypeError`（与 construct 的独立 Adapter 调用不兼容）；只能嵌入字段，嵌入时走 native 回调路径，context 为只读 `MappingProxyType` 快照、普通异常被包装、Validator 失败也可能被包装。详表见 [known-issues.md](api/known-issues.md#interfaces)。目标设计中的 [DEC-12](architecture.md) 将独立描述符 `parse`/`build` 划出支持面，只保留 `StructMixin` 入口与嵌入式 Adapter 回调；该限制是基线决定，不是过渡行为。
 - **`FlagsEnum(*merge)`** 当前只展开 `dict`；传入 `IntEnum` 类不会报错但不会得到 flags，请用 `**flags` 或 dict。
 - **`EnumInteger` / `EnumIntegerString`** 是内部类型（`_internals` 单一定义、`_descriptors` 重导出，同一类对象；不在 `__all__` 中导出）；不应导入内部类型或对它们做 `isinstance` 判断；按公开的字符串/整数比较行为使用。
 - **⚠️ `Timestamp(..., "msdos", "msdos")`** 的 parse 可用，但 build 当前报 `FieldValueMissingError`（如 `root.ts.year`）；该模式没有自动化测试。其他 `Timestamp` 限制与 `arrow` 可选依赖见 [macros.md](api/macros.md#timestamp)。

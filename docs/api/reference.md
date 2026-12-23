@@ -2,9 +2,9 @@
 
 [项目首页](../../README.md) · [功能](../features.md) · [已知限制](../limitations.md) · [性能](../performance.md) · [API 索引](README.md)
 
-本页按类别列出 `neoconstruct.__all__` 的全部 **194** 个公开名字，给出调用形态、返回/取值和关键约束，并链接到详细说明。标签含义见 [README.md](README.md#stability)；未特别标注的构造器/字段 API 属于**公开**面，`*Descriptor` 类型属于**高级/实验**导出面，兼容别名和预留异常名在行内标明。
+本页按类别列出 `neoconstruct.__all__` 的全部 **195** 个公开名字，给出调用形态、返回/取值和关键约束，并链接到详细说明。标签含义见 [README.md](README.md#stability)；未特别标注的构造器/字段 API 属于**公开**面，`*Descriptor` 类型属于**高级/实验**导出面，兼容别名和预留异常名在行内标明。
 
-示例和完整边界以各页为准；表中“描述符”均指传给字段声明函数的蓝图对象，**不能直接 `.parse()` / `.build()`**（用户面 `Adapter` 的受限独立入口除外）。**带 ⚠️ 的当前缺陷/限制见 [known-issues.md](known-issues.md)；行内“支持”不应外推为任意组合承诺。**
+示例和完整边界以各页为准；表中“描述符”均指传给字段声明函数的蓝图对象，**不能直接 `.parse()` / `.build()`**（`Adapter` 独立调用同样抛 `TypeError`）。**带 ⚠️ 的当前缺陷/限制见 [known-issues.md](known-issues.md)；行内“支持”不应外推为任意组合承诺。**
 
 <a id="core"></a>
 ## 1. 声明、结构与运行时
@@ -152,7 +152,7 @@
 
 | 名称 | 签名 / 形态 | 返回 / 取值 | 关键约束 | 详述 |
 |---|---|---|---|---|
-| `Adapter` | `Adapter(subcon)`；继承并实现 `_decode`/`_encode` | Adapter 实例；嵌入字段可用 | `subcon=None` → `TypeError`；回调普通异常嵌入 Struct 时 → `GenericConstructError`；独立 `.parse/.build` 仅当 subcon 有同名方法 | [Adapter](macros.md#adapter) |
+| `Adapter` | `Adapter(subcon)`；继承并实现 `_decode`/`_encode` | Adapter 实例；嵌入字段可用 | `subcon=None` → `TypeError`；回调普通异常嵌入 Struct 时 → `GenericConstructError`；独立 `.parse/.build` 一律 `TypeError` | [Adapter](macros.md#adapter) |
 | `AdapterDescriptor` | `AdapterDescriptor(subcon)` | `Adapter` 子类 | **高级/实验**；类型标识；未实现回调，嵌入字段的 parse/build 会 `GenericConstructError`；普通 Adapter 子类无需它 | [Adapter](macros.md#adapterdescriptor) |
 | `SymmetricAdapter` | `SymmetricAdapter(subcon)`；实现 `_decode` | Adapter 子类 | `_encode` 复用 `_decode`；只适合自反转换 | [Adapter](macros.md#adapter) |
 | `Validator` | `Validator(subcon)`；实现 `_validate` | Adapter 子类；parse → 原 obj | `_decode` 直接调用返回假 → `ValidationError`；嵌入 Struct 时该错被包成 `GenericConstructError`；未实现 `_validate` → `NotImplementedError` | [Adapter](macros.md#adapter) |

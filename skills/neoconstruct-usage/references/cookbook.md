@@ -654,10 +654,10 @@ else:
     raise AssertionError("Validator 应拒绝 0")
 ```
 
-- 继承 `Adapter` 实现 `_decode(self, obj, context, path)` 与 `_encode(self, obj, context, path)`；输入/输出类型可任意。嵌入 Struct 时经 Python 回调执行，适合表达 VM 表达式不支持的逻辑。**嵌入字段与独立 `Adapter.parse/build` 是两套语义**：嵌入时 context 是只读 `MappingProxyType` 快照（写入抛 `TypeError`，经回调边界分类为 User），普通异常被包成 `GenericConstructError`（`__cause__` 为原异常、`call_site` 标识调用点），`ExplicitError`/`CancelParsing`（含子类）保控制流语义；`KeyboardInterrupt`、`SystemExit` 原样传播。context 只读，无法影响表达式；规则见 [known-issues.md](../../../docs/api/known-issues.md#context)。
+- 继承 `Adapter` 实现 `_decode(self, obj, context, path)` 与 `_encode(self, obj, context, path)`；输入/输出类型可任意。嵌入 Struct 时经 Python 回调执行，适合表达 VM 表达式不支持的逻辑。**Adapter 只能嵌入字段（独立 `parse`/`build` 无条件 `TypeError`）**：嵌入时 context 是只读 `MappingProxyType` 快照（写入抛 `TypeError`，经回调边界分类为 User），普通异常被包成 `GenericConstructError`（`__cause__` 为原异常、`call_site` 标识调用点），`ExplicitError`/`CancelParsing`（含子类）保控制流语义；`KeyboardInterrupt`、`SystemExit` 原样传播。context 只读，无法影响表达式；规则见 [known-issues.md](../../../docs/api/known-issues.md#context)。
 - `SymmetricAdapter` 只需实现 `_decode`，`_encode` 直接复用，适合恒等/对称变换（大小写、归一化等，需保证反向也成立）。
 - `Validator` 继承对称 Adapter，实现 `_validate(...)->bool`；False 时 `_decode` 直接抛 `ValidationError`，但在 Struct 字段中该异常会被回调边界稳定地包装成 `GenericConstructError`（都继承 `ConstructError`）；要纯字段表达式校验可用 `Check`。
-- `Adapter.parse/build` 独立调用只支持 subcon 自身有 `.parse`/`.build` 的情况（如另一个 Adapter 或 Struct 类）；`Int8ub` 等原子描述符请像上面一样嵌入 Struct。
+- `Adapter.parse/build` 不支持独立调用（无条件 `TypeError`）；请像上面一样嵌入 Struct。
 
 ## 13. 字节变换与 Timestamp 说明
 

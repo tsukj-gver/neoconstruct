@@ -24,7 +24,7 @@ raw = pkt.build()               # 实例方法；返回 bytes
 
 `parse` / `build` 不接受 context、stream 或额外 keyword。`StructMixin.parse(data, **kw)` 不是支持的签名。
 
-**描述符不是独立解析器。** `Bytes(1)`、`Array(3, Byte)`、`Union(None, ...)` 等对象只有属性与表示，没有 `.parse()` / `.build()`；直接调用会得到 `AttributeError`。唯一的例外是用户面 [`Adapter`](macros.md#adapter)：它定义了 `.parse()` / `.build()`，且只有其 `subcon` 也支持这两个方法时才可用（见 [macros.md](macros.md#adapter)）。
+**描述符不是独立解析器。** `Bytes(1)`、`Array(3, Byte)`、`Union(None, ...)` 等对象只有属性与表示，没有 `.parse()` / `.build()`；直接调用会得到 `AttributeError`。用户面 [`Adapter`](macros.md#adapter) 虽定义了 `.parse()`/`.build()`，但独立调用无条件抛 `TypeError`，只能嵌入字段使用。
 
 解析成功不要求消费全部输入；多余字节会被忽略。若需在结构末尾断言 EOF，使用 `rfield(Terminated)`。空结构可 `parse` 任意 `bytes` 并忽略其内容，`build()` 返回 `b""`。
 

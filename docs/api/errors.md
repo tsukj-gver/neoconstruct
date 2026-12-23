@@ -94,7 +94,6 @@ ConstructError(message="", path=None)
 | 位置 | 行为 |
 |---|---|
 | `StructMixin.parse` 顶层（含子类） | 捕获 `CancelParsing`，**返回 `None`**（不是实例，也没有异常）；`path`/消息不向调用方展开 |
-| `Adapter.parse` 独立调用 | Adapter 自身不增加捕获层：若取消来自它自己的 `_decode`，直接传播；若来自内层 `StructMixin.parse`，由内层顶层捕获决定 |
 | `StructMixin.build` / 顶层 build | **不捕获**；回调在 build 阶段抛出时以 `CancelParsing` 向上传播 |
 | 嵌入 Struct 的 `Peek` | Control 类不是候选失败：透传（不返回 `None`），最终由顶层 parse 转为 `None` |
 | `Select` 候选 | Control 类透传，不尝试下一候选，不产生 `SelectError` |
@@ -129,7 +128,7 @@ ConstructError(message="", path=None)
 - 抛非 `Exception` 的 `BaseException`（`KeyboardInterrupt`、`SystemExit` 等）→ 原样传播，不包装。
 - 抛其他异常（普通 `ValueError`、`TypeError`、回调签名不匹配）→ 包装为 `GenericConstructError`（User 类），消息包含回调名与原始异常，`path` 指向字段/结构（例如 `root.x`），`__cause__` 为原始异常，`call_site` 标识调用点。
 - 值归一化协议内抛出的异常遵循同一规则（`call_site="value_normalize"`）；类型不支持（Mismatch）是 DataMismatch，不是异常包装。
-- 直接独立调用 `Adapter.parse` / `Adapter.build`（不经过 Struct）时，普通 Python 异常按普通 Python 语义直接传播，不会被内核包装；因为这条路径主要在 Python 层执行。该独立入口只适用于 `subcon` 自身有 `.parse/.build` 的情况，见 [macros.md](macros.md#adapter)。
+- 独立调用 `Adapter.parse` / `Adapter.build` 不受支持：无条件抛 `TypeError`（不是 `ConstructError`），见 [macros.md](macros.md#adapter)。
 
 `__post_init__` 的普通异常包装为 `GenericConstructError`；错误 `path` 是结构实例（嵌套结构）的路径；对根结构实例为 `root`。
 

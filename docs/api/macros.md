@@ -2,7 +2,7 @@
 
 [项目首页](../../README.md) · [功能](../features.md) · [已知限制](../limitations.md) · [性能](../performance.md) · [API 索引](README.md)
 
-本页覆盖无法归入普通构造器表的公开接口：`AlignedStruct`、`Timestamp`、`HashAlgo`，以及用户继承的 `Adapter` / `SymmetricAdapter` / `Validator` 和类型标识 `AdapterDescriptor`。对齐、位域和字符串构造器的基本语义见 [descriptors.md](descriptors.md)。**Adapter 当前的 Context、异常包装与独立调用边界见 [known-issues.md](known-issues.md#context)；它们不构成统一稳定语义的承诺。**
+本页覆盖无法归入普通构造器表的公开接口：`AlignedStruct`、`Timestamp`、`HashAlgo`，以及用户继承的 `Adapter` / `SymmetricAdapter` / `Validator` 和类型标识 `AdapterDescriptor`。对齐、位域和字符串构造器的基本语义见 [descriptors.md](descriptors.md)。**Adapter 只在嵌入 `StructMixin` 字段时生效，独立 `parse`/`build` 一律 `TypeError`；嵌入时的 Context 与异常边界见 [known-issues.md](known-issues.md#context)。**
 
 <a id="alignedstruct"></a>
 ## 1. `AlignedStruct`：按字段独立对齐的动态类宏
@@ -53,7 +53,7 @@ Timestamp(subcon, unit, epoch) -> Adapter 实例
 - 非 `None` 但无效的 `subcon` 对象不会在宏层被完整校验：传 `Timestamp(42, 1.0, 1970)` 后再作为字段使用时，类编译会报 `CompilationError`（未知描述符），不是 `TimestampError`。
 - **`arrow` 是可选依赖**：`import neoconstruct` 与定义结构类不需要 arrow；调用 `Timestamp(...)` 时才在函数体内导入。当前环境已安装 `arrow` 1.4.0，“缺 arrow 时调用”的具体异常类型未实测（按源码推断为 `ModuleNotFoundError`/`ImportError`，且不影响 `AlignedStruct` 的导入）。
 - **msdos 模式**（`unit == "msdos"` 或 `epoch == "msdos"`）：按 32 位打包日期字段（年 7 bit、月 4、日 5、时 5、分 6、秒 5，2 秒粒度）解析，可得到 `Arrow`；但当前构建路径因容器形态问题失败（实测字段 `<name>.year` 报 `FieldValueMissingError`，例如 `root.ts.year`）。**当前仅 msdos parse 可依赖，msdos build 不可依赖；该模式未纳入自动化测试，修复前应避免使用。**
-- 返回的对象是 `Adapter` 子类实例；像其他 `Adapter` 一样，嵌入 Struct 的 `field(Timestamp(...))` 是受支持的路径；不应直接对原子 `subcon` 调用 `Timestamp(...).parse()`（见下文 Adapter 的独立调用限制）。
+- 返回的对象是 `Adapter` 子类实例；像其他 `Adapter` 一样，嵌入 Struct 的 `field(Timestamp(...))` 是受支持且唯一的路径；`Timestamp(...)` 是 `Adapter` 实例，独立 `.parse()`/`.build()` 一律 `TypeError`。
 
 测试：[test_transform_semantics.py](../../tests/integration/test_transform_semantics.py)、[test_string_timestamp_rotation_errors.py](../../tests/errors/test_string_timestamp_rotation_errors.py)。msdos 边界为直接实测，没有测试文件覆盖。
 
@@ -121,35 +121,35 @@ assert Packet(value="0x10").build() == b"\x10"
 | `SymmetricAdapter` | 只实现 `_decode` | `_encode` 直接调用同一个 `_decode`；仅适用于变换对正反向都成立的场景 |
 | `Validator` | 实现 `_validate(self, obj, context, path) -> bool` | 继承 `SymmetricAdapter`；`_decode` 调用 `_validate`，返回假时抛 `ValidationError`，返回 `obj`；build 也走同一个校验。未实现时 `NotImplementedError`。**嵌入 Struct 字段时**，回调边界会把 `ValidationError` 包装成 `GenericConstructError`（实测；消息内仍保留原始 ValidationError/原因）；直接调用 `_decode` 才直接得到 `ValidationError` |
 
-- `context` 是只读 `MappingProxyType` 快照（`neoconstruct.ContextView`）：嵌入 Struct 时所有路径形态一致且不为 `None`；独立调用时是 `dict(kw)`。在回调中写入 `context["x"]` 抛 `TypeError`（经回调边界分类为 User）；表达式读 owned 槽位，不受回调影响。详见 [known-issues.md](known-issues.md#context)。
-- `path` 是错误追踪路径字符串（独立 `Adapter.parse` 为 `"<root>"`）。
+- `context` 是只读 `MappingProxyType` 快照（`neoconstruct.ContextView`）：所有路径形态一致且不为 `None`。在回调中写入 `context["x"]` 抛 `TypeError`（经回调边界分类为 User）；表达式读 owned 槽位，不受回调影响。详见 [known-issues.md](known-issues.md#context)。
+- `path` 是错误追踪路径字符串（嵌入字段的路径，如 `root.x`）。
 - `Adapter.__init__` 只要求 `subcon` 非 `None`（否则 `TypeError`）；不保证它是合法描述符，实际错误延迟到类编译或运行期。
-- 普通 `Adapter` 子类可直接作为 `field(MyAdapter(Int8ub))` 的 `subcon`；**无需**修改 `__name__` 或继承 `AdapterDescriptor`（旧源码注释中“按 type name 识别”的说法不代表当前行为，测试中的自定义 Adapter 已验证可用）。
+- 普通 `Adapter` 子类可直接作为 `field(MyAdapter(Int8ub))` 的 `subcon`；**无需**修改 `__name__` 或继承 `AdapterDescriptor`。编译器对 `AdapterDescriptor` 保留类型名分支，对其它对象用 `is_adapter_like` duck typing（读取类型命名空间 MRO `__dict__`，要求 `_decode`/`_encode` 为 callable），因此普通 `Adapter` 子类无需依赖类型名。
 - 在 Struct 内回调抛普通异常或签名错误 → `GenericConstructError`（带字段 `path`、`__cause__` 为原异常、`call_site` 为 `adapter_decode`/`adapter_encode`）。`ExplicitError` / `CancelParsing`（含用户子类）保留控制流语义：`ExplicitError` 在 Select/Peek/GreedyRange 透传，`CancelParsing` 在 parse 顶层变成 `None`；`KeyboardInterrupt`/`SystemExit` 原样传播。见 [errors.md](errors.md#special-control-flow)。
 
-### 独立调用 `.parse()` / `.build()` 的限制
+### 独立调用不受支持
 
-`Adapter` 是唯一带公共 `.parse()` / `.build()` 的构造器对象；它直接复用 `subcon` 的同名方法，因此：
+`Adapter`/`SymmetricAdapter`/`Validator`/`AdapterDescriptor` 及用户子类**不支持独立 `parse`/`build`**：直接调用无条件抛 `TypeError`（消息含类型名与嵌入 `StructMixin` 的示例）；唯一受支持用法是嵌入 `StructMixin` 字段：`x: int = field(MyAdapter(Int8ub))`（DEC-12）。`Adapter` 不再有可用的独立入口，也没有“仅当 `subcon` 自身有 `.parse`/`.build` 时可独立调用”的例外：
 
 ```python
 class Wrapper(Adapter):
     def _decode(self, obj, context, path): return obj
     def _encode(self, obj, context, path): return obj
 
-Wrapper(Int8ub).parse(b"\x01")   # ConstructError：Int8ub 没有 .parse
-Wrapper(Int8ub).build(1)         # ConstructError：Int8ub 没有 .build
+Wrapper(Int8ub).parse(b"\x01")   # TypeError：descriptors cannot parse/build on their own
+Wrapper(Int8ub).build(1)         # TypeError：同上；请嵌入 StructMixin 字段
+
+@dataclass
+class P(StructMixin):
+    a: int = field(Wrapper(Int8ub))   # 支持：P.parse(b"\x01").a == 1
 ```
 
-- `subcon` 必须有 `.parse` / `.build`：可以是另一个 `Adapter` 实例，或 `StructMixin` 子类（类本身有类方法 `parse`，但其 `build` 是实例方法，因此独立 `Adapter.build(obj)` 需要为 `subcon` 提供一个可 build 的实例；更推荐嵌入 Struct 字段）。原子 `Int8ub` / `Bytes(2)` 没有这些方法。
-- `Adapter.parse(data, **kw)` 会把 `**kw` 原样传给 `subcon.parse`，`Adapter.build(obj, **kw)` 会把 `**kw` 传给 `subcon.build`。`StructMixin.parse` 不接受任何关键字，因此 `Adapter(MyStruct).parse(data, x=1)` 会 `TypeError`；独立入口的 context 仅是 `dict(kw)`。
-- 独立调用时，`_decode` / `_encode` 的普通 Python 异常直接传播，不包装成 `GenericConstructError`；该路径不像嵌入 Struct 那样经过顶层取消捕获。
-
-独立调用与嵌入字段是**两套不同语义**（context 形态、异常包装、取消/Validator 行为均不同），不应使用同一组断言同时覆盖两条路径；见 [known-issues.md](known-issues.md#interfaces)。
+嵌入字段的回调语义（只读 `context`、异常分类、`Validator` 失败包装）见 [known-issues.md](known-issues.md#context) 与 [errors.md](errors.md#special-control-flow)。
 
 <a id="adapterdescriptor"></a>
 ## 5. `AdapterDescriptor`
 
-`AdapterDescriptor(subcon)` 是导出的类型标识类，继承自 `Adapter`。当前字段编译能识别普通 `Adapter` 子类，因此**通常无需直接使用**。它本身未实现 `_decode` / `_encode`：置于字段后 parse/build 会在回调中报 `NotImplementedError`，并被包成 `GenericConstructError`；直接对原子描述符调用其 `.parse()` 则先在 `Adapter.parse` 的“subcon 没有 .parse”检查处得到 `ConstructError`。应将其视为兼容/类型标注层面的名称，而不是可直接完成转换的 Adapter。
+`AdapterDescriptor(subcon)` 是导出的类型标识类，继承自 `Adapter`。当前字段编译能识别普通 `Adapter` 子类，因此**通常无需直接使用**。它本身未实现 `_decode` / `_encode`：置于字段后 parse/build 会在回调中报 `NotImplementedError`，并被包成 `GenericConstructError`；独立调用其 `.parse()`/`.build()` 与其它 Adapter 一样抛 `TypeError`。应将其视为兼容/类型标注层面的名称，而不是可直接完成转换的 Adapter。
 
 `SymmetricAdapter`、`Validator`、`AdapterDescriptor` 没有在当前的 `__all__` 之外另有隐藏入口；导入均从 `neoconstruct` 顶层进行。
 
@@ -163,4 +163,4 @@ Wrapper(Int8ub).build(1)         # ConstructError：Int8ub 没有 .build
 | Adapter 嵌入字段、回调异常、Explicit/Cancel | [test_repeat_generic_adapter_errors.py](../../tests/errors/test_repeat_generic_adapter_errors.py)、[test_adapter_parity.py](../../tests/parity/test_adapter_parity.py) |
 | Adapter 表达式快照/上下文 | [test_adapter_expr_owned_snapshot.py](../../tests/unit/test_adapter_expr_owned_snapshot.py) |
 
-`SymmetricAdapter`、`Validator`、`AdapterDescriptor` 没有专门的自动化测试；本页对其直接调用的描述来自源码和实测，修改这三者时应补充对应测试。
+`SymmetricAdapter`、`Validator`、`AdapterDescriptor` 的独立调用拒绝矩阵与嵌入 `Validator` 对照由 [test_adapter_standalone_rejected.py](../../tests/integration/test_adapter_standalone_rejected.py) 覆盖。

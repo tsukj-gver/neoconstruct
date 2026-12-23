@@ -2,7 +2,7 @@
 
 > 回 [入口 SKILL](../SKILL.md) · 要照着写代码看 [cookbook.md](cookbook.md) · 排错看 [pitfalls.md](pitfalls.md) / [debugging.md](debugging.md)
 
-本文按当前仓库的公开 API 整理。用户入口是 `@dataclass` 的 `StructMixin` 子类：`Cls.parse(data)` / `instance.build()`。**多数描述符对象本身没有 `.parse()`/`.build()`**（`Adapter` 只在其 subcon 自身有这两个方法时可独立调用）；请把它们放进 Struct 字段，不要照搬 Python construct 的独立描述符调用。
+本文按当前仓库的公开 API 整理。用户入口是 `@dataclass` 的 `StructMixin` 子类：`Cls.parse(data)` / `instance.build()`。**所有描述符对象都不支持独立 `.parse()`/`.build()`**（`Adapter` 独立调用同样抛 `TypeError`）；请把它们放进 Struct 字段，不要照搬 Python construct 的独立描述符调用。
 
 > **⚠️ 当前已知问题（非承诺）**：表达式在 `Enum`/`FlagsEnum`/`Mapping`/`OneOf`/`NoneOf`/`NamedTuple` 的 inner 丢失、VM 32 槽仅在运行期报错等见仓库 [docs/api/known-issues.md](../../../docs/api/known-issues.md)（已修复项以 ✅ 标注）。这份速查以常规可用路径为主，遇到边界先核对那里。
 
@@ -203,7 +203,7 @@ StreamRange 的起止必须在该 checksum 字段构建之前已写入流；位�
 | `ProcessXor(padfunc, subcon)` | 读取 inner 字节后 XOR（对合，parse/build 同变换）；`padfunc` 可为 int、bytes 或前序字段表达式，不接受 callable。bytes pad 会循环使用。 |
 | `ProcessRotateLeft(amount, group, subcon)` | 按 `amount` 位、`group` 字节组旋转；`amount` 可为表达式；group/amount 非法或长度不对齐时 `RotationError`。 |
 | `Timestamp(subcon, unit, epoch)` | 时间戳宏。`unit` 是每 tick 秒数（如 `1.0` 秒、`0.001` 毫秒）或 `"msdos"`；`epoch` 是年份 int、Arrow 实例或 `"msdos"`。需要可选依赖 `arrow`（`pip install 'neoconstruct[timestamp]'`）。**⚠️ msdos 模式当前只可 parse，build 会报 `FieldValueMissingError`**，未见自动化覆盖。 |
-| `Adapter(subcon)` | 用户继承并实现 `_decode(self, obj, context, path)` / `_encode(...)`；嵌入字段时走 Python 回调，适合任意自定义转换。独立 `adapter.parse/build` 要求 subcon 自身有 `.parse`/`.build`，原子描述符请放进 Struct 使用。**两条路径语义不同**：嵌入时 context 为只读 `MappingProxyType` 快照（写入抛 `TypeError`），普通异常被包成 `GenericConstructError`（`__cause__` 为原异常，`call_site` 为 `adapter_decode`/`adapter_encode`）；`ExplicitError`/`CancelParsing`（含子类）保控制流语义，KBI/SystemExit 原样传播。 |
+| `Adapter(subcon)` | 用户继承并实现 `_decode(self, obj, context, path)` / `_encode(...)`；嵌入字段时走 Python 回调，适合任意自定义转换。独立 `adapter.parse/build` 无条件 `TypeError`，只能嵌入 Struct 使用。嵌入时 context 为只读 `MappingProxyType` 快照（写入抛 `TypeError`），普通异常被包成 `GenericConstructError`（`__cause__` 为原异常，`call_site` 为 `adapter_decode`/`adapter_encode`）；`ExplicitError`/`CancelParsing`（含子类）保控制流语义，KBI/SystemExit 原样传播。 |
 | `SymmetricAdapter(subcon)` | 只实现 `_decode`，`_encode` 复用同一变换（用于对合/对称转换）。 |
 | `Validator(subcon)` | 继承 `SymmetricAdapter`，实现 `_validate(...)->bool`；返回假时 `_decode` 直接抛 `ValidationError`，但**嵌入 Struct 字段时该异常会被回调边界包成 `GenericConstructError`**（捕获时可用 `ConstructError` 基类）。要纯表达式校验用 `Check`。 |
 

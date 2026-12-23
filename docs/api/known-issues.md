@@ -89,9 +89,9 @@ parse 直接填充实例，随后**无参**调用 `__post_init__()`；`@dataclas
 <a id="interfaces"></a>
 ## 5. 扩展接口与前向引用
 
-### 5.1 Adapter 独立调用与嵌入字段是两套语义
+### 5.1 Adapter 独立调用统一拒绝（✅ 已实现 DEC-12）
 
-**⚠️ 已知限制**：`Adapter.parse/build` 的独立入口只对同时具有 `.parse`/`.build` 的 `subcon` 可用（另一个 Adapter 或 Struct 类）；它直接把 `**kw` 传给 `subcon`，故障/取消/验证异常的包装也与嵌入 Rust 字段不同。嵌入 Struct 时走 native 回调路径：`context` 为只读 `MappingProxyType` 快照（`ContextView`，四路径一致、从不为 `None`；写入抛 `TypeError`），普通异常被包成 `GenericConstructError`，`Validator` 的失败也会在回调边界被包装。两条路径不应相互类比；详见 [macros.md](macros.md#adapter) 和上述异常/context 边界。另：目标设计中的 [DEC-12](../architecture.md) 将独立描述符 `parse`/`build` 明确划出支持面，只保留 `StructMixin`/`BitStructMixin` 入口与嵌入式 Adapter 回调；当前的两套语义是待移除的过渡行为，不应视为长期承诺。
+`Adapter`/`SymmetricAdapter`/`Validator`/`AdapterDescriptor` 及用户子类**不支持独立 `parse`/`build`**：直接调用无条件抛 `TypeError`（消息含类型名与嵌入 `StructMixin` 的示例）；唯一受支持用法是嵌入 `StructMixin` 字段：`x: int = field(MyAdapter(Int8ub))`。嵌入 Struct 时走 native 回调路径：`context` 为只读 `MappingProxyType` 快照（`ContextView`，四路径一致、从不为 `None`；写入抛 `TypeError`），普通异常被包成 `GenericConstructError`，`Validator` 的失败也会在回调边界被包装。旧的“独立入口仅当 subcon 有 `.parse`/`.build` 时可用、独立 context 为 `dict(kw)`、独立路径异常直接传播”已不再成立。详见 [macros.md](macros.md#adapter)。
 
 ### 5.2 前向引用/延迟编译当前没有生产触发路径
 

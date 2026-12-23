@@ -4,7 +4,7 @@
 
 本目录是 neoconstruct 的**接口契约**：说明公开 API 的声明方式、可接受的参数形态、返回值、边界与误用时的异常，以及明确不支持的写法。本文不是教程，也不是功能清单；功能范围见[功能](../features.md)，外部行为边界见[已知限制](../limitations.md)，基准数据见[性能](../performance.md)。
 
-本文以当前源码和测试实测行为为依据。`neoconstruct.__all__` 当前共 **194** 个公开名字；完整索引见 [reference.md](reference.md)，所有名字均在本目录中至少出现一次。**已确认的当前缺陷与遗漏限制集中记录于 [known-issues.md](known-issues.md)，阅读“支持”条目时应同时核对该文件。**
+本文以当前源码和测试实测行为为依据。`neoconstruct.__all__` 当前共 **195** 个公开名字（顶层 API；`neoconstruct.lib` 兼容子包不计入，见下文）；完整索引见 [reference.md](reference.md)，所有名字均在本目录中至少出现一次。**已确认的当前缺陷与遗漏限制集中记录于 [known-issues.md](known-issues.md)，阅读“支持”条目时应同时核对该文件。**
 
 ## 页面地图
 
@@ -60,7 +60,7 @@ assert parsed.start == 0
 
 ## 公开 API 的范围
 
-公开名字由 `neoconstruct.__all__` 定义；其他模块、下划线属性、`_construct_compiled`、`_parse_raw()` 等是内部实现，不能当作稳定接口依赖。
+公开名字由 `neoconstruct.__all__` 定义（195 个顶层 API 名）；其他模块、下划线属性、`_construct_compiled`、`_parse_raw()` 等是内部实现，不能当作稳定接口依赖。**`neoconstruct.lib` 不是顶层 API**：它是 `Hex`/`HexDump` 在运行期按名导入的兼容子包（与 Python `construct.lib` 对齐，提供 `hex` 等显示类），不属于 `__all__`、不计入 195 个导出名，也不是用户应直接导入的稳定接口；仓库测试只允许引用这一个已知的兼容子包模块。
 
 当前导出分成以下几类：
 
