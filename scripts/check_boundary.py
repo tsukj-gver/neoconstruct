@@ -5,7 +5,7 @@ Enforces the L5/L6/L7 responsibility boundary defined in
 ``docs/design/interface-contract.md`` (AC-ARCH-11 / FR-IFC) and
 ``.dsh/notes/bl03-boundary-redesign.md`` §4:
 
-R-a  ``src/nodes/**`` and ``src/compile.rs`` must not touch implicit Python
+R-a  ``src/nodes/**`` and ``src/compile/**`` must not touch implicit Python
      protocols on non-exact objects: no ``.extract::<``, ``.repr(``,
      ``.getattr(``, ``.get_item(``, ``PyBuffer``, ``RichCompare``,
      ``PyIterator::``, no fallible ``.iter()`` / chained ``.contains(``
@@ -55,8 +55,8 @@ from pathlib import Path
 
 # ---------------------------------------------------------------- config ---
 
-RA_SCOPE_FILES = ("src/compile.rs",)
-RA_SCOPE_DIRS = ("src/nodes",)
+RA_SCOPE_FILES: tuple[str, ...] = ()
+RA_SCOPE_DIRS = ("src/nodes", "src/compile")
 RA_EXEMPT_FILES = ("src/value_gate.rs", "src/call_user.rs")  # the L7 doors
 RB_SCOPE_DIRS = ("src",)  # From<PyErr> rule scans all of src/
 RB_MAP_ERR_SCOPE_DIRS = ("src/nodes",)
@@ -151,6 +151,29 @@ def iter_source_files(src_root: Path):
     for path in sorted(src_root.rglob("*.rs")):
         rel = path.relative_to(src_root.parent).as_posix()
         yield rel, path
+
+
+# ``#[cfg(test)] mod NAME;`` declares a test-only sibling file ``NAME.rs``. It is
+# gated exactly like the inline ``#[cfg(test)] mod tests { ... }`` block that
+# ``scan`` skips (never compiled into production builds), so the whole file is
+# skipped instead of being scanned as production code.
+CFG_TEST_OUTLINE_MOD = re.compile(
+    r"#\[cfg\(test\)\]\s*(?:#\[[^\]\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;"
+)
+
+
+def iter_test_only_files(src_root: Path):
+    for path in sorted(src_root.rglob("*.rs")):
+        in_block = False
+        code_lines = []
+        with path.open(encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                code, in_block = strip_comment(raw, in_block)
+                code_lines.append(code)
+        for name in CFG_TEST_OUTLINE_MOD.findall("\n".join(code_lines)):
+            target = path.parent / f"{name}.rs"
+            if target.is_file():
+                yield target.relative_to(src_root.parent).as_posix()
 
 
 def scan(rel: str, path: Path):
@@ -249,11 +272,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {src_root} not found", file=sys.stderr)
         return 2
 
+    test_only = set(iter_test_only_files(src_root))
     hits: list[Hit] = []
     allowed: list[Hit] = []
     for rel, path in iter_source_files(src_root):
         if rel.replace("\\", "/") in RA_EXEMPT_FILES:
             continue  # the two L7 doors: exact-builtin gates + call_user/normalize
+        if rel in test_only:
+            continue  # compiled only under #[cfg(test)] (see CFG_TEST_OUTLINE_MOD)
         check(rel.replace("\\", "/"), path, hits, allowed)
 
     for rule in ("R-a", "R-b", "R-c"):

@@ -13,7 +13,7 @@
 | `tests/system/` | 真实协议端到端：Modbus RTU、CAN 2.0A/B、IEC 60870-5-104、IPv4；每个协议含 parse / build / round-trip 与对参考实现的 parity | 同 `tests/parity/` | `test_modbus_rtu.py`、`test_ipv4.py` 等 |
 | `tests/_helpers/` | 测试公共组件（`_` 前缀，pytest 不收集）：parity 子进程 harness 与结果规范化 | — | `parity.py`、`normalize.py` |
 | `tests/conftest.py` | `sys.path` 幂等保护、venv fixtures、通用 fixtures | — | — |
-| `src/**/*.rs` 内 `#[cfg(test)]` | Rust 单元测试，与被测代码同文件；pyo3 以嵌入模式初始化解释器 | `PYO3_PYTHON`（3.10–3.13 解释器） | `src/context.rs`、`src/compile.rs`、`src/error.rs` |
+| `src/**/*.rs` 内 `#[cfg(test)]` | Rust 单元测试，与被测代码同文件或同目录子文件（`#[cfg(test)] mod tests;` → `tests.rs`）；pyo3 以嵌入模式初始化解释器 | `PYO3_PYTHON`（3.10–3.13 解释器） | `src/context.rs`、`src/error.rs`、`src/compile/tests.rs` |
 | `tests/rust/bench_context_ops.rs` | Rust 集成测试目标 `bench_context_ops`：Context 操作微基准，唯一测试标记为 `#[ignore]` | 同上 | 在 `Cargo.toml` 用 `[[test]]` 显式声明（cargo 不递归子目录） |
 | `bench/` | 性能基准套件（非 pytest）：对照 `construct==2.10.70`，结果写入 `bench/results/`（不入库） | 两个 venv | 见 [bench/README.md](../bench/README.md) |
 
@@ -146,7 +146,7 @@ npx commitlint --from origin/main --to HEAD --verbose
 
 除 [ci.yml](../.github/workflows/ci.yml) 外，还有两个独立 workflow：
 
-- [gates.yml](../.github/workflows/gates.yml)（**P0 regression gates**）包含两个 job：其一是**静态边界门禁**（`scripts/check_boundary.py`，stdlib 实现，无需构建）：扫描 `src/` 执行三条可 grep 规则——R-a：`src/nodes/**` 与 `src/compile.rs` 不得对非精确对象使用 `extract`/`repr`/协议性 `getattr`/`PyBuffer`/`RichCompare` 等（精确内置门与 L7 两扇门只允许在 `src/value_gate.rs`、`src/call_user.rs`）；R-b：禁止 `impl From<PyErr> for ConstructError` 隐式折叠与 `src/nodes/**` 中丢弃 PyErr 的 `map_err(|_|`；R-c：禁止协议名字符串字面量探测。例外必须为固定文件清单或行内 `boundary-allow(R-x)` 注释；其二是下述四个具名 P0 回归 step。这些测试文件与全量 `python-tests` 重叠——该 job 的价值是把 P0 回归呈现为独立、具名的门禁结果，而不是淹没在全量矩阵里；平台覆盖仍由全量矩阵承担（gate job 只跑 ubuntu）。错误边界的参数化测试（`tests/errors/test_error_boundary_taxonomy.py`、`test_boundary_value_gate_regressions.py`、`test_normalize_contract.py`）目前随全量 `python-tests` 运行，尚未作为具名 gate step；Context/VM 编译期门禁与性能回归阻断未实现，此处不伪造。
+- [gates.yml](../.github/workflows/gates.yml)（**P0 regression gates**）包含两个 job：其一是**静态边界门禁**（`scripts/check_boundary.py`，stdlib 实现，无需构建）：扫描 `src/` 执行三条可 grep 规则——R-a：`src/nodes/**` 与 `src/compile/mod.rs` 不得对非精确对象使用 `extract`/`repr`/协议性 `getattr`/`PyBuffer`/`RichCompare` 等（精确内置门与 L7 两扇门只允许在 `src/value_gate.rs`、`src/call_user.rs`）；R-b：禁止 `impl From<PyErr> for ConstructError` 隐式折叠与 `src/nodes/**` 中丢弃 PyErr 的 `map_err(|_|`；R-c：禁止协议名字符串字面量探测。例外必须为固定文件清单或行内 `boundary-allow(R-x)` 注释；其二是下述四个具名 P0 回归 step。这些测试文件与全量 `python-tests` 重叠——该 job 的价值是把 P0 回归呈现为独立、具名的门禁结果，而不是淹没在全量矩阵里；平台覆盖仍由全量矩阵承担（gate job 只跑 ubuntu）。错误边界的参数化测试（`tests/errors/test_error_boundary_taxonomy.py`、`test_boundary_value_gate_regressions.py`、`test_normalize_contract.py`）目前随全量 `python-tests` 运行，尚未作为具名 gate step；Context/VM 编译期门禁与性能回归阻断未实现，此处不伪造。
 - [nightly.yml](../.github/workflows/nightly.yml)（**Nightly benchmarks**）：每日定时（UTC 21:30）+ 手动触发，做基准**记录**而非阈值门禁：Rust Context 微基准（`cargo test --release --locked --test bench_context_ops -- --nocapture --ignored`）与两个无 gate 逻辑的记录型脚本（`bench_stages.py`、`bench_breakdown.py`），结果作为 artifact 上传。没有已批准、与版本绑定的共享 runner 性能预算，因此不设阈值；带加速比 gate 的 bench 脚本（`bench_struct.py` 等）因阈值针对本地/专用硬件、未在共享 runner 上验证，不接入 CI。parity / system 不在此重复——`python-tests` 每次 push/PR 已全量运行。
 
 发布流程（[release.yml](../.github/workflows/release.yml)，tag `v*` 触发）把 CI 作为发布前的门禁之一：
