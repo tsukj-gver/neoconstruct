@@ -387,8 +387,9 @@ def test_select_retries_data_mismatch_and_reports_candidate_chain():
         Q.parse(b"\x01\x02")
     err = exc_info.value
     assert err.path == "root.x"
-    assert "no subconstruct matched" in err.message
-    assert "2 candidates" in err.message
+    # 根 message 只含 base（不再预拼候选摘要）；完整候选链在 err.candidates。
+    assert err.message == "no subconstruct matched"
+    assert "candidates:" not in err.message
     chain = err.candidates
     assert len(chain) == 2
     for cand in chain:

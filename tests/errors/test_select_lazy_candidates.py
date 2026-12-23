@@ -73,7 +73,7 @@ def test_candidate_sequence_protocol():
     assert isinstance(cands[1:3], list) and len(cands[1:3]) == 2
     assert list(iter(cands)) == cands
     assert cands == list(cands)
-    assert "[0] data_mismatch at root" in err.message
+    assert err.message == "no subconstruct matched"  # 根消息无候选摘要
     for c in cands:
         assert c.category == "data_mismatch"
         assert c.path == "root"

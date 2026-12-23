@@ -270,10 +270,9 @@ def test_select_error_candidates_and_message_unchanged():
     with pytest.raises(SelectError) as exc_info:
         _Sel.build(_Sel(x=2.5))
     err = exc_info.value
-    assert "no subconstruct matched" in err.message
-    assert "(2 candidates: [0] data_mismatch at root: " in err.message
-    assert "; [1] data_mismatch at root: " in err.message
-    assert err.message.endswith(")")
+    # 根 message 为 base（build 侧带 obj），不含候选摘要；详情看 candidates。
+    assert err.message.startswith("no subconstruct matched")
+    assert "candidates:" not in err.message
     assert [c.category for c in err.candidates] == ["data_mismatch", "data_mismatch"]
     assert all(c.path == "root" for c in err.candidates)
 

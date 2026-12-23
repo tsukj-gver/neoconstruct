@@ -63,7 +63,7 @@ ConstructError(message="", path=None)
 | `IndexFieldError` | `Index()` 字段用在数组/重复迭代上下文之外（parse） | 当前实现报 `IndexFieldError`（不是返回 `None`）；实测 `path` 含字段名 |
 | `StringError` | 字符串编解码失败（非法 UTF-8/ASCII 非 ASCII/非 `str` 输入等）；调用 `StringEncoded` 总是抛它 | 不支持的编码名通常是 `CompilationError`；个别内部路径也会复用它（实现细节） |
 | `ExplicitError` | 由用户代码（如 `Adapter._decode/_encode`、`__post_init__`）主动抛出，表示“立即终止，不得吞掉”；**用户子类同样有效**（按 `isinstance` 识别） | Control 类：`Select`/`Peek`/`GreedyRange` 透传、不重试；类型与消息保留，`path` 指向字段 |
-| `SelectError` | `Select` 所有候选都以 DataMismatch 失败；空 `Select` 的 parse/build | `candidates` 属性为候选链列表，每项含 `index`（候选序号）、`category`（均为 `data_mismatch`）、`path`、`message` 与 `cause`（原始异常）；消息形如 `no subconstruct matched (2 candidates: [0] data_mismatch at root: ...; [1] ...)`。Control/Host/User/Program 类错误不作为候选失败，直接传播 |
+| `SelectError` | `Select` 所有候选都以 DataMismatch 失败；空 `Select` 的 parse/build | `candidates` 属性为候选链列表，每项含 `index`（候选序号）、`category`（均为 `data_mismatch`）、`path`、`message` 与 `cause`（原始异常）；根 `message` 只含 base（`no subconstruct matched`；build 侧为 `no subconstruct matched: <obj>`），**不包含候选摘要**；每个候选的序号/类别/path/消息/原因请看 `candidates`（首次访问时惰性构造的普通 `list`，重复访问同一对象）。Control/Host/User/Program 类错误不作为候选失败，直接传播 |
 | `ConstError` | `Const` parse 结果不等于期望值；build 传入非 `None` 且不等于期望值 | `None` build 由节点补常量，不报错 |
 | `CheckError` | `Check` 表达式求值为 0/false（parse 或 build） | 非零通过；`Check` 不写字节 |
 | `ChecksumError` | `Checksum` parse 摘要不匹配；流区间越界、取不到/取到非 bytes 源等 | build 总会重算并忽略实例里的校验字段值；哈希回调自身异常可能被包装为其他/通用错误 |

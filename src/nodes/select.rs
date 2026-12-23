@@ -37,7 +37,6 @@ use crate::error::{CandidateFailure, ConstructError};
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
-use std::fmt::Write;
 
 use super::{Construct, PyTraverseError, PyVisit};
 use crate::nodes::Node;
@@ -99,29 +98,17 @@ impl SelectNode {
     }
 }
 
-/// 候选错误链的 `Select` 终止错误（全部候选以 DataMismatch 失败时产生）。
+/// `Select` 终止错误（全部候选以 DataMismatch 失败时产生）。
 ///
-/// 消息保留 "no subconstruct matched" 语义前缀（历史契约），并追加按序的候选摘要
-/// （序号/类别/path/消息），使 `str(e)` 单独可诊断；完整候选错误在 `candidates`。
+/// 根消息只保留 base（"no subconstruct matched"，build 侧带 obj，历史契约）；
+/// 完整候选错误（序号/类别/path/消息/原因）在 `candidates`，不再预拼摘要。
 fn select_error(
     base_message: String,
     path: &Path,
     candidates: Vec<CandidateFailure>,
 ) -> ConstructError {
-    // 直接写入同一 String：无 Vec<String> 中间分配；消息格式与历史逐字一致。
-    let mut message = base_message;
-    if !candidates.is_empty() {
-        message.push_str(&format!(" ({} candidates: ", candidates.len()));
-        for (i, c) in candidates.iter().enumerate() {
-            if i > 0 {
-                message.push_str("; ");
-            }
-            let _ = write!(message, "{}", c);
-        }
-        message.push(')');
-    }
     ConstructError::Select {
-        message,
+        message: base_message,
         path: path.to_string(),
         candidates,
     }
@@ -409,13 +396,9 @@ mod tests {
                     for c in candidates {
                         assert_eq!(c.category, ErrorCategory::DataMismatch);
                     }
-                    // 消息保留历史前缀，并追加候选摘要。
-                    assert!(
-                        message.starts_with("no subconstruct matched"),
-                        "{}",
-                        message
-                    );
-                    assert!(message.contains("2 candidates"), "{}", message);
+                    // 根消息只含 base（无候选摘要）；完整候选在 candidates。
+                    assert_eq!(message, "no subconstruct matched");
+                    assert!(!message.contains("candidates"), "{}", message);
                 }
                 other => panic!("expected Select, got {:?}", other),
             }
