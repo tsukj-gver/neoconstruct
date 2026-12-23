@@ -142,7 +142,7 @@
 | `If` | `If(condfunc, subcon)` | 返回 `IfThenElseDescriptor(cond, subcon, Pass)` | 宏；cond 为 bool 常量或整数表达式；不接受 callable；无 `IfDescriptor` 类型 | [条件](descriptors.md#conditional) |
 | `IfThenElse` / `IfThenElseDescriptor` | `IfThenElse(condfunc, thensubcon, elsesubcon)`；类型同名构造 | 描述符；parse → 所选分支结果 | 条件只接受 bool 常量/整数表达式；另一分支不消费 | [条件](descriptors.md#conditional) |
 | `Switch` / `SwitchDescriptor` | `Switch(keyfunc, cases, default=None)` / `SwitchDescriptor(keyfunc, cases, default=None)` | 描述符；parse → 所选分支结果 | key 为 int/bool 常量或整数表达式；callable 在类型构造时 `CompilationError`；`cases` 为 dict；`default=None` 变 `Pass` | [条件](descriptors.md#conditional) |
-| `Select` / `SelectDescriptor` | `Select(*subcons)`；类型版 `SelectDescriptor(subcons)`（列表参数） | 描述符；parse → 首个成功候选结果 | DataMismatch 失败回退；全部候选 DataMismatch → `SelectError`（带 `candidates` 候选链）；Explicit/Cancel（含子类）、User/Program/Host 类透传；失败候选不回滚 context | [条件](descriptors.md#conditional) |
+| `Select` / `SelectDescriptor` | `Select(*subcons)`；类型版 `SelectDescriptor(subcons)`（列表参数） | 描述符；parse → 首个成功候选结果 | DataMismatch 失败回退；全部候选 DataMismatch → `SelectError`（base message/path/类别，无候选链）；Explicit/Cancel（含子类）、User/Program/Host 类透传；失败候选不回滚 context | [条件](descriptors.md#conditional) |
 | `FocusedSeq` / `FocusedSeqDescriptor` | `FocusedSeq(parsebuildfrom, *subcons)`；类型版 `FocusedSeqDescriptor(parsebuildfrom, subcons)` | 描述符；parse → 焦点字段单值 | `parsebuildfrom` 必须是匹配的 `Renamed` 名字（str）；build 只取焦点值，其余字段收到 `None` 后按自身语义处理 | [条件](descriptors.md#conditional) |
 | `Renamed` | `Renamed(name, subcon)` | 命名包装器 | 供 Union/Sequence/FocusedSeq 标记命名；不是通用 Adapter | [条件](descriptors.md#conditional) |
 
@@ -182,7 +182,7 @@
 | `IndexFieldError` | 同上 | Index 在迭代上下文之外 | 当前实现显式报错，不返回 None | [异常表](errors.md#hierarchy) |
 | `StringError` | 同上 | 字符串编解码失败；`StringEncoded` 总是抛它 | 不支持编码名 → `CompilationError` | [异常表](errors.md#hierarchy) |
 | `ExplicitError` | 同上 | 用户回调显式抛出（含用户子类） | Select/Peek/GreedyRange 透传、不重试；类型/消息保留 | [控制流](errors.md#special-control-flow) |
-| `SelectError` | 同上 | Select 全部候选以 DataMismatch 失败/空 Select | `candidates` 候选链（序号/类别/path/消息/cause）；Control/Host/User/Program 不作为候选失败 | [异常表](errors.md#hierarchy) |
+| `SelectError` | 同上 | Select 全部候选以 DataMismatch 失败/空 Select | base `message`（`no subconstruct matched`；build 为 `no subconstruct matched: <obj>`）、`path`、DataMismatch 类别；默认无 `candidates` 属性；Control/Host/User/Program 不作为候选失败 | [异常表](errors.md#hierarchy) |
 | `StringEncoded` | `StringEncoded(subcon=None, encoding=None)`（函数，非异常类） | **总是** raise `StringError` | **兼容/已弃用**；改用具体字符串构造器或 Adapter | [StringEncoded](errors.md#stringencoded) |
 | `ConstError` | 异常类 | Const parse 不等；build 非 None 且不等 | `None` 构建由节点补常量 | [异常表](errors.md#hierarchy) |
 | `CheckError` | 同上 | Check 表达式为 0（parse/build） | 非零通过；无字节 | [异常表](errors.md#hierarchy) |

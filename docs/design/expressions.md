@@ -329,7 +329,7 @@ enum EvalContext<'a> {
 | 未知 opcode、操作数非法、栈深不足/超限 | L5b 校验 | 编译错误（不得运行期 panic） | 站点、程序位置/op |
 | 槽位未设置/None；非整数；除零；溢出；非法移位；栈异常（理论上不应发生） | L6c 运行期 | `ExprFieldMissing` / `ExprType` / `ExprDivByZero` / `ExprOverflow` / 内部错误 | 字段 path、`ExprSite`、槽位/值摘要 |
 | 用户回调异常（表达式本身不调用；对象消费者/入口可能经 L7） | 运行期 | 按[所有权设计](ownership-and-ffi.md)统一分类 | `CallSite`、path、原因链 |
-| `Select`/`Peek` 候选失败 | L6b 运行期 | 只对 DataMismatch 类错误重试；最终 `SelectError` 必须带候选错误链（候选索引、类别、path、原因）；Program/Control/Host/User 不重试并传播 | 候选序号、字段 path、错误类别、原因 |
+| `Select`/`Peek` 候选失败 | L6b 运行期 | 只对 DataMismatch 类错误重试；最终 `SelectError` 只含 base message/path/类别（默认不保留候选链）；Program/Control/Host/User 不重试并传播 | 字段 path、base message |
 
 - 错误消息必须同时给出**字段路径**与**站点**（例如 `root.len 的 Bytes.length`、`root.items 的 RepeatUntil.terminator`）；`path` 保持用户可读的字段/索引路径。既有 `Expr*` 内部变体映射到 `ConstructError` 家族；具体 Python 异常类别以[API 参考](../api/README.md)为准；若未来新增专用表达式异常类，属于 API 变更评审。类型前向引用（`UnresolvedReferenceError`）当前无公开触发语法，是否支持见 DEC-11；不得把它列入当前表达式能力的承诺。
 - 不得把错误文案逐字当作契约；调用方按异常类别与 path 断言。

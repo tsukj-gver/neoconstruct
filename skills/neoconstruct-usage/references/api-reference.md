@@ -174,7 +174,7 @@ class P(StructMixin):
 | `If(condfunc, subcon)` | macro：`IfThenElse(condfunc, subcon, Pass)`；条件假时字段值为 None。 |
 | `IfThenElse(condfunc, thensubcon, elsesubcon)` | 双分支；`condfunc` 可为常量 bool 或前序字段表达式。 |
 | `Switch(keyfunc, cases, default=None)` | 多分支；`keyfunc` 可为 int/bool 常量或前序字段表达式，**不接受 callable**。`cases` 是 `{int: subcon}`。`default=None` 表示内部用 `Pass`；可显式传 `default=GreedyBytes` 等。未命中的 Pass 分支 parse 得 None、不消费字节，放在 `Prefixed` 等子流内时要确保剩余字节可处理。 |
-| `Select(*subcons)` | 按顺序尝试，首个成功者胜出；全部候选以 DataMismatch 失败时 `SelectError`，其 `candidates` 带候选链（序号/类别/path/cause）。`ExplicitError`/`CancelParsing`（含子类）、普通异常、程序错误、BaseException 都透传，不被当作候选失败吞掉。失败候选不回滚 context。多个不同同名表达式参数会编译失败（如 `Select(Bytes(a), Bytes(b))`）。 |
+| `Select(*subcons)` | 按顺序尝试，首个成功者胜出；全部候选以 DataMismatch 失败时抛只含 base message（`no subconstruct matched`）与 `path` 的 `SelectError`（默认不保留候选链，无 `candidates` 属性）。`ExplicitError`/`CancelParsing`（含子类）、普通异常、程序错误、BaseException 都透传，不被当作候选失败吞掉。失败候选不回滚 context。多个不同同名表达式参数会编译失败（如 `Select(Bytes(a), Bytes(b))`）。 |
 | `FocusedSeq(parsebuildfrom, *subcons)` | 聚焦字段序列：parse 返回焦点字段值（不是整个 dict/对象），build 接受单个焦点值。焦点字段用 `Renamed("焦点名", subcon)`；非焦点字段 build 时不带值（常用 `Pass` 占位）。`parsebuildfrom` 必须是 str，不接受 lambda。 |
 
 ### 流、长度前缀与地址
@@ -303,5 +303,5 @@ from neoconstruct import (
 ## 7. 异常与排查入口
 
 - 所有库异常继承 `ConstructError`；带 `path` 的错误可用于定位嵌套字段。常见基类：`CompilationError`（类定义/表达式编译）、`StreamError`（字节不足、位域不对齐等）、`ChecksumError`、`ConstError`、`CheckError`、`MappingError`、`UnionError`、`ValidationError`。
-- **控制流**：`ExplicitError`/`CancelParsing`（含子类）在 Select/Peek/GreedyRange 透传，`CancelParsing` 在顶层 parse 返回 `None`；KBI/SystemExit 原样传播；普通异常包成带 `__cause__`/`call_site` 的 `GenericConstructError`。`Select`/`Peek` 只重试 DataMismatch，`SelectError.candidates` 带候选链。`Bytes`/`BytesInteger` 是 Python 工厂函数（`type(Bytes(4)) is BytesDescriptor`，但 `Bytes is BytesDescriptor` 不成立）；int/bytes/集合参数在构造时归一化，不支持 → 构造器 `TypeError`。详见仓库 `docs/api/errors.md`。
+- **控制流**：`ExplicitError`/`CancelParsing`（含子类）在 Select/Peek/GreedyRange 透传，`CancelParsing` 在顶层 parse 返回 `None`；KBI/SystemExit 原样传播；普通异常包成带 `__cause__`/`call_site` 的 `GenericConstructError`。`Select`/`Peek` 只重试 DataMismatch，`SelectError` 只含 base message/`path`（无候选链）。`Bytes`/`BytesInteger` 是 Python 工厂函数（`type(Bytes(4)) is BytesDescriptor`，但 `Bytes is BytesDescriptor` 不成立）；int/bytes/集合参数在构造时归一化，不支持 → 构造器 `TypeError`。详见仓库 `docs/api/errors.md`。
 - 先看错误 `path`，再对照 [debugging.md](debugging.md) 的排查顺序与 [pitfalls.md](pitfalls.md) 的症状表。

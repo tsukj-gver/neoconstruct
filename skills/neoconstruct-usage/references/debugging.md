@@ -71,12 +71,12 @@ assert (p.start, p.end, p.tail) == (0, 5, b"Z")
 | `FieldValueMissingError` / dataclass 少参数 | 普通 `field()` 必填但实例化未传；`rfield` 被误当普通字段传/读 | 提供值；要缺省用 `field(..., default=...)`；自动字段用 `rfield`，不要传入 `__init__` |
 | parse 后 build 与原字节不同 | 源对象含 `rfield` 自动字段（值为 None）；多写/漏写字段；checksum 未重算 | 比较 `parsed.build()` 与原字节，而不是源对象 dataclass 相等；检查是否有 `Computed`/`Peek`/`Tell` 没写字节 |
 | `MappingError` / `UnionError` | Enum 未知标签、Mapping 无映射、Union build dict 没有命中命名视角，或 parsefrom 越界 | 提供已知标签/对象；Union 用关键字命名视角并用返回的 dict；检查 `parsefrom` |
-| `SelectError` | 所有候选都以 DataMismatch 失败或顺序不对；`exc.candidates` 列出每个候选的序号/类别/path/cause（非 DataMismatch 错误不会被重试，直接传播） | 打印 `exc.candidates` 定位每个候选的失败原因；调整候选顺序或修正数据 |
+| `SelectError` | 所有候选都以 DataMismatch 失败或顺序不对；`exc.message` 为 `no subconstruct matched`（build 为 `no subconstruct matched: <obj>`）、`exc.path` 指向 Select 字段；默认不保留候选链（无 `candidates`）；非 DataMismatch 错误不会被重试，直接传播 | 用单个候选分别 parse/build 定位失败原因；调整候选顺序或修正数据 |
 | `StreamError: expected ... actual ...` / length 错误 | `Bytes(n)`/`Prefixed`/`PaddedString` 长度字段是否符合协议 | 对照 spec；区分字节数与元素数；检查 `includelength` |
 | `RepeatError`/EOF 的 `StreamError` | `RepeatUntil` 没有满足终止式的元素，或用了 lambda/没引用 `Element()` | 按 `rfield(Element())` 写终止式；若只想读尽用 `GreedyRange` |
 | `GenericConstructError` 消息里出现 `ValidationError`/用户异常 | 自定义 `Adapter`/`Validator` 回调里抛错（嵌入字段时普通异常被包装；`Validator` 的 `ValidationError` 也会被包装） | 捕获 `ConstructError` 基类并打印 `exc.__cause__` 与 `exc.call_site`；检查回调参数签名和返回值。`ExplicitError`/`CancelParsing`（含子类）保控制流语义，KBI/SystemExit 原样传播 |
 
-查看异常时打印 `type(exc).__name__`、`str(exc)`，必要时看 `exc.path`、`exc.__cause__`（用户代码异常）与 `exc.call_site`；不要只断言 `Exception`。库异常的公共基类是 `ConstructError`（见 [api-reference.md](api-reference.md#6-完整-import-速查) 的异常 import 列表）。`Select`/`Peek` 只把 DataMismatch 当候选失败；`SelectError.candidates` 列出每个候选的序号/类别/path/cause。
+查看异常时打印 `type(exc).__name__`、`str(exc)`，必要时看 `exc.path`、`exc.__cause__`（用户代码异常）与 `exc.call_site`；不要只断言 `Exception`。库异常的公共基类是 `ConstructError`（见 [api-reference.md](api-reference.md#6-完整-import-速查) 的异常 import 列表）。`Select`/`Peek` 只把 DataMismatch 当候选失败；`SelectError` 只含 base message 与 `path`（默认无候选链）。
 
 ## 5. round-trip 与边界测试清单
 

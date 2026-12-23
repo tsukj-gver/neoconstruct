@@ -111,7 +111,7 @@ Rust 内核要把用户提供的 Python 值变成可用数据：字段值、`par
 | 编号 | Given / When / Then | 关联需求 |
 |------|----------------------|----------|
 | AC-IFC-01 | Given `int` 子类覆写 `__float__`（抛 `KeyboardInterrupt`/`ExplicitError`/`ValueError`）、一次性 `__index__` 对象、`__buffer__` 抛 `KeyboardInterrupt` 的对象作为字段值，When parse/build，Then 不在 Rust 执行协议；Host 原样传播、Control 保真、User 带 `call_site="value_normalize"`/path/`__cause__`；无 Generic 折叠。 | FR-IFC-01/02/07 |
-| AC-IFC-02 | Given `Select(Int8ub, CString)` 与一个非 int/非 str 的值，When build，Then 候选按 Mismatch（DataMismatch）拆分并选择正确候选；全部不匹配时 `SelectError` 带候选链。 | FR-IFC-07 |
+| AC-IFC-02 | Given `Select(Int8ub, CString)` 与一个非 int/非 str 的值，When build，Then 候选按 Mismatch（DataMismatch）拆分并选择正确候选；全部不匹配时抛只含 base message/path/类别的 `SelectError`（无候选链）。 | FR-IFC-07 |
 | AC-IFC-03 | Given `Bytes(EvilIndex())`（`__index__` 抛 `KeyboardInterrupt`）与 `Bytes(object())`，When 调用构造器，Then 前者 KBI 原样穿出构造器、编译器不接触该对象；后者在构造器抛出带参数名/期望契约/实际类型/建议的异常；Rust 载体只保存规范值。 | FR-IFC-04 |
 | AC-IFC-04 | Given 精确 `int`/`bytes`/`list` 字段值与 numpy 标量/`IntEnum`/生成器/`memoryview` 字段值，When parse/build，Then 精确值路径无额外 Python 调用；非精确值经归一化得到相同结果；`parse(data)` 对 `bytearray`/`memoryview`/bytes-like 输入归一化为精确 `bytes`。 | FR-IFC-05、NFR-IFC-01/04 |
 | AC-IFC-05 | Given `CallSite` 枚举全集与异常穿透参数化测试的站点集合，When 运行门禁，Then 两集合相等；`src` 中不存在协议名字符串探测、隐式 `From<PyErr>` 与丢异常的 `map_err`；禁用的协议 API 只出现在 L7 固定文件清单。 | FR-IFC-06/08、NFR-IFC-03 |

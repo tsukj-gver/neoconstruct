@@ -63,7 +63,7 @@ ConstructError(message="", path=None)
 | `IndexFieldError` | `Index()` 字段用在数组/重复迭代上下文之外（parse） | 当前实现报 `IndexFieldError`（不是返回 `None`）；实测 `path` 含字段名 |
 | `StringError` | 字符串编解码失败（非法 UTF-8/ASCII 非 ASCII/非 `str` 输入等）；调用 `StringEncoded` 总是抛它 | 不支持的编码名通常是 `CompilationError`；个别内部路径也会复用它（实现细节） |
 | `ExplicitError` | 由用户代码（如 `Adapter._decode/_encode`、`__post_init__`）主动抛出，表示“立即终止，不得吞掉”；**用户子类同样有效**（按 `isinstance` 识别） | Control 类：`Select`/`Peek`/`GreedyRange` 透传、不重试；类型与消息保留，`path` 指向字段 |
-| `SelectError` | `Select` 所有候选都以 DataMismatch 失败；空 `Select` 的 parse/build | `candidates` 属性为候选链列表，每项含 `index`（候选序号）、`category`（均为 `data_mismatch`）、`path`、`message` 与 `cause`（原始异常）；根 `message` 只含 base（`no subconstruct matched`；build 侧为 `no subconstruct matched: <obj>`），**不包含候选摘要**；每个候选的序号/类别/path/消息/原因请看 `candidates`（首次访问时惰性构造的普通 `list`，重复访问同一对象）。Control/Host/User/Program 类错误不作为候选失败，直接传播 |
+| `SelectError` | `Select` 所有候选都以 DataMismatch 失败；空 `Select` 的 parse/build | `SelectError` 只保证 base `message`（parse `no subconstruct matched`；build `no subconstruct matched: <obj>`）、`path` 与 DataMismatch 类别；**默认不保留候选链，没有 `candidates` 属性**（产品决定：默认不收集每个候选的错误/摘要；调试需逐候选验证）。Control/Host/User/Program 类错误不作为候选失败，直接传播 |
 | `ConstError` | `Const` parse 结果不等于期望值；build 传入非 `None` 且不等于期望值 | `None` build 由节点补常量，不报错 |
 | `CheckError` | `Check` 表达式求值为 0/false（parse 或 build） | 非零通过；`Check` 不写字节 |
 | `ChecksumError` | `Checksum` parse 摘要不匹配；流区间越界、取不到/取到非 bytes 源等 | build 总会重算并忽略实例里的校验字段值；哈希回调自身异常可能被包装为其他/通用错误 |
@@ -113,7 +113,7 @@ ConstructError(message="", path=None)
 
 - 三个容错节点只把 **DataMismatch**（数据/类型不匹配，含输入类型不支持的 Mismatch）当作候选失败：`Select` 回退并尝试下一候选，`Peek` 返回 `None`，`GreedyRange` 回退并正常结束。
 - Program/Control/Host/User 类错误不作为候选失败，直接传播。
-- `Select` 全部候选以 DataMismatch 失败时抛 `SelectError`，其 `candidates` 列出每个候选的序号、类别、`path`、消息与 `cause`。
+- `Select` 全部候选以 DataMismatch 失败时抛 `SelectError`：`SelectError` 只保证 base `message`（parse `no subconstruct matched`；build `no subconstruct matched: <obj>`）、`path` 与 DataMismatch 类别；**默认不保留候选链，没有 `candidates` 属性**。
 - 失败候选对 context 的修改不回滚（仍是已知限制，见 [known-issues.md](known-issues.md#context)）。
 
 ### `StopFieldError` 与 `StopIf`
@@ -172,7 +172,8 @@ Python construct 中 `StringEncoded` 是内部 Adapter；neoconstruct 已把编�
 | 异常类型、`message`/`path`/`str()`、继承 | [test_errors.py](../../tests/errors/test_errors.py)、[test_repeat_generic_adapter_errors.py](../../tests/errors/test_repeat_generic_adapter_errors.py) |
 | 嵌套/数组 `path`、字段级定位 | [test_error_path_quality.py](../../tests/errors/test_error_path_quality.py) |
 | 回调普通异常包装、callable 拒绝、Explicit/Cancel | [test_repeat_generic_adapter_errors.py](../../tests/errors/test_repeat_generic_adapter_errors.py) |
-| 全部回调站点与值归一化的异常分类（子类/KBI/SystemExit/普通异常/`__cause__`/`call_site`）、Select/Peek/GreedyRange 只重试 DataMismatch、`SelectError.candidates` | [test_error_boundary_taxonomy.py](../../tests/errors/test_error_boundary_taxonomy.py) |
+| 全部回调站点与值归一化的异常分类（子类/KBI/SystemExit/普通异常/`__cause__`/`call_site`）、Select/Peek/GreedyRange 只重试 DataMismatch | [test_error_boundary_taxonomy.py](../../tests/errors/test_error_boundary_taxonomy.py) |
+| `SelectError` 默认契约：base message/path/类别、无 `candidates`、空 Select 仍报错 | [test_select_error_contract.py](../../tests/errors/test_select_error_contract.py) |
 | 值门回归（非精确值、构造器归一化、`Bytes` 工厂函数） | [test_boundary_value_gate_regressions.py](../../tests/errors/test_boundary_value_gate_regressions.py)、[test_normalize_contract.py](../../tests/errors/test_normalize_contract.py) |
 | `__post_init__` 错误分类 | [test_struct_post_init_error_classification.py](../../tests/errors/test_struct_post_init_error_classification.py) |
 | 字符串/时间戳/旋转、整数/填充/范围、映射/联合、校验/选择 | [test_string_timestamp_rotation_errors.py](../../tests/errors/test_string_timestamp_rotation_errors.py)、[test_integer_padding_range_errors.py](../../tests/errors/test_integer_padding_range_errors.py)、[test_mapping_union_errors.py](../../tests/errors/test_mapping_union_errors.py)、[test_check_terminated_selection_errors.py](../../tests/errors/test_check_terminated_selection_errors.py) |

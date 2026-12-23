@@ -96,7 +96,7 @@ assert Header.parse(b"\xCA\xFE\x01ABCD") == h  # parse 结果与源对象相等
 4. **长度和终止语义别混**：`Prefixed` 的 length 是**字节**数（`includelength=True` 含长度字段自身），`PrefixedArray` 的 count 是**元素**数；`RepeatUntil` 的哨兵必须在元素上满足，否则 parse 抛 `StreamError`。位域总位数不是 8 的倍数会在 parse/build 报错；不足时用 `Padding(n)` 按 bit 补齐。
 5. **`Const` 的参数顺序是 `(value, subcon)`**，如 `Const(0x01, Int8ub)`；bytes 值可省略 subcon（自动推断 `Bytes(len(value))`），int 值必须显式给 subcon。更多症状与替代方案见 [pitfalls.md](references/pitfalls.md)。
 
-**当前已知问题（非承诺）**：表达式在六个映射/枚举/命名元组包装器中丢失；Context 快照与失败不回滚；VM 32 槽只在运行期检查。错误边界已修复：`ExplicitError`/`CancelParsing` 子类保真、KBI/SystemExit 原样传播、普通异常带 `__cause__`/`call_site`、`Select` 只重试 DataMismatch 且 `SelectError.candidates` 带候选链；输入值在构造器/运行期归一化（不支持 → 构造器 `TypeError`）。已修复项见 known-issues 的 ✅ 标注。详见 [docs/api/known-issues.md](../../docs/api/known-issues.md)。
+**当前已知问题（非承诺）**：表达式在六个映射/枚举/命名元组包装器中丢失；Context 快照与失败不回滚；VM 32 槽只在运行期检查。错误边界已修复：`ExplicitError`/`CancelParsing` 子类保真、KBI/SystemExit 原样传播、普通异常带 `__cause__`/`call_site`、`Select` 只重试 DataMismatch（`SelectError` 默认只含 base message/path，无候选链）；输入值在构造器/运行期归一化（不支持 → 构造器 `TypeError`）。已修复项见 known-issues 的 ✅ 标注。详见 [docs/api/known-issues.md](../../docs/api/known-issues.md)。
 
 ## 维护提示
 

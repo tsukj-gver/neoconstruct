@@ -4,7 +4,7 @@
 |----|------|
 | 文档编号 | ARCH-NEO-001 |
 | 文档状态 | 设计基线（规范性目标架构） |
-| 版本 | 2.8 |
+| 版本 | 2.9 |
 | 负责人 | 架构维护者（协作规则见[贡献指南](../CONTRIBUTING.md)） |
 | 读者 | 维护者、贡献者、架构评审者、AI 编码代理 |
 | 关联文档 | [表达式设计](design/expressions.md)、[所有权、GC 与 FFI 边界设计](design/ownership-and-ffi.md)、[描述符与可扩展性设计](design/descriptors-and-extensibility.md)、[公共输入类型与接口契约设计](design/interface-contract.md)、[实现证据](architecture-evidence.md)（非规范）、[API 参考](api/README.md)、[测试策略](testing.md)、[验收标准](acceptance-criteria.md) |
@@ -16,6 +16,7 @@
 
 | 版本 | 说明 |
 |------|------|
+| 2.9 | DEC-09 修订：默认 `SelectError` 不保留候选链（仅 base message/path/类别）；同步 XC-01/XC-06、6.5、QA-05、AC-ARCH-04 |
 | 2.8 | 新增 DEC-18 值契约与归一化门（L5 只接收规范值、L6 不执行隐式协议、L7 两扇门一表）；L3/L5/L6/L7 层卡、5.4 数据形态、D-14、ST-09、AC-ARCH-11；登记第四篇特性设计（接口契约） |
 | 2.7 | 精简 L5a/L7 的说明：以层定义与分层理由表达入口/句柄与宿主适配职责 |
 | 2.6 | 明确 L5a 引擎入口/句柄（入站端口）与 L7 宿主互操作（出站端口）的职责与变化轴 |
@@ -313,7 +314,7 @@ neoconstruct 是一个 Python 库：用户用 `@dataclass` 风格声明二进制
 ### 6.5 并发与失败
 - 计划不可变，可在 GIL 约束下共享；每次调用独立 Context/Stream/Path，不在调用间共享可变状态。
 - 错误通过 `ConstructError` 返回并在入口转对应 Python 异常；正常错误路径不 panic，不留下半构造槽位或可变全局状态；`BaseException` 不包装、不吞。
-- 顶层 `CancelParsing`：parse 顶层返回 `None`；build 传播。`Select`/`Peek` 只重试 DataMismatch；Program/Control/Host/User 传播；`SelectError` 带候选错误链（DEC-09）。
+- 顶层 `CancelParsing`：parse 顶层返回 `None`；build 传播。`Select`/`Peek` 只重试 DataMismatch；Program/Control/Host/User 传播；`SelectError` 默认只含 base message/path/类别（DEC-09）。
 
 **层标签覆盖**：6.1–6.5 的层标签/条目覆盖 L1–L7、L2a/L2b/L2c、L5a/L5b、L6a–L6d（L2b 见 6.1 步骤 2；L2c 见 6.1 步骤 2 与 6.2/6.3 步骤 6）。该覆盖是 COR-01 的检查对象。
 
@@ -340,12 +341,12 @@ Python 进程内有 `neoconstruct` Python 包（L1、L2a–L2c、L3 的 Python �
 
 | 编号 | 概念 | 必须遵循的规则 | 详细设计 |
 |------|------|----------------|----------|
-| XC-01 | 错误模型 | 内部只返回 `ConstructError`（或直通宿主异常）；带 path 与 DataMismatch/Program/Control/Host/User 类别；显式用户回调经唯一 `call_user`、非精确值经归一化门；Explicit/Cancel 按子类型保真；BaseException 不包装/不吞；普通异常保留 cause；Select/Peek 只重试 DataMismatch 且 `SelectError` 带候选链；不得按消息子串分类 | [所有权设计](design/ownership-and-ffi.md)第 5、8 章；[API 参考](api/README.md)；DEC-06/09 |
+| XC-01 | 错误模型 | 内部只返回 `ConstructError`（或直通宿主异常）；带 path 与 DataMismatch/Program/Control/Host/User 类别；显式用户回调经唯一 `call_user`、非精确值经归一化门；Explicit/Cancel 按子类型保真；BaseException 不包装/不吞；普通异常保留 cause；Select/Peek 只重试 DataMismatch，`SelectError` 默认只含 base message/path/类别；不得按消息子串分类 | [所有权设计](design/ownership-and-ffi.md)第 5、8 章；[API 参考](api/README.md)；DEC-06/09 |
 | XC-02 | 所有权与 GC | 跨调用保存值必须 owned；借用只在调用栈内；槽位由自身保活；GC 不可见强引用环必须消除或有 GC 协议；计划不持用户类强引用 | [所有权设计](design/ownership-and-ffi.md) |
 | XC-03 | 表达式作用域 | 每站点唯一；作用域编译期确定；字段引用是槽位；静态参数位上的常量整数参数不是 ExprSite（spec 声明的表达式型参数除外）；对象读取与整数运算分离；按名读取与表达式共享可见性；VM 资源上限编译期检查 | [表达式设计](design/expressions.md)；DEC-04/13 |
 | XC-04 | 单一事实源与穷尽 | 构造器事实只在 ConstructorSpec；节点元数据构造时产生；语义判断穷尽枚举或由 spec 派生；禁止第二份手写镜像与语义通配 | [描述符设计](design/descriptors-and-extensibility.md) |
 | XC-05 | 不变性与并发 | 计划只读；每次调用独立 Context/Stream/Path；计划多调用共享；GIL 下不并发访问 Python 对象 | 第 5–6 章；[所有权设计](design/ownership-and-ffi.md) |
-| XC-06 | 诊断与可观测性 | 错误定位到字段/站点/原因；path 可读；不得以吞异常实现容错；Select 失败带候选链；Probe 的 stdout 是已文档化契约（不列为缺陷） | [表达式设计](design/expressions.md)第 8 章；[所有权设计](design/ownership-and-ffi.md)第 5 章 |
+| XC-06 | 诊断与可观测性 | 错误定位到字段/站点/原因；path 可读；不得以吞异常实现容错；Select 全部失败报带 path 的 `SelectError`（默认不保留候选链）；Probe 的 stdout 是已文档化契约（不列为缺陷） | [表达式设计](design/expressions.md)第 8 章；[所有权设计](design/ownership-and-ffi.md)第 5 章 |
 | XC-07 | 兼容性与版本 | 公开 API/线格式/错误类别以 API 参考与验收标准为准；内部伪代码不是第三方 ABI；错误文案不逐字契约；parity 已知分歧必须登记（QA-06/AC-ARCH-08）；非 abi3/PyO3 见 DEC-16 | [API 参考](api/README.md)、[验收标准](acceptance-criteria.md) |
 | XC-08 | 安全与输入信任 | 不可信字节/对象/回调输入必须经长度、边界、范围、类型校验；不得越界、UB 或 panic；只有审查过的热点允许 `unsafe` 并带 SAFETY 说明 | 3.3、[表达式设计](design/expressions.md)第 11 章 |
 
@@ -363,7 +364,7 @@ Python 进程内有 `neoconstruct` Python 包（L1、L2a–L2c、L3 的 Python �
 | DEC-06 统一 call_user 与异常保真 | 所有用户回调经 L7 call_user；按 Python isinstance/子类语义识别 Explicit/Cancel；BaseException 直通；普通 Exception 包装并保留 cause。理由：控制流不被降级、原因可追踪 | 弃节点局部 map_err/消息子串/精确类指针；代价是回调清单与参数化测试 | L6、L7；call_user/CallSite/异常映射；V-04/V-06；CN-04/07/08；QA-05；AC-ARCH-04 | 已接受 |
 | DEC-07 元数据单源与穷尽 | NodeMeta/PlanSummary/ValuePolicy 由构造派生；op/错误映射单源；语义判断穷尽枚举。理由：漏接可检测，禁止第二份手写镜像 | 弃手写 has_expressions/ValueKind 通配/双 opcode 表；代价是迁移与覆盖测试 | L3、L4、L5b、L6；NodeMeta/PlanSummary/ValuePolicy/op 表；V-03/V-04；CN-06/07；QA-04/07；AC-ARCH-05 | 已接受 |
 | DEC-08 扩展硬依赖、fail-fast 导入 | 扩展缺失、ABI 不匹配或异常类初始化失败时 import 立即失败并给出可操作提示；不保留半可用状态或第二套编译实现。理由：错误早、可诊断 | 弃宽松导入/纯 Python 降级；前向引用不由本决策承诺，见 DEC-11；代价是安装期硬依赖 | L5a、L7；导入契约、编译入口、容器依赖；V-02/V-03；CN-02/08/09；QA-08；AC-ARCH-06 | 已接受 |
-| DEC-09 错误分类学与容错策略 | 唯一分类表 DataMismatch/Program/Control/Host/User；Select/Peek 只重试 DataMismatch；SelectError 带候选错误链；其他类别传播。理由：不吞程序/控制流/宿主异常，失败可诊断 | 弃“除 Explicit 外都吞”与消息判断；代价是既有行为变更与参数化测试 | L6b、L7；ErrorCategory/SelectError 候选链；V-04/V-06；CN-03/04/07；QA-02/05；AC-ARCH-04/10 | 已接受 |
+| DEC-09 错误分类学与容错策略 | 唯一分类表 DataMismatch/Program/Control/Host/User；Select/Peek 只重试 DataMismatch；`SelectError` 默认只含 base message/path/类别、不保留候选链（候选诊断须显式 opt-in，不承诺）；其他类别传播。理由：不吞程序/控制流/宿主异常，错误对象轻量 | 弃“除 Explicit 外都吞”与消息判断；弃默认候选链（构造/格式化成本与对象体积）；代价是既有行为变更与参数化测试 | L6b、L7；ErrorCategory/SelectError；V-04/V-06；CN-03/04/07；QA-02/05；AC-ARCH-04/10 | 已接受 |
 | DEC-10 Context 单一权威、只读投影与回滚 | owned 槽位是编译消费者唯一权威；可见映射是只读投影；Adapter context 形态一致；Select/Peek 失败回滚 Stream 与 Context；按名读取与表达式同可见性。理由：防止实例值/表达式值不一致 | 弃 dict/槽位双权威、活 dict 写穿；代价是 API 语义收敛与回滚成本 | L6b、L6d、L7；Context/EnvFrame/投影/回滚；V-04/V-05；CN-03/04/05/07；QA-02/05/06；AC-ARCH-02/04/10 | 已接受 |
 | DEC-11 类型前向引用的产品决策（待决策） | 是否支持及语法待定。理由：当前无公开表达入口、lazy 生产不可达，不应作为承诺。决策前不得把延迟解析作为规范义务；若支持须先定义惰性语法、计划发布时间与单管线 AC；若不支持须删除机制/测试并修正文档 | 支持需新语法/单管线；不支持则删机制并修文档；继续保留死代码不采用 | L2a、L5a、L5b、L6b；lazy/UnresolvedReference 入口；V-07；CN-06/08/10；无已接受 AC，开放项见 evidence | 待决策 |
 | DEC-12 描述符独立执行：本基线不支持 | 本基线明确不支持任何描述符对象独立 parse/build；唯一入口是 StructMixin/BitStructMixin 的 parse/build，Adapter 仅嵌入后经 L7 回调。理由：消除 Adapter 独立/嵌入双语义 | 统一所有描述符独立编译成本高，保留双语义不采用；代价是清理文档/错误信息 | L1、L2c；描述符执行 API/文档契约；V-08；CN-01/06/08；QA-06/接口评审 | 已接受 |
@@ -386,7 +387,7 @@ Python 进程内有 `neoconstruct` Python 包（L1、L2a–L2c、L3 的 Python �
 | QA-02 | 安全/内存 | 任意输入字节（截断、超大计数、恶意对象/回调）返回构造错误或完成，不崩溃/越界/UB；GIL 约束下并发/重入不破坏每次调用 Context 隔离 | Rust/错误路径/压力/fuzz + 并发/重入用例；[验收标准](acceptance-criteria.md) |
 | QA-03 | GC/资源 | 动态创建并丢弃用户类/句柄后，重复 gc.collect() 回收类（weakref 失效），重复定义/丢弃不线性泄漏（普通类、AlignedStruct、含 Adapter、嵌套 StructRef） | CI 门禁中的 weakref + 多次 gc.collect() 生命周期回归，失败即阻断 |
 | QA-04 | 可扩展性 | 新增带表达式构造器只改 ConstructorSpec、族 builder、Node、Python 门面和测试；不改全局 has_expressions/ValueKind/_EXPR_SLOT_NAMES 镜像 | 注册表双向覆盖/扩展检查清单（CI 覆盖测试）；评审 |
-| QA-05 | 可诊断性 | 失败带可区分错误类别、字段/索引 path；Explicit/Cancel 子类、BaseException、普通异常及 __cause__ 按 DEC-06/09；表达式错误定位站点；SelectError 带候选链 | CI 门禁中的参数化回调异常/分类/候选链测试；错误路径测试 |
+| QA-05 | 可诊断性 | 失败带可区分错误类别、字段/索引 path；Explicit/Cancel 子类、BaseException、普通异常及 __cause__ 按 DEC-06/09；表达式错误定位站点；`SelectError` 带字段 path（默认无候选链） | CI 门禁中的参数化回调异常/分类/SelectError 契约测试；错误路径测试 |
 | QA-06 | 兼容性 | 公开 API、线格式、错误类别契约有效；parity/system 通过；已知差异与限制保留或显式更新；已知 parity 语义分歧在唯一登记表记录并关联 DEC/测试 | [API 参考](api/README.md)、[验收标准](acceptance-criteria.md)；兼容性差异登记检查 |
 | QA-07 | 可维护性 | 语义决定不依赖通配分支或消息子串；每个构造器/节点/op/错误在注册表或映射中恰有一条登记；覆盖测试对缺登记失败 | CI 覆盖测试 + 编译期穷尽检查 + 评审 |
 | QA-08 | 构建/部署 | 受支持 CPython 版本的 wheel 可构建并可加载；扩展缺失、ABI 不匹配或异常类初始化失败时导入立即给出可操作错误 | CI 构建矩阵 + 导入失败测试；支持矩阵见 DEC-16 |
@@ -398,7 +399,7 @@ Python 进程内有 `neoconstruct` Python 包（L1、L2a–L2c、L3 的 Python �
 | AC-ARCH-01 | Given 代表性构造器声明，When build 后 parse，Then 值/字节/错误语义符合 API 契约且参考实现 parity 通过 | QA-01、QA-06 |
 | AC-ARCH-02 | Given 含长度/条件表达式、超过 16 字段的结构与引用 Index/Element 的 RepeatUntil，When parse/build 且索引 >256，Then 结果正确、无生命周期错误 | QA-02、QA-04 |
 | AC-ARCH-03 | Given 动态定义并持实例的类（含 AlignedStruct、Adapter、嵌套 StructRef），When 删除外部引用并反复 gc.collect()，Then 类弱引用失效、无 GC 不可见强环；该场景必须作为 CI 门禁 | QA-03 |
-| AC-ARCH-04 | Given 回调在 Adapter/post-init/hashfunc/factory/Enum/Hex/属性读取等路径抛出 Explicit/Cancel 子类、KeyboardInterrupt、SystemExit、普通 ValueError，When parse/build 及 Select/Peek 候选，Then 子类控制流保真、BaseException 原样传播、普通异常带 path/site 和 cause、SelectError 带候选链；必须作为 CI 门禁 | QA-05 |
+| AC-ARCH-04 | Given 回调在 Adapter/post-init/hashfunc/factory/Enum/Hex/属性读取等路径抛出 Explicit/Cancel 子类、KeyboardInterrupt、SystemExit、普通 ValueError，When parse/build 及 Select/Peek 候选，Then 子类控制流保真、BaseException 原样传播、普通异常带 path/site 和 cause、`SelectError` 只含 base message/path/类别且无 `candidates` 属性；必须作为 CI 门禁 | QA-05 |
 | AC-ARCH-05 | Given 仅按扩展清单新增一个测试构造器，When 编译并运行覆盖测试，Then 无需改全局镜像；删除任一注册/元数据条目使覆盖测试失败 | QA-04、QA-07 |
 | AC-ARCH-06 | Given 在受支持 CPython 上安装 wheel，When 导入并执行代表性 parse/build，Then 成功；扩展缺失/ABI 不匹配/异常初始化失败时导入立即失败并给出可操作消息 | QA-08 |
 | AC-ARCH-07 | Given 一次性能敏感重构，When 运行固定环境/依赖的自动 CI 或 nightly 基准 job，Then 可复现且无未说明回归；owned 引用计数成本按设计记录（低于预算或带负责人豁免） | QA-01、QA-06 |
@@ -454,7 +455,7 @@ Python 进程内有 `neoconstruct` Python 包（L1、L2a–L2c、L3 的 Python �
 
 | ID | 42010 概念/结构要素（本文理解） | 本文位置 / 证据 | 状态 | 说明 / 未验证项 |
 |----|----------------------------------|------------------|------|------------------|
-| SC-01 | AD 识别：标题、编号、版本、状态、所有者、读者、关联文档、修订 | 文档控制、修订记录；[docs/README](README.md) | 满足 | 版本 2.8；修订为摘要，无过程流水账 |
+| SC-01 | AD 识别：标题、编号、版本、状态、所有者、读者、关联文档、修订 | 文档控制、修订记录；[docs/README](README.md) | 满足 | 版本 2.9；修订为摘要，无过程流水账 |
 | SC-02 | AD 目的、范围、概览与阅读方式 | 1.1–1.5、4.1、5.1、第 6 章 | 满足 | 覆盖逻辑结构、运行时、构建/部署与横切；不重复 API/测试文档 |
 | SC-03 | 识别利益相关者 | 1.3：S-01–S-06 | 满足 | 含应用/贡献者/维护者/发布/测试/AI 代理；无外部合同方，见 CN-11 裁剪 |
 | SC-04 | 识别关注点并与利益相关者关联；常见 fundamental concerns 的适用性 | 1.3：CN-01–CN-12 覆盖表；用途、可行性、风险/影响、安全/隐私、性能、可维护性、可测试性、兼容、构建/部署、治理；隐私/合规/可用性的裁剪理由 | 满足（适用项；静态 pair 闭环已核查）；裁剪 | 每个适用项有利益相关者与 VP/view；S×CN→VP pair 闭环已静态核查（COR-06）；CN-11/12 不适用理由在 1.3；主要利益相关者列非穷尽 |
@@ -472,7 +473,7 @@ Python 进程内有 `neoconstruct` Python 包（L1、L2a–L2c、L3 的 Python �
 | SC-16 | 对应关系/结构的维护与再核查规则 | COR-10 维护触发、COR-11 术语、1.3 覆盖、B.3；文档校验约定 | 满足（文档规则；静态核对步骤已执行）；未验证（持续自动执行） | 结构/视点/证据变更时按 B.3 再核查；自动检查仍有限 |
 
 ### B.2 自查结论与边界
-- **文档结构自查（v2.8）**：v2.8 新增 DEC-18/D-14/ST-09/AC-ARCH-11 与第四篇特性设计登记，结构要素不变；S/ST 命名、S↔VP↔V 闭环、COR-01 的 L2b/L2c 覆盖、COR-02/03 的容器/L3 归属、V-07 组件边界已修复并通过静态闭环；v2.5 修复精简搬迁残留（C/G 逐条 ID、5.3 分层理由、旧章节引用、旧层标签、R 编号说明）通过 B.4 静态核对；v2.6 明确 L5a 入站端口与 L7 出站宿主端口的职责，v2.7 以层定义与分层理由表达，不改变结构要素。SC-01–SC-08、SC-10、SC-11、SC-12 的结构项成立或有裁剪。SC-09 的静态闭环已核查（B.4），但逐条自动执行未建，仍含未验证部分；SC-13 裁剪，SC-14/SC-15 未验证。结论是“目标架构文档结构已过静态自查”，**不是**认证、不是规则持续执行、不是实现已验证。
+- **文档结构自查（v2.9）**：v2.9 仅修订 DEC-09 及相关 XC/QA/AC 的 `SelectError` 候选链表述，结构要素不变；v2.8 新增 DEC-18/D-14/ST-09/AC-ARCH-11 与第四篇特性设计登记，结构要素不变；S/ST 命名、S↔VP↔V 闭环、COR-01 的 L2b/L2c 覆盖、COR-02/03 的容器/L3 归属、V-07 组件边界已修复并通过静态闭环；v2.5 修复精简搬迁残留（C/G 逐条 ID、5.3 分层理由、旧章节引用、旧层标签、R 编号说明）通过 B.4 静态核对；v2.6 明确 L5a 入站端口与 L7 出站宿主端口的职责，v2.7 以层定义与分层理由表达，不改变结构要素。SC-01–SC-08、SC-10、SC-11、SC-12 的结构项成立或有裁剪。SC-09 的静态闭环已核查（B.4），但逐条自动执行未建，仍含未验证部分；SC-13 裁剪，SC-14/SC-15 未验证。结论是“目标架构文档结构已过静态自查”，**不是**认证、不是规则持续执行、不是实现已验证。
 - **实现与证据/标准角色**：正文是目标设计；当前实现差距、失败基线、测量、开放项证据在 [architecture-evidence.md](architecture-evidence.md)（非规范），只能评估实现，不能反向定义目标；SC-15 保持未验证。本自查以 42010 为概念依据；29148/29119-3 是正式标准，arc42/C4/SEI/ADR 是实践模板/模型/方法/实践，IEEE 1016-2009 是历史参考；正式合规需独立评估。不复制标准全文，不声称覆盖所有条款/利益相关者/视点，不把未验证项写成满足。
 
 ### B.3 如何核查与维护
@@ -480,6 +481,6 @@ Python 进程内有 `neoconstruct` Python 包（L1、L2a–L2c、L3 的 Python �
 2. **DEC/QA/AC/证据**：新增/修改 DEC 时更新第 9 章表及 COR-04/08 追溯；QA/AC 变更检查 QA→AC 和验证方式；层/容器/接口/流程变化按 COR-10 同步。目标变更先经 DEC/评审并更新目标文档，再刷新 evidence；未建门禁只能记入 evidence，不把 as-built 违规写回正文。
 3. **再核查/工具边界**：每轮评审重跑 B.4、更新附录 B 状态与 evidence 的未验证项，保留“未验证/裁剪/部分符合/不满足”的诚实状态。当前无第三方认证/合规工具；本地链接/锚点/表列/围栏与 ID 检查只证明文档内部一致性，不能证明实现符合设计或满足标准全部条款。
 
-### B.4 v2.8 静态再核查记录（非第三方审计）
+### B.4 v2.9 静态再核查记录（非第三方审计）
 - **静态核对**：S-01–S-06 仅利益相关者，ST-01–ST-09 仅策略；S×CN→VP pair 全部有 VP 同时列出 S 与 CN；V 各恰遵循一个 VP，V 的 S/CN/MK 集合与 VP 规格相等；每个 VP 恰有一个 view，MK-01–MK-09 均被声明/使用。6.1–6.5 层标签覆盖 L1–L7 与 L2a/L2b/L2c、L5a/L5b、L6a–L6d（L2b 见 6.1 步骤 2，L2c 见 6.2/6.3 步骤 6）；7.1 与 L3 Python/Rust 数据载体划分一致，COR-01/02/03 成立。C-01–C-08、G-01–G-07、N-01–N-05、D-01–D-14、DEC-01–DEC-18、AC-ARCH-01–AC-ARCH-11 逐条有定义与闭环（D-14/DEC-18/AC-ARCH-11 为 v2.8 新增；D-01/D-03 已登记 L1/L3 对 L7 共享叶子 helper `_normalize` 的唯一例外，与 6.1/6.2/6.3 流程及 D-14 一致）；接口契约设计在文首登记为 V-08 组件，其 §7.1/§7.5/§8 为 V-05 共享组件；5.3–5.6 章节连续，正文无旧审视层标签或旧章节引用；COR/SC/CN/DEC 引用可解析，V-07 组件不含证据/自查，表列/围栏/本地链接/锚点检查通过。
 - **仍未验证**：自动门禁/持续执行、第三方正式审计、实现/as-built 与设计一致性；见 evidence。上述静态核查不等于这些验证。

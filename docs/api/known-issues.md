@@ -33,13 +33,13 @@ class P(StructMixin):
 <a id="exceptions"></a>
 ## 2. 异常与控制流：子类、BaseException 与原因链（✅ 已修复）
 
-所有显式用户回调与值归一化经统一边界调用：`ExplicitError`/`CancelParsing` 及其用户子类按 `isinstance` 保真（Control 类）；`KeyboardInterrupt`/`SystemExit` 等非 `Exception` 的 `BaseException` 原样传播（Host 类，不包装、不吞、不参与候选重试）；普通用户异常包装为带 `__cause__`、`call_site`、`path` 的构造错误（User 类）。`Select`/`Peek`/`GreedyRange` 只把 DataMismatch 当候选失败；`SelectError.candidates` 提供候选链（序号/类别/path/消息/cause）。顶层 parse 的 `CancelParsing`（含子类）返回 `None`，build 传播。完整规则见 [errors.md](errors.md#special-control-flow)。
+所有显式用户回调与值归一化经统一边界调用：`ExplicitError`/`CancelParsing` 及其用户子类按 `isinstance` 保真（Control 类）；`KeyboardInterrupt`/`SystemExit` 等非 `Exception` 的 `BaseException` 原样传播（Host 类，不包装、不吞、不参与候选重试）；普通用户异常包装为带 `__cause__`、`call_site`、`path` 的构造错误（User 类）。`Select`/`Peek`/`GreedyRange` 只把 DataMismatch 当候选失败；`SelectError` 只含 base message/`path`/类别（默认不保留候选链，无 `candidates` 属性；[test_select_error_contract.py](../../tests/errors/test_select_error_contract.py)）。顶层 parse 的 `CancelParsing`（含子类）返回 `None`，build 传播。完整规则见 [errors.md](errors.md#special-control-flow)。
 
 值归一化（`call_site="value_normalize"`）遵循同一分类：`__index__`/`__float__`/`__bytes__`/`__buffer__`/`__iter__`/`repr` 等协议内抛出的异常分别为 Host/Control/User；类型不支持（Mismatch）是节点自己的 DataMismatch（可重试），不再出现“unhashable 被当作用户异常”的情况。非精确查找键/值不会触发用户的 `__hash__`/`__eq__`；`Const` 比较两侧要求精确内置。
 
 
 
-测试：[test_error_boundary_taxonomy.py](../../tests/errors/test_error_boundary_taxonomy.py)、[test_boundary_value_gate_regressions.py](../../tests/errors/test_boundary_value_gate_regressions.py)、[test_normalize_contract.py](../../tests/errors/test_normalize_contract.py)。旧描述（精确类识别、KBI 被包装/吞、`__cause__` 为 `None`、无候选链）已不再成立；有意变更已进入兼容性登记（见 [compatibility.md](compatibility.md)）。
+测试：[test_error_boundary_taxonomy.py](../../tests/errors/test_error_boundary_taxonomy.py)、[test_boundary_value_gate_regressions.py](../../tests/errors/test_boundary_value_gate_regressions.py)、[test_normalize_contract.py](../../tests/errors/test_normalize_contract.py)。旧描述（精确类识别、KBI 被包装/吞、`__cause__` 为 `None`）已不再成立；默认 `SelectError` 不提供候选链（见 [test_select_error_contract.py](../../tests/errors/test_select_error_contract.py)）；有意变更已进入兼容性登记（见 [compatibility.md](compatibility.md)）。
 
 <a id="context"></a>
 ## 3. Context：快照、三种形态与失败回滚

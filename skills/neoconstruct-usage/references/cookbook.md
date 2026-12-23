@@ -143,7 +143,7 @@ assert P(value=b"AB").build() == b"AB"
 assert P(value=0x5A).build() == b"Z"
 ```
 
-`Select` 按顺序取首个成功者；全部候选以 DataMismatch 失败时抛 `SelectError`，其 `candidates` 列出每个候选的序号/类别/path/cause。`ExplicitError`/`CancelParsing`（含子类）、普通异常、程序错误以及 `KeyboardInterrupt`/`SystemExit` 都不会被当候选项失败吞掉，直接传播。失败候选改写的 context 不会回滚；不要在候选里靠修改 context 传状态。把更具体的候选放前面，避免短候选抢先匹配。见 [known-issues.md](../../../docs/api/known-issues.md#exceptions)。
+`Select` 按顺序取首个成功者；全部候选以 DataMismatch 失败时抛只含 base message 与 `path` 的 `SelectError`（默认不保留候选链；要定位某个候选为何失败，单独用该候选 parse/build）。`ExplicitError`/`CancelParsing`（含子类）、普通异常、程序错误以及 `KeyboardInterrupt`/`SystemExit` 都不会被当候选项失败吞掉，直接传播。失败候选改写的 context 不会回滚；不要在候选里靠修改 context 传状态。把更具体的候选放前面，避免短候选抢先匹配。见 [known-issues.md](../../../docs/api/known-issues.md#exceptions)。
 
 ### 3.5 FocusedSeq 与 Renamed
 
