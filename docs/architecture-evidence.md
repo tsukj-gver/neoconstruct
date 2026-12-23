@@ -311,9 +311,11 @@ nodes/* ──► context, error, expr, instance, path, stream；多数节点还
 
 ### D.5 阶段 A 性能证据（手动对照，非门禁）
 
-- 对照：基线 `f194b56`（GC 生命周期/声明协议/常量参数/错误边界改造前）→ `79cd96b`；i7-14700F 绑 P 核、CPython 3.13.17、release；27 用例、16 轮交错、每轮新进程；绝对值以绑核 micro（min-of-5）为准。完整数据、方法与限制见[性能](performance.md)“阶段 A 性能回归对照”。
-- 结论：普通 Struct parse/build 多数 ≤~1.10（基本回到基线）；深层嵌套 1.12–1.13，来源为每嵌套层 +54 ns 的 WeakClass upgrade（GC 安全代价）；每调用 Rust +16–18 ns、Python 包装层 parse +12 ns/build +3 ns；非精确 int 协议归一化 1.8–2.2×（Python 侧按设计执行）；Select 全失败 2.7–2.9×、type mismatch 2.4×（候选链/`safe_repr`/原因链，非热路径，且 type mismatch 仍慢于 construct 0.7–0.8×）；常量 `Bytes(2)` build −58%、bytes-like 输入 parse 0.44–0.49 为改善。
-- 状态：这是“普通路径基本恢复、深层嵌套与非精确/错误路径为已记录成本”，**不是“无回退”**；CI 性能回归阻断门禁仍未建立（AR-18）。原始结果文件在本地 `bench/results/`，不入库。
+- 对照：基线 `f194b56`（GC 生命周期/声明协议/常量参数/错误边界/Context 事务改造前）→ 最终验证提交 `3fa1f18`；i7-14700F 绑 P 核、CPython 3.13.17、release；修复版 harness、34 用例、16 轮交错、每轮新进程，MAD ≤1.0%、漂移 ≤1.7%。完整数据、口径与成本分类见[性能](performance.md)“阶段 A 性能回归对照”。
+- 更正：此前报告的“扁平 10–100 字段 Struct ≈ +17%”系 harness 延迟绑定 bug（实际测到 `StreamError` 错误路径），已撤回；修正后 flat10 +0.7%、flat100 −0.7%。
+- 结论：同语义普通路径 −3.5%～+6.3%，CI 上限全部 ≤1.07，点值 ≤1.05 达标 9/13（其余 4 项为 +16–22 ns 固定开销：WeakClass 升级、If/Aligned frame、build 入口）；旧“深层嵌套 1.12–1.13 / 每层 +54 ns”读数在最终提交上不再成立（nested_5x2 1.000、nested_2x5 1.011）。
+- 新语义成本单列：Adapter 只读快照每回调 +97–134 ns（adapter 1.312、expr+adapter 1.225、3 Adapter 1.437；按每回调绝对成本评价/记录，不按比值，当前尚无自动阈值/CI 阻断门禁）；Select 试错 ≤1.055（默认无候选链，旧“Select 全失败 2.7–2.9× 候选链成本”已随候选链删除而消失）；协议归一化 IntEnum 1.34×、int 子类 1.66×、生成器 1.39×、Enum 成员 build +130 ns/字段；错误路径 type mismatch 0.918、stream 1.22、adapter 异常 1.27、int 越界 1.14、数组短 1.06；bytes-like build 0.90–0.92、bytearray parse 0.495 为改善。
+- 状态：CI 性能回归阻断门禁仍未建立（AR-18）；原始结果文件在本地 `bench/results/`，不入库。
 
 ## E. 使用与维护规则（非规范）
 
