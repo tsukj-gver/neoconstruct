@@ -1,3 +1,4 @@
+//! 层/职责：L6b 复合节点 —— 长度前缀子流。
 //! PrefixedNode：长度前缀子流节点。
 //!
 //! Python 参考：`construct/construct/core.py` `Prefixed`（L4862-4918）。

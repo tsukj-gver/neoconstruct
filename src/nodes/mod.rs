@@ -1,3 +1,4 @@
+//! 层/职责：L6 执行树 —— `Construct` trait 与 `Node` 枚举（L6a 原子 / L6b 复合与控制）。
 //! Node 系统：Construct trait 定义与 Node 枚举（enum_dispatch 静态分派）。
 //!
 //! ## 概述

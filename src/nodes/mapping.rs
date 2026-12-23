@@ -1,3 +1,4 @@
+//! 层/职责：L6b 值策略/控制节点 —— 对象映射。
 //! MappingNode：通用对象映射节点。
 //!
 //! Python 参考：`construct/construct/core.py` `Mapping`（L2112-2156）。

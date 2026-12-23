@@ -1,3 +1,4 @@
+//! 层/职责：L6b 复合节点 —— 固定/表达式次数数组。
 //! ArrayNode：固定次数数组读写。
 //!
 //! Python 参考：`construct/construct/core.py` `Array`（L2493-2567）。

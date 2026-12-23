@@ -1,3 +1,4 @@
+//! 层/职责：L5a 入口（模块注册）—— 注册 pymodule、FFI 入口与预定义描述符单例。
 //! neoconstruct crate 入口与 pyo3 模块注册。
 //!
 //! 本 crate 是 Python 包 `neoconstruct` 的高性能 Rust 内核。

@@ -1,3 +1,4 @@
+# 层/职责：L1 用户 API 门面 —— 公开导入与 `__all__`（194 项）；解析/构建方法本体在 `_mixin.py`。
 """neoconstruct: 高性能二进制解析/构建库（Python 包层）。
 
 本包是 ``neoconstruct`` 的用户可见入口，提供声明式二进制结构定义 API。

@@ -1,3 +1,4 @@
+//! 层/职责：L6b 复合节点 —— HexDump 显示包装。
 //! HexDumpNode：HexDump 显示包装节点。
 //!
 //! Python 参考：`construct/construct/core.py` `HexDump`（L3583-3635）。

@@ -1,3 +1,4 @@
+//! 层/职责：L6b 复合节点 —— bit 级填充。
 //! BitPaddingNode：bit 级填充节点。
 //!
 //! Python 参考：`construct/construct/core.py` `Padding`（L4136，bit 域内通过

@@ -1,3 +1,4 @@
+# 层/职责：运行期值类型 —— EnumInteger/EnumIntegerString（Rust `enum_node`/编译器按模块名导入）。
 """neoconstruct 内部类（与 Python construct core.py 内部类对齐）。
 
 本模块提供 Enum 系列节点所需的内部类：

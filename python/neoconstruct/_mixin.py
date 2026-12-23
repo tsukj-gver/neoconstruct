@@ -1,3 +1,4 @@
+# 层/职责：L1/L2a/L3/L4/L5a（Python 半）同文件 —— StructMixin/parse·build 入口（L1）、field/rfield 与 dataclass 声明协议（L2a）、Tell/Computed 描述符（L3）、表达式前端与站点编译（L4）、`_compile_schema_for_class`（L5a）。
 """StructMixin 基类、``field()``/``rfield()``/``wfield()`` 声明函数、
 表达式类型系统（FieldRef/ExprRef）与 Schema 编译管线（纯 Python 实现）。
 

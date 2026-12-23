@@ -1,3 +1,4 @@
+# 层/职责：L6a 显示辅助子包入口 —— 复刻 construct `lib/` 路径；Rust 按名导入 `neoconstruct.lib.hex`。
 """neoconstruct.lib 子包。
 
 本子包是 Python construct ``construct/lib/`` 的复刻。当前仅包含

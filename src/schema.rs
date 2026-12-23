@@ -1,3 +1,4 @@
+//! 层/职责：L5a 引擎入口与句柄 —— `CompiledSchema`：计划句柄与 parse/build FFI 入口。
 //! 编译产物 [`CompiledSchema`]：不可变的执行树，关联到用户类。
 //!
 //! ## 职责

@@ -1,3 +1,4 @@
+# 层/职责：L2c Adapter 接口 —— 用户面 Adapter/SymmetricAdapter/Validator；只定义 `_decode`/`_encode` 协议，不定义何时调用。
 """用户面 Adapter 基类（Adapter / SymmetricAdapter）。
 
 通用 Adapter / SymmetricAdapter **基本在 Python 层实现**。

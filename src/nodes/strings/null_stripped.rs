@@ -1,3 +1,4 @@
+//! 层/职责：L6b 复合节点 —— null 剥离子构造器包装。
 //! NullStrippedNode：null 剥离包装器。
 //!
 //! Python 参考：`construct/construct/core.py` `NullStripped`（L5123-5178）。

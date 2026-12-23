@@ -1,3 +1,4 @@
+//! 层/职责：L6b 值策略/控制节点 —— XOR 字节变换。
 //! ProcessXorNode：XOR 字节变换节点。
 //!
 //! Python 参考：`construct/construct/core.py` `ProcessXor`（L5357-5421）。

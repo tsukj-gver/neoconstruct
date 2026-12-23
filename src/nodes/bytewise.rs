@@ -1,3 +1,4 @@
+//! 层/职责：L6b 复合节点 —— bit→byte 适配器。
 //! BytewiseNode：bit→byte 适配器。
 //!
 //! Python 参考：`construct/construct/core.py` `Bytewise(subcon)`（L1081）。

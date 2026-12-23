@@ -1,3 +1,4 @@
+//! 层/职责：L6a 原子节点 —— 任意字节长度整数。
 //! BytesIntegerNode：任意字节长度整数（对应 Python construct `BytesInteger`）。
 //!
 //! Python 参考：`construct/construct/core.py:1203-1292`（BytesInteger 类）、

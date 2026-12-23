@@ -1,7 +1,11 @@
-"""类型描述符的 Python 侧重导出（纯 Python 委托层）。
+# 层/职责：L3 描述符 Python 门面 —— 48 个 `*Descriptor` 类、工厂函数与构造器参数的声明期归一化；另重导出 Rust 侧 4 个 pyclass 描述符。
+"""描述符的 Python 门面：描述符类、工厂函数与声明期参数归一化（L3）。
 
-实际的描述符 ``pyclass`` 定义在 Rust 侧（``src/descriptors/``），由
-``_neoconstruct_core`` 扩展模块提供。本模块将其重导出，供 ``__init__.py``
+本模块定义大部分构造器的 ``*Descriptor`` 类与同名工厂函数（``Array``、
+``Padding``、``CString``、``Checksum`` …），在构造器内把参数归一化为规范值
+（经 ``_normalize``），编译器（Rust ``src/compile/``）再按类型名读取。
+少数描述符的 ``pyclass`` 定义在 Rust 侧（``src/descriptors/``，由
+``_neoconstruct_core`` 提供），本模块将其重导出，供 ``__init__.py``
 和内部模块使用。
 
 描述符形态：

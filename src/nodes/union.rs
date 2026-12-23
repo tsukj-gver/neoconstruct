@@ -1,3 +1,4 @@
+//! 层/职责：L6b 复合节点 —— 多视角联合体。
 //! UnionNode：联合体节点（多视角 parse）。
 //!
 //! Python 参考：`construct/construct/core.py` `Union`（L3641-3800）。

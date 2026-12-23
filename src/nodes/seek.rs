@@ -1,3 +1,4 @@
+//! 层/职责：L6b 复合节点 —— 流定位。
 //! SeekNode：流定位节点。
 //!
 //! Python 参考：`construct/construct/core.py` `Seek`（L4594-4640）。

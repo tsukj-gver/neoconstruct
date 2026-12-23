@@ -1,3 +1,4 @@
+//! 层/职责：L6b 复合节点 —— 终止表达式数组与循环帧。
 //! RepeatUntilNode：终止表达式数组读写。
 //!
 //! Python 参考：`construct/construct/core.py` `RepeatUntil`（L2637-2704）。

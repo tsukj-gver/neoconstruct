@@ -1,3 +1,4 @@
+# 层/职责：L3 参数词汇 —— 内置哈希算法 enum（编译器按类型名识别为内置 hashfunc）。
 """HashAlgo Python enum。
 
 neoconstruct 扩展的内置哈希算法 enum。Rust 端在 compile.rs 通过

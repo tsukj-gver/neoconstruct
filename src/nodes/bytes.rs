@@ -1,3 +1,4 @@
+//! 层/职责：L6a 原子节点 —— 固定/表达式长度字节。
 //! BytesNode：固定/表达式长度字节读写。
 //!
 //! Python 参考：`construct/construct/core.py` `Bytes`（L924-980）。

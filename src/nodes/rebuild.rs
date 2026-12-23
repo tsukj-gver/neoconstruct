@@ -1,3 +1,4 @@
+//! 层/职责：L6b 值策略/控制节点 —— build 时按表达式重算。
 //! RebuildNode：build 时基于表达式重算字段的节点。
 //!
 //! Python 参考：`construct/construct/core.py` `Rebuild`（L2975-3028）。

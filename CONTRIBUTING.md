@@ -15,8 +15,8 @@
 .github/          # GitHub Actions：CI 与发布
 Cargo.toml        # Rust crate 清单（仓库根即项目根）
 pyproject.toml    # maturin / Python 包元数据
-src/              # Rust 业务代码（nodes / descriptors / ...）
-python/           # Python 用户面包（import neoconstruct 入口）
+src/              # Rust 业务代码（compile / nodes / descriptors / ...）；层→文件地图见 src/README.md
+python/           # Python 用户面包（import neoconstruct 入口）；模块地图见 python/neoconstruct/README.md
 tests/            # Python 单元 / 集成 / parity / 系统测试 + Rust 测试
 bench/            # 性能基准套件（结果本地生成）
 docs/             # 文档地图：API 参考、架构/设计、测试/验收、性能/限制

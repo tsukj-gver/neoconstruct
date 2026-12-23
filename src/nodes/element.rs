@@ -1,3 +1,4 @@
+//! 层/职责：L6b 值策略/控制节点 —— 循环"当前元素"引用入口。
 //! ElementNode：RepeatUntil 终止表达式中"当前元素"引用入口。
 //!
 //! Python 参考无（neoconstruct 新增——Python construct 用 lambda 参数 `x`

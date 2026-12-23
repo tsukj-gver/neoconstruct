@@ -1,3 +1,4 @@
+//! 层/职责：L7 —— CPython 实例/dict 操作辅助（unsafe 集中点）。
 //! 实例构造辅助：[`create_class`] 与 [`force_setattr`]。
 //!
 //! 参考：pydantic-core `validators/model.rs`（create_class / force_setattr）。

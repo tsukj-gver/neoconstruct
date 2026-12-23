@@ -1,3 +1,4 @@
+//! 层/职责：L6a 原子节点 —— struct 格式整数/浮点编解码。
 //! FormatFieldNode：使用 struct 模块格式读写整数与浮点。
 //!
 //! Python 参考：`construct/construct/core.py` `FormatField`（L1124-1175）。

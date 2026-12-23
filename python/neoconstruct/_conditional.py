@@ -1,3 +1,4 @@
+# 层/职责：L3 描述符 —— IfThenElse/Switch/Select/FocusedSeq（历史独立模块，与 `_descriptors.py` 同层）。
 """Conditional 构造器（If / IfThenElse / Switch / Select / FocusedSeq）。
 
 本模块提供 5 个 Conditional 构造器的 Python 用户面 + Descriptor 类。

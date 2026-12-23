@@ -1,3 +1,4 @@
+//! 层/职责：L6a 原子节点 —— null 终止字符串。
 //! CStringNode：C 风格 null 终止字符串。
 //!
 //! Python 参考：`construct/construct/core.py` `CString`（L1811-1834）。

@@ -1,23 +1,25 @@
-//! 编译入口：`compile_schema` FFI 函数与描述符→节点构建逻辑。
+//! 层/职责：L5b Schema 编译（同文件含 L5a 的 `compile_schema` 入口与类声明校验）—— 描述符 → Node 执行树。
+//! 单元测试位于同目录 `tests.rs`（`#[cfg(test)] mod tests;`）。
 //!
 //! ## 一次 FFI 穿越
 //!
 //! `compile_schema` 是 Python→Rust 的编译期 FFI 入口，在 `__init_subclass__`
-//! 中调用一次。Rust 内部遍历描述符列表，通过 pyo3 `extract` 类型安全地识别
-//! 描述符种类，读取参数构建对应的执行树节点（[`crate::nodes::Node`]），
-//! 最终组装为 [`crate::schema::CompiledSchema`] 返回。
+//! 中调用一次。Rust 内部遍历描述符列表，识别描述符种类并读取参数，构建对应的
+//! 执行树节点（[`crate::nodes::Node`]），最终组装为
+//! [`crate::schema::CompiledSchema`] 返回。编译期参数只接受精确内置对象
+//! （经 [`crate::value_gate`] 的 `compile_*` 读取；非精确对象是 `CompilationError`）。
 //!
 //! ## 描述符类型识别策略
 //!
-//! 依赖 pyo3 的 `extract`（基于 `PyTypeInfo`）和 Python type name 识别。按优先级：
-//! 1. `FormatFieldDescriptor` → [`Node::FormatField`]
-//! 2. `BytesDescriptor` → [`Node::Bytes`]
-//! 3. `GreedyBytesDescriptor` → [`Node::GreedyBytes`]
-//! 4. StructMixin 子类（`hasattr("_construct_compiled")`）→ [`Node::StructRef`]
-//! 5. 纯 Python 描述符（按 type name）：
-//!    - `TellDescriptor` → [`Node::Tell`]
-//!    - `ComputedDescriptor` → [`Node::Computed`]
-//! 6. 全部失败 → `ConstructError::Compilation`
+//! 见 `build_node_from_descriptor`。按优先级：
+//! 1. Rust pyclass 描述符（pyo3 `extract` 向下转型）：`FormatFieldDescriptor`、
+//!    `BytesDescriptor`、`GreedyBytesDescriptor`、`BytesIntegerDescriptor`
+//! 2. StructMixin 子类（类型上有 `_construct_compiled`）→ [`Node::StructRef`]
+//! 3. 其余纯 Python 描述符：按 `type(desc).__name__` 分派到对应 `build_*_node`
+//!    （定义在 `_descriptors.py` / `_conditional.py` / `_mixin.py`）
+//! 4. 类名未命中时的兜底：Adapter 形态（类型命名空间同时定义可调用
+//!    `_decode`/`_encode`）→ [`Node::AdapterCallback`]
+//! 5. 全部失败 → `ConstructError::Compilation`
 //!
 //! ## 前向引用处理
 //!
@@ -447,7 +449,7 @@ fn build_node_from_descriptor(
     }
 
     // 5. 纯 Python 描述符（按类型名识别）。
-    //    这些描述符定义在 Python 侧（_mixin.py 或 _constructors.py），
+    //    这些描述符定义在 Python 侧（_descriptors.py / _conditional.py / _mixin.py），
     //    不需要 Rust pyclass，通过 duck typing（type name）识别。
     let type_name = desc
         .get_type()

@@ -1,3 +1,4 @@
+//! 层/职责：L6a 共享 helper —— 字符串族编码表与 decode/encode（非节点）。
 //! Strings 编码层：[`Encoding`] enum + decode/encode helper。
 //!
 //! # 设计摘要

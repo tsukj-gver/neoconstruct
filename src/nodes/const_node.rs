@@ -1,3 +1,4 @@
+//! 层/职责：L6b 值策略/控制节点 —— 常量字段。
 //! ConstNode：常量字段节点。
 //!
 //! Python 参考：`construct/construct/core.py` `Const`（L2808-2876）。

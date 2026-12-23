@@ -1,3 +1,4 @@
+//! 层/职责：L6b 复合节点 —— 字节对齐包装。
 //! AlignedNode：字节对齐包装节点。
 //!
 //! Python 参考：`construct/construct/core.py` `Aligned`（L4261-4331）。

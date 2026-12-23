@@ -1,3 +1,4 @@
+//! 层/职责：L6b 值策略/控制节点 —— 断言检查。
 //! CheckNode：断言检查节点。
 //!
 //! Python 参考：`construct/construct/core.py` `Check`（L3081-3129）。

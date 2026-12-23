@@ -1,3 +1,4 @@
+//! 层/职责：L6a 原子节点 —— 固定长度填充字符串。
 //! PaddedStringNode：固定长度填充字符串。
 //!
 //! Python 参考：`construct/construct/core.py` `PaddedString`（L1747-1775）。

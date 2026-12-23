@@ -1,3 +1,4 @@
+//! 层/职责：L6b 值策略/控制节点 —— 值集合校验（OneOf/NoneOf）。
 //! OneOfNode / NoneOfNode：值集合校验节点。
 //!
 //! Python 参考：`construct/construct/core.py` `OneOf`（L6320）/ `NoneOf`（L6342）。

@@ -1,3 +1,4 @@
+//! 层/职责：共享错误契约 + L7 —— `ConstructError`（各层共享）/ 异常类缓存与 `PyErr` 映射（L7）。
 //! neoconstruct 内部统一错误类型，以及向 pyo3 `PyErr` 的转换。
 //!
 //! ## 错误流转

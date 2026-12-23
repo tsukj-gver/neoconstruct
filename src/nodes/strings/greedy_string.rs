@@ -1,3 +1,4 @@
+//! 层/职责：L6a 原子节点 —— 读到流结束的字符串。
 //! GreedyStringNode：读到流结束并解码。
 //!
 //! Python 参考：`construct/construct/core.py` `GreedyString`（L1837-1858）。

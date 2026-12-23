@@ -1,3 +1,4 @@
+//! 层/职责：L6b 复合节点 —— 前缀长度数组。
 //! PrefixedArrayNode：前缀长度数组读写。
 //!
 //! Python 参考：`construct/construct/core.py` `PrefixedArray`（L4934-4983）。

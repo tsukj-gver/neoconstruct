@@ -1,3 +1,4 @@
+//! 层/职责：L6a 原子节点 —— 长度前缀字符串。
 //! PascalStringNode：长度前缀字符串。
 //!
 //! Python 参考：`construct/construct/core.py` `PascalString`（L1778-1808）。

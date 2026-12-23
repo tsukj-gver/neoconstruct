@@ -1,3 +1,4 @@
+# 层/职责：L2b 宏 —— AlignedStruct/Timestamp，展开为已有描述符、dataclass 与 Adapter。
 """宏模块：AlignedStruct + Timestamp。
 
 AlignedStruct 是 Python 函数（宏），展开为 dataclass + 每字段套 Aligned 包装。

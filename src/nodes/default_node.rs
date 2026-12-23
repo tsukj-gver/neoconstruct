@@ -1,3 +1,4 @@
+//! 层/职责：L6b 值策略/控制节点 —— 默认值字段。
 //! DefaultNode：默认值字段节点。
 //!
 //! Python 参考：`construct/construct/core.py` `Default`（L3030-3078）。

@@ -1,3 +1,4 @@
+//! 层/职责：L6b 值策略/控制节点 —— 调试探针。
 //! ProbeNode：调试探针节点。
 //!
 //! Python 参考：`construct/construct/debug.py` `Probe`（L6-95）。

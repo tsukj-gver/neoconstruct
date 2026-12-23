@@ -1,3 +1,4 @@
+//! 层/职责：L6b 值策略/控制节点 —— 早停信号。
 //! StopIfNode：早停信号节点。
 //!
 //! Python 参考：`construct/construct/core.py` `StopIf`（L4079-4131）。

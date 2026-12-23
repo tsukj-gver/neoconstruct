@@ -1,3 +1,4 @@
+//! 层/职责：L6b 复合节点 —— null 终止子构造器包装。
 //! NullTerminatedNode：null 终止包装器。
 //!
 //! Python 参考：`construct/construct/core.py` `NullTerminated`（L5050-5115）。

@@ -1,3 +1,4 @@
+//! 层/职责：L6b 复合节点 —— 预读不消费流。
 //! PeekNode：预读不消费流的节点。
 //!
 //! Python 参考：`construct/construct/core.py` `Peek`（L4486-4545）。

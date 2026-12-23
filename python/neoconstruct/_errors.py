@@ -1,3 +1,4 @@
+# 层/职责：共享异常契约 + L7 —— Python 异常层次（各层共享）与 `CALL_SITES` 表（与 Rust `CallSite` 对账）；`StringEncoded` 为公开兼容桩。
 """neoconstruct Python 异常层次。
 
 所有异常携带 ``message`` 与可选的 ``path`` 属性，``str(e)`` 格式与 Python construct

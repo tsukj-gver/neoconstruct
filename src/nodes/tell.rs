@@ -1,3 +1,4 @@
+//! 层/职责：L6b 值策略/控制节点 —— 当前流位置。
 //! TellNode：记录当前流位置（不消费字节）。
 //!
 //! Python 参考：`construct/construct/core.py` `Tell`（L1751-1770）。

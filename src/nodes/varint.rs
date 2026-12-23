@@ -1,3 +1,4 @@
+//! 层/职责：L6a 原子节点 —— LEB128 变长整数。
 //! VarIntNode：LEB128 无符号变长整数（Google Protocol Buffers 编码）。
 //!
 //! Python 参考：`construct/construct/core.py:1601-1647`（VarInt 类）。

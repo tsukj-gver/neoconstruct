@@ -1,3 +1,4 @@
+//! 层/职责：L6b 值策略/控制节点 —— 循环下标。
 //! IndexNode：取当前数组迭代下标。
 //!
 //! Python 参考：`construct/construct/core.py` `Index`（L2934-2972）。

@@ -1,3 +1,4 @@
+//! 层/职责：L6b 值策略/控制节点 —— 枚举映射。
 //! EnumNode：枚举映射节点。
 //!
 //! Python 参考：`construct/construct/core.py` `Enum`（L1920-2005）。

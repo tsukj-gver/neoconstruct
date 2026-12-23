@@ -1,3 +1,4 @@
+//! 层/职责：L6a 原子节点 —— bit 级整数。
 //! BitsIntegerNode：bit 级整数读写。
 //!
 //! Python 参考：`construct/construct/core.py` `BitsInteger`（L1295-1406）、

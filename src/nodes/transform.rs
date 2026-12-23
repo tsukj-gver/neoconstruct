@@ -1,3 +1,4 @@
+//! 层/职责：L6b 复合节点 —— 字节级变换包装（BitsSwapped/ByteSwapped）。
 //! TransformNode：字节级变换节点（BitsSwapped / ByteSwapped）。
 //!
 //! Python 参考：`construct/construct/core.py` `ByteSwapped`（L4817）、

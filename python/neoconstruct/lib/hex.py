@@ -1,3 +1,4 @@
+# 层/职责：L6a 显示辅助 —— Hex/HexDump 显示类（Rust `nodes/hex.rs` 运行期加载）。
 """neoconstruct.lib.hex 模块。
 
 本模块是 Python construct ``construct/lib/hex.py`` 的复刻，

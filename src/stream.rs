@@ -1,3 +1,4 @@
+//! 层/职责：L6d 流游标 —— `ParseStream`/`BuildStream`（字节与 bit 级）。
 //! 字节流游标抽象：parse 用 `ParseStream`，build 用 `BuildStream`。
 //!
 //! ## 关键约束

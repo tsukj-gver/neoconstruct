@@ -1,3 +1,4 @@
+//! 层/职责：L6b 值策略/控制节点 —— 双分支条件。
 //! IfThenElseNode：双分支条件节点。
 //!
 //! Python 参考：`construct/construct/core.py` `IfThenElse`（L3944-3987）。

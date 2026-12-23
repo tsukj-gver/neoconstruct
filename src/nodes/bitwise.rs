@@ -1,3 +1,4 @@
+//! 层/职责：L6b 复合节点 —— bit 域包装器。
 //! BitwiseNode：bit 域包装器（核心节点）。
 //!
 //! Python 参考：`construct/construct/core.py` `Bitwise`（L1030）、

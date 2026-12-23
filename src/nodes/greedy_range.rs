@@ -1,3 +1,4 @@
+//! 层/职责：L6b 复合节点 —— 读到流结束的数组。
 //! GreedyRangeNode：读到流结束的数组读写。
 //!
 //! Python 参考：`construct/construct/core.py` `GreedyRange`（L2570-2634）。

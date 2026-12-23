@@ -1,3 +1,4 @@
+//! 层/职责：L6b 值策略/控制节点 —— 多候选尝试（只重试 DataMismatch）。
 //! SelectNode：多分支尝试节点（首个成功者胜出）。
 //!
 //! Python 参考：`construct/construct/core.py` `Select`（L3830-3884）。

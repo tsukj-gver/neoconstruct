@@ -1,3 +1,4 @@
+//! 层/职责：L6b 复合节点 —— Hex 显示包装（显示类由 Python `neoconstruct.lib.hex` 加载）。
 //! HexNode / HexDumpNode：Hex 显示包装节点（共享模块）。
 //!
 //! Python 参考：`construct/construct/core.py` `Hex`（L3523-3580）+ `HexDump`（L3583-3635）。

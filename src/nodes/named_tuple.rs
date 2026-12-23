@@ -1,3 +1,4 @@
+//! 层/职责：L6b 复合节点 —— NamedTuple 包装（factory 经 L7 `call_user`）。
 //! NamedTupleNode：NamedTuple 包装节点。
 //!
 //! Python 参考：`construct/construct/core.py` `NamedTuple`（L3381-3446）。

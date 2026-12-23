@@ -1,3 +1,4 @@
+//! 层/职责：L6b 复合节点 —— 单子构造器纯转发。
 //! SubconstructNode：单子构造器包装节点（纯转发）。
 //!
 //! Python 参考：`construct/construct/core.py` `Subconstruct`（L787-810）。

@@ -1,3 +1,4 @@
+//! 层/职责：L6b 复合节点 —— 校验和（内置 hash 与用户 hashfunc，后者经 L7 `call_user`）。
 //! ChecksumNode：校验和节点（双轨方案：Rust 内置 hashfunc + Python callable 兼容）。
 //!
 //! Python 参考：`construct/construct/core.py` `Checksum`（L5532-5600）。

@@ -1,3 +1,4 @@
+//! 层/职责：L6b 复合节点 —— 绝对偏移读写。
 //! PointerNode：绝对偏移读写节点。
 //!
 //! Python 参考：`construct/construct/core.py` `Pointer`（L4384-4443）。

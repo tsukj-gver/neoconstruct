@@ -1,3 +1,4 @@
+# 层/职责：L7 Python 侧 helper —— 归一化门调用的协议实现（L1/L3/L7 共享叶子模块，Rust 按模块名导入）。
 """Python 输入归一化层（L7 ``normalize`` 门的协议实现，叶子模块）。
 
 设计依据：``.dsh/notes/bl03-boundary-redesign.md`` §1–§2（输入类型契约）。

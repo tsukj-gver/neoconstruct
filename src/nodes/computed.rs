@@ -1,3 +1,4 @@
+//! 层/职责：L6b 值策略/控制节点 —— 表达式计算值（不消费字节）。
 //! ComputedNode：从表达式计算值（不消费字节）。
 //!
 //! Python 参考：`construct/construct/core.py` `Computed`（L3358-3400）。

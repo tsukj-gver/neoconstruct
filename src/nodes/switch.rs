@@ -1,3 +1,4 @@
+//! 层/职责：L6b 值策略/控制节点 —— 多分支条件。
 //! SwitchNode：多分支条件节点（i64 / PyObject 双路径匹配）。
 //!
 //! Python 参考：`construct/construct/core.py` `Switch`（L4002-4058）。

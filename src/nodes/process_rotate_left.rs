@@ -1,3 +1,4 @@
+//! 层/职责：L6b 值策略/控制节点 —— 位旋转。
 //! ProcessRotateLeftNode：位旋转左移节点。
 //!
 //! Python 参考：`construct/construct/core.py` `ProcessRotateLeft`（L5424-5529）。

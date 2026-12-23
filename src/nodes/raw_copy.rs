@@ -1,3 +1,4 @@
+//! 层/职责：L6b 复合节点 —— 捕获原始字节。
 //! RawCopyNode：捕获原始字节的节点。
 //!
 //! Python 参考：`construct/construct/core.py` `RawCopy`（L4761-4814）。

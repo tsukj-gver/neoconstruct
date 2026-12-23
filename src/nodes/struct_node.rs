@@ -1,3 +1,4 @@
+//! 层/职责：L6b 复合节点 —— Struct 字段循环、值策略（`ValueKind`/`InitDefault`）、实例写入。
 //! StructNode：字段序列根节点。
 //!
 //! ## 行为概述

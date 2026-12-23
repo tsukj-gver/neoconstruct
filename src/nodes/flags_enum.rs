@@ -1,3 +1,4 @@
+//! 层/职责：L6b 值策略/控制节点 —— 标志位枚举。
 //! FlagsEnumNode：标志位枚举节点。
 //!
 //! Python 参考：`construct/construct/core.py` `FlagsEnum`（L2018-2109）。

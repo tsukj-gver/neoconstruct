@@ -1,3 +1,4 @@
+//! 层/职责：L6a 原子节点 —— ZigZag 有符号变长整数。
 //! ZigZagNode：有符号变长整数（Google Protocol Buffers ZigZag 编码）。
 //!
 //! Python 参考：`construct/construct/core.py:1651-1686`（ZigZag 类）。

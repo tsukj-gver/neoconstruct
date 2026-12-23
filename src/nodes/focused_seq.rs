@@ -1,3 +1,4 @@
+//! 层/职责：L6b 复合节点 —— 聚焦单字段的序列。
 //! FocusedSeqNode：聚焦字段序列节点（context nesting + 返回单聚焦字段值）。
 //!
 //! Python 参考：`construct/construct/core.py` `FocusedSeq`（L3176-3267）。

@@ -16,6 +16,7 @@
 ### 贡献者（改代码 / 加构造器 / 修 bug）
 
 1. [CONTRIBUTING](../CONTRIBUTING.md)：环境、构建、提交规范与 PR 流程。
+   源码目录的层→文件地图：[`src/README.md`](../src/README.md)（Rust 内核）、[`python/neoconstruct/README.md`](../python/neoconstruct/README.md)（Python 包）；每个源文件首行注释标有 `层/职责`。
 2. [架构说明书](architecture.md)：目标、约束、利益相关者与关注点、42010 视点规格/模型种类/视图登记/对应关系、分层/运行时/部署视图、架构决策（DEC）与质量场景。**第 1–12 章是规范正文**；附录 B 是 42010 文档符合性自查（非规范、非第三方认证）。当前实现现状、测量、差距与审计证据不在架构说明书内，见[实现证据](architecture-evidence.md)（非规范）。
 3. [表达式设计](design/expressions.md)、[所有权、GC 与 FFI 边界设计](design/ownership-and-ffi.md)、[描述符与可扩展性设计](design/descriptors-and-extensibility.md)、[公共输入类型与接口契约设计](design/interface-contract.md)：**目标设计**说明书，含 FR/NFR/AC、IEEE 1016 历史参考设计视点、数据结构/接口/错误与追溯。先读正文；正文已引用[实现证据](architecture-evidence.md)（非规范，原附录 A 迁出）。
 4. [测试策略](testing.md)：测试分层、本地运行与 CI 门槛；发布/合入的完成条件见[验收标准](acceptance-criteria.md)。

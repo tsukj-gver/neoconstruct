@@ -1,3 +1,4 @@
+//! 层/职责：L6a 原子节点 —— 剩余字节。
 //! GreedyBytesNode：剩余字节读写。
 //!
 //! Python 参考：`construct/construct/core.py` `GreedyBytes`（L993-1018）。

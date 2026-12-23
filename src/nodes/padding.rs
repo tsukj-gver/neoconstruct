@@ -1,3 +1,4 @@
+//! 层/职责：L6b 复合节点 —— 字节级填充。
 //! PaddingNode：字节级填充节点。
 //!
 //! Python 参考：`construct/construct/core.py` `Padding(length, pattern)`（L4136），

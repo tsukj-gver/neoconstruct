@@ -1,3 +1,4 @@
+//! 层/职责：L6b 值策略/控制节点 —— no-op。
 //! PassNode：no-op 节点（不消费字节、不写字节）。
 //!
 //! Python 参考：`construct/construct/core.py` `Pass`（L4687-4714）。

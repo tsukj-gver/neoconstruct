@@ -1,3 +1,4 @@
+//! 层/职责：L6b 复合节点 —— Adapter 嵌入字段的最小钩子（`_decode`/`_encode` 经 L7 `call_user`）。
 //! AdapterCallbackNode：用户面 Adapter 嵌入 Struct 字段时的最小钩子。
 //!
 //! Python 参考：`construct/construct/core.py` `Adapter`（L813-834）。
