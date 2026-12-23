@@ -27,9 +27,7 @@ AdapterCallbackNode 在执行树内（Node enum 变体），2 次 FFI 是用户�
 后处理开销（``_decode``/``_encode`` 是用户 Python 回调），不引入 Rust 端
 临时中间数据类型再转换。
 
-# 使用示例
-
-## 单独使用（HexAdapter）
+# 使用示例（唯一受支持的用法：嵌入 StructMixin 字段）
 
 ::
 
@@ -39,43 +37,51 @@ AdapterCallbackNode 在执行树内（Node enum 变体），2 次 FFI 是用户�
         def _encode(self, obj, context, path):
             return int(obj, 16)
 
-    adapter = HexAdapter(Int8ub)
-    adapter.parse(b"\\x10")  # → "0x10"
-    adapter.build("0x10")    # → b"\\x10"
-
-## 嵌入 Struct 字段
-
-::
-
     @dataclass
     class Packet(StructMixin):
         value: str = field(HexAdapter(Int8ub))
 
     Packet.parse(b"\\x10")      # → Packet(value="0x10")
     Packet(value="0x10").build()  # → b"\\x10"
+
+# 独立调用（DEC-12）
+
+Adapter / SymmetricAdapter / Validator 及其子类实例**不能**独立 ``parse`` /
+``build``：``adapter.parse(data)`` / ``adapter.build(obj)`` 无条件抛 ``TypeError``
+（含类型名与嵌入示例）。嵌入 StructMixin 字段时由 Rust ``AdapterCallbackNode``
+回调 ``_decode`` / ``_encode``，context 为只读快照、异常经 ``call_user`` 分类、
+``CancelParsing`` 由顶层捕获——这些语义只有嵌入路径提供。
 """
 
 from __future__ import annotations
-
-from ._errors import ConstructError
 
 __all__ = ["Adapter", "SymmetricAdapter", "Validator", "AdapterDescriptor"]
 
 
 # ---------------------------------------------------------------------------
-# context 辅助
+# 独立调用拒绝（DEC-12 / FR-DESC-16）
 # ---------------------------------------------------------------------------
 
 
-def _make_context(kw):
-    """从用户 kwargs 构造 context dict（Python 层 Adapter.parse/build 用）。
+def _raise_standalone_unsupported(op, adapter):
+    """Adapter 实例独立 ``parse``/``build`` 的统一拒绝。
 
-    用户面 Adapter 单独使用时无 Struct 父节点，context 仅含用户传入的 kw。
+    描述符没有独立执行入口（无顶层 Context / 统一错误边界 / 取消捕获）；
+    任何调用形态（含 ``**kw``）都得到同一个 ``TypeError``，不执行 subcon 或
+    用户回调。``TypeError`` 属静态 API 误用，不会被 ``Select``/``Peek`` 当作
+    候选失败重试。
 
-    :param kw: 用户传入的 keyword 参数 dict。
-    :return: dict（context 视图）。
+    :param op: 操作名（``"parse"`` / ``"build"``）。
+    :param adapter: 被独立调用的 Adapter 实例（用于类型名）。
     """
-    return dict(kw) if kw else {}
+    raise TypeError(
+        "{name}.{op}() is not supported: descriptors cannot parse/build on their own. "
+        "Embed the adapter in a StructMixin field and use the class entry point:\n"
+        "  @dataclass\n"
+        "  class P(StructMixin):\n"
+        "      v = field({name}(...))\n"
+        "  P.parse(data) / P(...).build()".format(name=type(adapter).__name__, op=op)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -87,15 +93,17 @@ class Adapter:
     """通用 Adapter 基类（用户继承 + 实现 _decode/_encode）。
 
     对应 Python construct core.py:813 的 Adapter。在 neoconstruct 中，
-    Adapter **完全在 Python 层实现**——用户继承此类并实现 ``_decode`` / ``_encode``，
-    parse/build 路径在 Python 层调用 subcon 的 Rust parse/build。
+    用户继承此类并实现 ``_decode`` / ``_encode``；Adapter **只能嵌入
+    StructMixin 字段使用**（编译为 Rust ``AdapterCallbackNode``，由内核回调
+    ``_decode`` / ``_encode``）。独立 ``adapter.parse(...)`` / ``adapter.build(...)``
+    不受支持，无条件抛 :class:`TypeError`（DEC-12）。
 
     **双层分工**：Adapter/SymmetricAdapter 是用户面构造器，
     性能损失用户已显式接受（Rust→Python 回调额外 ~200-300ns/次）。
     内置 Adapter（Subconstruct/RawCopy/Peek/Rebuild/Pass）走 Rust Node 路径，
     性能 ≥10x。
 
-    # 使用方式
+    # 使用方式（嵌入 Struct 字段——唯一受支持的用法）
 
     ::
 
@@ -105,33 +113,29 @@ class Adapter:
             def _encode(self, obj, context, path):
                 return int(obj, 16)
 
-        adapter = HexAdapter(Int8ub)
-        adapter.parse(b"\\x10")  # → "0x10"
-        adapter.build("0x10")    # → b"\\x10"
-
-    # 嵌入 Struct 字段
-
-    Adapter 可作为 Struct 字段使用（编译期识别为 ``AdapterDescriptor``，
-    Rust 端编译为 AdapterCallbackNode）::
-
         @dataclass
         class Packet(StructMixin):
             value: str = field(HexAdapter(Int8ub))
+
+        Packet.parse(b"\\x10")      # → Packet(value="0x10")
+        Packet(value="0x10").build()  # → b"\\x10"
+
+    # 独立调用
+
+    ``HexAdapter(Int8ub).parse(b"...")`` / ``.build(...)`` 抛 :class:`TypeError`
+    （消息含类型名与嵌入示例）。
 
     # 性能说明
 
     用户主动继承 Adapter = 显式接受 Python 层解码开销。
 
-    # Adapter 与 AdapterDescriptor 的关系
+    # 编译期识别
 
-    Adapter 类本身是用户继承的基类（用户写 ``class MyAdapter(Adapter)``）。
     Adapter 实例（如 ``HexAdapter(Int8ub)``）被 ``field()`` 包装为 Struct 字段时，
-    实例本身作为描述符传给 compile_schema。Rust 端通过 type name 检测：
-    实例的 ``type().__name__`` 必须是 ``"AdapterDescriptor"`` 或子类。
-
-    因此本文件同时定义 ``AdapterDescriptor`` 作为 Adapter 的"类型标识"
-    （用户继承 Adapter 时，自动获得 ``AdapterDescriptor`` 作为 type name，
-    通过 ``__class__.__name__`` 重写实现）。
+    实例本身作为描述符传给 compile_schema。Rust 端按类型名 ``"AdapterDescriptor"``
+    或 duck typing（类型命名空间中可调用的 ``_decode``/``_encode``）识别，构建
+    ``Node::AdapterCallback``；用户子类无需改 ``__name__``。详见
+    :class:`AdapterDescriptor`。
     """
 
     def __init__(self, subcon):
@@ -154,8 +158,8 @@ class Adapter:
 
         用户必须重写此方法。默认实现抛 NotImplementedError。
 
-        :param obj: subcon.parse 的结果（如 Int8ub.parse → int）。
-        :param context: dict（用户面 Adapter 无父 Struct 时仅含 kw）。
+        :param obj: subcon 解析的结果（如 ``Int8ub`` → int）。
+        :param context: 只读上下文快照（嵌入 Struct 的可见字段投影）。
         :param path: 错误追踪路径字符串（如 "<root>"）。
         :return: 用户期望的输出（任意 Python 对象）。
         """
@@ -171,7 +175,7 @@ class Adapter:
         用户必须重写此方法。默认实现抛 NotImplementedError。
 
         :param obj: 用户的输入（如 hex 字符串）。
-        :param context: dict（用户面 Adapter 无父 Struct 时仅含 kw）。
+        :param context: 只读上下文快照（嵌入 Struct 的可见字段投影）。
         :param path: 错误追踪路径字符串。
         :return: subcon.build 能接受的值（如 int）。
         """
@@ -181,70 +185,21 @@ class Adapter:
             )
         )
 
-    # --- 顶层 parse / build 入口（用户单独使用 Adapter 时调用）---
+    # --- 独立 parse / build：不受支持（DEC-12）---
 
-    def parse(self, data, **kw):
-        """顶层 parse 入口（用户单独使用 ``adapter.parse(b"...")`` 时）。
+    def parse(self, *args, **kw):
+        """不支持：描述符不能独立 parse；嵌入 StructMixin 字段后使用。
 
-        流程：
-        1. 从 bytes 构造 stream
-        2. 调用 ``self.subcon`` 的 parse（一次 Rust FFI）
-        3. 调用 ``self._decode``（Python 层后处理）
-
-        嵌入 Struct 字段时不走此路径——StructMixin.parse 直接调 Rust
-        StructNode.parse，Adapter 的 _decode 由 AdapterCallbackNode 回调。
-
-        **限制（已知）**：subcon 必须有 ``.parse`` 方法（如 Adapter 嵌套
-        或 StructMixin 子类）。原子描述符（如 Int8ub）无 .parse 方法，需通过
-        Struct 嵌入使用（推荐用法）。后续版本可能增加自动包装。
-
-        :param data: 字节串输入。
-        :param kw: 用户传入的 context kw。
-        :return: ``self._decode`` 的返回值。
+        :raises TypeError: 任何调用形态均抛出（消息含类型名与嵌入示例）。
         """
-        # 委托给 subcon 的 parse：subcon 可能是任意描述符，包括嵌套 StructMixin
-        # 子类（其 .parse 是 classmethod）或 Adapter 实例（其 .parse 是实例方法）。
-        subcon_parse = getattr(self.subcon, "parse", None)
-        if subcon_parse is None:
-            raise ConstructError(
-                "Adapter.parse requires subcon with .parse method (e.g., another "
-                "Adapter or StructMixin subclass). For atomic descriptors like "
-                "Int8ub, embed Adapter in a Struct: "
-                "@dataclass class P(StructMixin): v = field(HexAdapter(Int8ub)). "
-                "Got subcon of type: {}".format(type(self.subcon).__name__)
-            )
-        obj = subcon_parse(data, **kw)
-        context = _make_context(kw)
-        return self._decode(obj, context, "<root>")
+        _raise_standalone_unsupported("parse", self)
 
-    def build(self, obj, **kw):
-        """顶层 build 入口（用户单独使用 ``adapter.build(value)`` 时）。
+    def build(self, *args, **kw):
+        """不支持：描述符不能独立 build；嵌入 StructMixin 字段后使用。
 
-        流程：
-        1. 调用 ``self._encode``（Python 层前处理）
-        2. 调用 ``self.subcon`` 的 build（一次 Rust FFI）
-        3. 返回字节串
-
-        嵌入 Struct 字段时不走此路径。
-
-        **限制（已知）**：同 ``parse``，subcon 必须有 ``.build`` 方法。
-
-        :param obj: 用户的输入值。
-        :param kw: 用户传入的 context kw。
-        :return: ``bytes`` 字节串。
+        :raises TypeError: 任何调用形态均抛出（消息含类型名与嵌入示例）。
         """
-        subcon_build = getattr(self.subcon, "build", None)
-        if subcon_build is None:
-            raise ConstructError(
-                "Adapter.build requires subcon with .build method (e.g., another "
-                "Adapter or StructMixin subclass). For atomic descriptors, embed "
-                "Adapter in a Struct. Got subcon of type: {}".format(
-                    type(self.subcon).__name__
-                )
-            )
-        context = _make_context(kw)
-        encoded = self._encode(obj, context, "<root>")
-        return subcon_build(encoded, **kw)
+        _raise_standalone_unsupported("build", self)
 
     # --- 描述符协议（让 Adapter 实例可被 compile_schema 识别）---
 
@@ -268,7 +223,7 @@ class SymmetricAdapter(Adapter):
 
     适用于编解码同函数的场景（如大小写转换、字符串 normalize 等）。
 
-    # 使用方式
+    # 使用方式（嵌入 Struct 字段）
 
     ::
 
@@ -276,8 +231,9 @@ class SymmetricAdapter(Adapter):
             def _decode(self, obj, context, path):
                 return obj.upper()
 
-        adapter = UpperAdapter(GreedyBytes)
-        # 注：上面示例需 GreedyBytes 返回 bytes，bytes.upper() 返回 bytes
+        @dataclass
+        class P(StructMixin):
+            v: bytes = field(UpperAdapter(Bytes(4)))
     """
 
     def _encode(self, obj, context, path):
@@ -367,50 +323,23 @@ class Validator(SymmetricAdapter):
 
 
 class AdapterDescriptor(Adapter):
-    """Adapter 在 compile_schema 中的"类型标识"。
+    """Adapter 的显式类型名标识（``AdapterDescriptor``）。
 
-    compile.rs 通过 ``type(desc).__name__`` 匹配到 ``"AdapterDescriptor"``
-    字符串，构建对应的 ``Node::AdapterCallback``。
+    ``compile_schema`` 识别 Adapter 的两条路径（``src/compile/mod.rs``）：
 
-    本类作为 ``Adapter`` 的"自动别名"——用户继承 ``Adapter`` 时，子类实例的
-    ``type().__name__`` 是用户子类名（如 ``"HexAdapter"``），与 Rust 侧的
-    ``"AdapterDescriptor"`` 不匹配。
+    1. 描述符类型名恰为 ``"AdapterDescriptor"`` 时直接走 Adapter 分支；
+    2. 其它类型名进入 duck typing 分支 ``is_adapter_like(desc)``：只读该实例
+       **类型的命名空间**（沿 MRO 查 ``__dict__``，不读实例属性、不执行用户
+       代码），要求 ``_decode`` 与 ``_encode`` 都存在且 callable。用户自定义子类
+       （如 ``class HexAdapter(Adapter)``）经此路径识别，无需改 ``__name__``。
 
-    **解决方案**：compile.rs 的 AdapterDescriptor 分支同时识别：
-    1. ``type(desc).__name__ == "AdapterDescriptor"``（直接匹配）
-    2. ``isinstance(desc, Adapter)``（duck typing，识别所有 Adapter 子类）
+    两条路径都构建 ``Node::AdapterCallback``。识别依据是类型命名空间中的
+    ``_decode``/``_encode``，**不是** ``isinstance(desc, Adapter)``：未继承
+    ``Adapter`` 但在类上定义了可调用 ``_decode``/``_encode`` 的描述符同样会被
+    当作 Adapter 编译。
 
-    本类的存在主要是测试与显式构造用：用户可显式 ``AdapterDescriptor(subcon)``
-    创建实例。普通用户继承 ``Adapter`` 即可，无需直接使用本类。
-
-    实际上，由于 ``AdapterDescriptor`` 继承自 ``Adapter``，所有用户继承的
-    Adapter 子类都会通过 ``isinstance`` 检查被识别。
-
-    注意：compile.rs 当前的实现是按 type name 匹配（``"AdapterDescriptor"``），
-    **不含 isinstance 检查**——这意味着用户子类（如 ``HexAdapter``）不会被识别。
-    解决方案有两个：
-
-    1. 用户在子类中添加 ``__class__.__name__ = "AdapterDescriptor"``（不优雅）
-    2. 用户用 AdapterDescriptor 作为基类（隐式获得正确的 type name）
-
-    本文件采用方案 2：用户继承 ``Adapter``，但实际编译时，``field(HexAdapter(...))``
-    传入的实例的 ``type().__name__`` 是 ``"HexAdapter"`` 而非 ``"AdapterDescriptor"``。
-
-    **当前实现策略**：compile.rs 的 AdapterDescriptor 分支同时识别以下两个 type name：
-    - ``"AdapterDescriptor"``
-    - ``"Adapter"``（用户直接继承 Adapter，未自定义子类）
-
-    对于用户自定义子类（如 HexAdapter），用户需手动设置 ``__class__.__name__``:
-    ::
-
-        class HexAdapter(Adapter):
-            ...
-        HexAdapter.__name__ = "AdapterDescriptor"  # 显式标识
-
-    或者更优雅的方式：用户子类继承 ``AdapterDescriptor`` 而非 ``Adapter``。
-
-    保持简单：文档化用户子类需用 AdapterDescriptor 作为
-    基类（或手动重设 __name__）。
+    本类主要为测试与显式构造保留；普通用户直接继承 :class:`Adapter` 即可。
+    独立 ``parse`` / ``build`` 同样不受支持（见 :class:`Adapter`）。
     """
 
     pass

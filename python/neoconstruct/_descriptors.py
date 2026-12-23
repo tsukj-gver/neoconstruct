@@ -56,10 +56,9 @@ from ._normalize import (
     to_sequence,
 )
 
-# 从 Rust 扩展导入描述符类与单例。
-# 扩展未构建时静默跳过（允许纯 Python 开发模式）。
-try:
-    from ._neoconstruct_core import (
+# 从 Rust 扩展导入描述符类与单例（BL-06c：扩展缺失在 ``neoconstruct/__init__.py`` 处
+# fail-fast，这里普通 import）。
+from ._neoconstruct_core import (
         # 描述符 pyclass
         FormatFieldDescriptor,
         BytesDescriptor,
@@ -83,30 +82,18 @@ try:
         Int64sl,
         # GreedyBytes 预定义单例
         GreedyBytes,
-    )
-except ImportError:  # pragma: no cover - 仅在扩展未构建时触发
-    pass
+)
 
-# BytesDescriptor（Rust pyclass）。公开构造器 ``Bytes(length)`` 是本模块的
+# BytesDescriptor（Rust pyclass）：已在上方统一导入。公开构造器 ``Bytes(length)`` 是本模块的
 # Python 门面（见下方“Bytes / BytesInteger 构造器门面”），对 length 做声明期
 # 归一化后再构造 pyclass 实例。
-try:
-    from ._neoconstruct_core import BytesDescriptor
-except ImportError:  # pragma: no cover
-    BytesDescriptor = None
 
 
 # BytesIntegerDescriptor（Rust pyclass）；公开构造器 ``BytesInteger(length, ...)``
 # 同样是本模块的 Python 门面。
-try:
-    from ._neoconstruct_core import (
-        BytesIntegerDescriptor,
-    )
-except ImportError:  # pragma: no cover - 仅在扩展未构建时触发
-    BytesIntegerDescriptor = None
+from ._neoconstruct_core import BytesIntegerDescriptor
 
-try:
-    from ._neoconstruct_core import (
+from ._neoconstruct_core import (
         # Float 单例（FormatFieldDescriptor pyclass 实例）
         Float16b,
         Float16l,
@@ -119,9 +106,7 @@ try:
         Int24ul,
         Int24sb,
         Int24sl,
-    )
-except ImportError:  # pragma: no cover - 仅在扩展未构建时触发
-    pass
+)
 
 
 # ---------------------------------------------------------------------------
@@ -3235,8 +3220,7 @@ __all__ = [
 # 编译期把 mapping/flags/valids 等 Python 对象物化为 Rust 端 Py<PyDict>/Py<PyFrozenSet>。
 #
 # 共通特性：
-# - 嵌入 Struct 时作为字段描述符
-# - 单独使用时通过 `.parse()`/`.build()` 调用（部分支持，详见各描述符文档）
+# - 嵌入 Struct 时作为字段描述符；描述符没有独立 parse/build 入口（DEC-12）
 # ---------------------------------------------------------------------------
 
 

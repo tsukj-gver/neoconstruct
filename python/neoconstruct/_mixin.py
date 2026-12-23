@@ -38,13 +38,9 @@ from ._normalize import Mismatch, to_bytes
 # Rust 扩展导入
 # ---------------------------------------------------------------------------
 
-# 延迟导入 Rust 扩展的 compile_schema 函数。
-# 若扩展未构建（如纯 Python 开发），_compile_schema 为 None，在实际编译时抛出
-# 明确错误而非导入时失败。
-try:
-    from ._neoconstruct_core import compile_schema as _compile_schema
-except ImportError:  # pragma: no cover - 仅在扩展未构建时触发
-    _compile_schema = None
+# Rust 扩展的 compile_schema（BL-06c：扩展缺失已在 ``neoconstruct/__init__.py`` 的
+# ``_import_native`` 处 fail-fast，这里普通 import；本模块导入时扩展必已可用）。
+from ._neoconstruct_core import compile_schema as _compile_schema
 
 
 # ---------------------------------------------------------------------------
@@ -1126,12 +1122,6 @@ def _compile_schema_for_class(cls):
 
     # 缓存 descriptors 供延迟桩重试编译使用。
     cls._cached_descriptors = descriptors
-
-    if _compile_schema is None:
-        raise ConstructError(
-            "neoconstruct Rust 扩展不可用，无法编译 schema。"
-            "请确保已通过 maturin develop 安装。"
-        )
 
     try:
         cls._construct_compiled = _compile_schema(

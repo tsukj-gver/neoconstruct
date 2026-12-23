@@ -108,25 +108,16 @@ fn _neoconstruct_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // GreedyBytes 预定义单例
     m.add("GreedyBytes", Py::new(py, GreedyBytesDescriptor)?)?;
 
-    // 缓存 Python 异常类引用。
-    // 失败不致命：未初始化时 From<ConstructError> 回退到 PyValueError。
-    // 但记录到 stderr 帮助调试。
-    if let Err(e) = error::init_exception_classes(py) {
-        // 使用 Python 的 print 输出（确保 GIL 持有），不阻塞模块加载。
-        let _ = py
-            .import_bound("sys")
-            .and_then(|sys| sys.getattr("stderr"))
-            .and_then(|stderr| {
-                stderr.call_method1(
-                    "write",
-                    (format!(
-                        "neoconstruct: 警告——无法初始化 Python 异常类缓存，\
-                         错误将回退到 ValueError：{}\n",
-                        e
-                    ),),
-                )
-            });
-    }
+    // 缓存 Python 异常类引用（BL-06c / FR-OWN-11：失败即模块导入失败）。
+    // 只 import neoconstruct._errors（此时已完整加载，无环）；失败映射为 PyImportError
+    // （普通 ImportError，非 ModuleNotFoundError → Python 侧不会被改写成“未安装”），
+    // 不再 stderr 警告 + ValueError 回退。
+    error::init_exception_classes(py).map_err(|e| {
+        pyo3::exceptions::PyImportError::new_err(format!(
+            "neoconstruct: failed to initialise exception classes from neoconstruct._errors: {}",
+            e
+        ))
+    })?;
 
     Ok(())
 }
