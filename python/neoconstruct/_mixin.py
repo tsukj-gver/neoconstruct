@@ -1409,6 +1409,9 @@ def _fast_build(self):
     return schema._build_raw(self)
 
 
+_fast_build._neoconstruct_fast_path = "build"
+
+
 # ---------------------------------------------------------------------------
 # 编译期防御检查：继承拒绝 / dataclasses.field 遮蔽检测
 #
@@ -1666,17 +1669,46 @@ def _bind_fast_path(cls):
     只在解析到的 ``cls.parse`` / ``cls.build`` 仍是 ``StructMixin`` 自身的实现时
     才替换；类体或普通 mixin 基类（MRO 中位于 StructMixin 之前）的 override
     原样保留，继续走内联 sentinel 快路径。两个方法独立判断。lazy 桩已在此前
-    删除，同规则处理。
+    删除，同规则处理。``AlignedStruct`` 等宏生成的类也是普通 StructMixin
+    子类，在同一点绑定。
     """
     own_parse = StructMixin.__dict__["parse"].__func__
     own_build = StructMixin.__dict__["build"]
+    # parse 绑定为按类生成的 staticmethod 闭包：省掉每次调用的 classmethod 绑定
+    # 开销；闭包只捕获 ``cls``，schema 仍在调用时经 ``cls._construct_compiled``
+    # 读取（类可能被重新编译，不能捕获旧 schema）。语义同 ``_fast_parse``。
     if getattr(cls.parse, "__func__", None) is own_parse:
-        cls.parse = classmethod(_fast_parse)
+        cls.parse = staticmethod(_make_fast_parse(cls))
     # ``cls.build`` 经类访问得到普通函数本身（无 __func__）；兼容被包装成
     # classmethod/staticmethod 的形态。
     resolved_build = getattr(cls.build, "__func__", cls.build)
     if resolved_build is own_build:
         cls.build = _fast_build
+
+
+def _make_fast_parse(cls):
+    """生成绑定到具体类的 parse 快路径（以 staticmethod 绑定，``cls.parse(data)``）。
+
+    语义同 ``_fast_parse``：schema 未编译 → ConstructError；bytes 直接进入
+    Rust；bytearray/memoryview/``__bytes__``/buffer 归一化为 bytes；不支持的
+    类型抛与 ``StructMixin.parse`` 相同的 ``TypeError``。
+    """
+
+    def parse(data):
+        schema = cls._construct_compiled
+        if schema is None:
+            raise ConstructError(
+                "{} 尚未完成编译（可能存在未解析的前向引用），"
+                "请确保所有被引用的类型已定义后再调用 parse".format(cls.__name__)
+            )
+        if type(data) is not bytes:
+            data = _normalize_parse_data(cls, data)
+        return schema._parse_raw(data)
+
+    parse.__name__ = "_fast_parse"
+    parse.__qualname__ = "_fast_parse"
+    parse._neoconstruct_fast_path = "parse"
+    return parse
 
 
 def _reject_dataclasses_field_shadowing(cls):

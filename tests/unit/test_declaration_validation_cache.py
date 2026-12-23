@@ -20,6 +20,16 @@ from neoconstruct import _mixin
 from neoconstruct import _errors as neoconstruct_errors
 
 
+def _fast_kind(func):
+    """绑定到类上的快路径函数带 ``_neoconstruct_fast_path`` 标记（"parse"/"build"）。
+
+    parse 以 staticmethod 绑定（类/实例访问都得到同一函数，无绑定开销）。
+    """
+    if isinstance(func, staticmethod):
+        func = func.__func__
+    return getattr(func, "_neoconstruct_fast_path", None)
+
+
 @dataclass
 class Good(StructMixin):
     x: int = field(Int8ub)
@@ -105,10 +115,11 @@ def test_hot_path_does_not_call_ensure_once_marked(monkeypatch):
         x: int = field(Int8ub)
 
     P.parse(b"\x01")
-    # 校验成功后无 sentinel 检查的快路径已绑到类上（parse=classmethod，build=实例方法）。
-    assert isinstance(P.__dict__["parse"], classmethod)
-    assert P.__dict__["parse"].__func__ is _mixin._fast_parse
-    assert P.__dict__["build"] is _mixin._fast_build
+    # 校验成功后无 sentinel 检查的快路径已绑到类上：按类生成的普通函数闭包
+    # （parse 无 classmethod 绑定开销；build 为实例方法），带标记属性。
+    assert _fast_kind(P.__dict__["parse"]) == "parse"
+    assert _fast_kind(P.__dict__["build"]) == "build"
+    assert P.__dict__["parse"].__func__.__name__ == "_fast_parse"
     calls = []
 
     def fail_if_called(cls):
@@ -162,8 +173,8 @@ def test_user_override_of_parse_or_build_is_not_clobbered():
     # 用户 override 未被校验/替换；通过 unbound 入口仍可完成校验并走正常路径。
     unbound_parse = StructMixin.__dict__["parse"].__func__
     assert unbound_parse(P, b"\x07").x == 7
-    assert P.__dict__["parse"].__func__ is not _mixin._fast_parse
-    assert P.__dict__["build"] is not _mixin._fast_build
+    assert _fast_kind(P.__dict__["parse"]) is None
+    assert _fast_kind(P.__dict__["build"]) is None
 
 
 def test_mixin_base_parse_override_survives_build_first():
@@ -178,7 +189,7 @@ def test_mixin_base_parse_override_survives_build_first():
 
     assert P(x=7).build() == b"\x07"  # 首次 build 触发校验与绑定
     assert P.parse(b"\x01") == ("mixin", b"\x01")
-    assert P.__dict__["build"] is _mixin._fast_build  # build 仍可绑快路径
+    assert _fast_kind(P.__dict__["build"]) == "build"  # build 仍可绑快路径
     assert "parse" not in P.__dict__
 
 
@@ -193,7 +204,7 @@ def test_mixin_base_build_override_survives_parse_first():
 
     assert P.parse(b"\x01").x == 1  # 首次 parse 触发校验与绑定
     assert P(x=7).build() == b"mixin-build"
-    assert isinstance(P.__dict__["parse"], classmethod)
+    assert _fast_kind(P.__dict__["parse"]) == "parse"
     assert "build" not in P.__dict__
 
 
@@ -209,7 +220,7 @@ def test_class_decorator_override_is_not_clobbered():
 
     assert P.parse(b"\x01") == ("decorator", b"\x01")
     assert P(x=2).build() == b"\x02"
-    assert "parse" not in P.__dict__ or P.__dict__["parse"].__func__ is not _mixin._fast_parse
+    assert "parse" not in P.__dict__ or _fast_kind(P.__dict__["parse"]) is None
 
 
 def test_lazy_retry_binds_fast_path_only_for_structmixin_methods(monkeypatch):
@@ -240,7 +251,7 @@ def test_lazy_retry_binds_fast_path_only_for_structmixin_methods(monkeypatch):
     assert Deferred._construct_compiled is None
     assert Deferred(x=3).build() == b"\x03"  # lazy 桩重试编译并删桩
     assert Deferred.parse(b"\x09") == ("mixin", b"\x09")
-    assert Deferred.__dict__["build"] is _mixin._fast_build
+    assert _fast_kind(Deferred.__dict__["build"]) == "build"
     assert "parse" not in Deferred.__dict__
 
 
@@ -257,3 +268,33 @@ def test_validation_smoke_no_repeated_signature_work():
     ensure_t = timeit.timeit(lambda: ensure(P), number=20000) / 20000
     full_t = timeit.timeit(lambda: _mixin._validate_declaration_protocol(P), number=2000) / 2000
     assert ensure_t < full_t / 4
+
+
+def test_aligned_struct_macro_class_gets_fast_path_bound():
+    """AlignedStruct 宏生成的动态类与普通类在同一点绑定快路径。"""
+    import neoconstruct
+
+    A = neoconstruct.AlignedStruct(4, a=Int8ub, b=neoconstruct.Int16ub)
+    assert _fast_kind(A.__dict__.get("parse")) is None  # 首次调用前未绑定
+    obj = A(a=1, b=2)
+    assert obj.build() == b"\x01\x00\x00\x00\x00\x02\x00\x00"
+    assert _fast_kind(A.__dict__["parse"]) == "parse"
+    assert _fast_kind(A.__dict__["build"]) == "build"
+    assert A.parse(obj.build()) == obj
+    assert A.parse(bytearray(obj.build())) == obj
+    # 实例上也能调用（普通函数属性，不绑定 self）
+    assert obj.parse(obj.build()) == obj
+
+def test_fast_parse_bound_function_still_normalizes_and_reports_errors():
+    @dataclass
+    class P(StructMixin):
+        x: int = field(Int8ub)
+
+    P.parse(b"\x01")
+    bound = P.__dict__["parse"].__func__
+    assert bound(bytearray(b"\x02")).x == 2
+    assert bound(memoryview(b"\x03")).x == 3
+    with pytest.raises(TypeError, match=r"P\.parse\(\) expects bytes-like data, got int"):
+        bound(5)
+    with pytest.raises(neoconstruct_errors.StreamError):
+        bound(b"")
