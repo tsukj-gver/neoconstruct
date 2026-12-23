@@ -287,7 +287,7 @@ impl Construct for UnionNode {
         })
     }
 
-    fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
         Err(ConstructError::Union {
             message: "Union builds depending on actual object dict, size is unknown".to_string(),
             path: String::new(),
@@ -464,7 +464,7 @@ mod tests {
         with_py(|py| {
             let node = make_union_node(py, ParseFrom::None);
             let ctx = Context::placeholder(py);
-            let err = node.sizeof(&ctx).expect_err("should fail");
+            let err = node.sizeof(py, &ctx).expect_err("should fail");
             assert!(matches!(err, ConstructError::Union { .. }));
         });
     }

@@ -39,7 +39,7 @@ use crate::nodes::Node;
 ///
 /// - parse：转发 `inner.parse(...)`（继承自 Subconstruct）
 /// - build：忽略传入 obj，求值 func 表达式得到 i64 → 转 PyLong → `inner.build(value)`
-/// - sizeof：`inner.sizeof(ctx)`
+/// - sizeof：`inner.sizeof(py, ctx)`
 ///
 /// # RO 字段集成
 ///
@@ -127,8 +127,8 @@ impl Construct for RebuildNode {
         self.inner.build(py, value_py.bind(py), stream, ctx, path)
     }
 
-    fn sizeof(&self, ctx: &Context<'_>) -> Result<usize, ConstructError> {
-        self.inner.sizeof(ctx)
+    fn sizeof(&self, py: Python<'_>, ctx: &Context<'_>) -> Result<usize, ConstructError> {
+        self.inner.sizeof(py, ctx)
     }
 }
 
@@ -321,7 +321,7 @@ mod tests {
             let inner = Node::FormatField(FormatFieldNode::new(PythonFormat::UnsignedInt16Big));
             let func = ExprProgram::new(vec![ExprOp::Const(0)]);
             let node = RebuildNode::new(inner, func);
-            assert_eq!(node.sizeof(&ctx).unwrap(), 2);
+            assert_eq!(node.sizeof(py, &ctx).unwrap(), 2);
         });
     }
 

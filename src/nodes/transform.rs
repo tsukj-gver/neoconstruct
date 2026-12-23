@@ -109,7 +109,7 @@ impl ByteTransform {
 ///
 /// # parse 流程
 ///
-/// 1. `size = inner.sizeof(ctx)?`（定长要求，否则 Err，对齐 ByteSwapped L4832）。
+/// 1. `size = inner.sizeof(py, ctx)?`（定长要求，否则 Err，对齐 ByteSwapped L4832）。
 /// 2. `data = stream.read(size, path)?`（字节级，要求 `bit_pos == 0`）。
 /// 3. `data = transform.apply(data)`（原地或新分配）。
 /// 4. 在 data 上创建临时 ParseStream，`inner.parse(&mut sub_stream, ...)`。
@@ -122,7 +122,7 @@ impl ByteTransform {
 ///
 /// # sizeof
 ///
-/// `inner.sizeof(ctx)?`（变换不改变长度）。
+/// `inner.sizeof(py, ctx)?`（变换不改变长度）。
 ///
 /// # 错误
 ///
@@ -185,7 +185,7 @@ impl Construct for TransformNode {
         // inner 必须有定长 sizeof。inner 的 Program/Control/Host/User 类错误原样
         // 保留（仅重建 path）；DataMismatch 类的 sizeof 失败映射为 Sizeof
         // （Program 类，DEC-09：Select/Peek 不得重试"Transform 子构造器非定长"）。
-        let size = self.inner.sizeof(ctx).map_err(|e| {
+        let size = self.inner.sizeof(py, ctx).map_err(|e| {
             preserve_non_mismatch(e, |e| ConstructError::Sizeof {
                 message: format!(
                     "Transform (BitsSwapped/ByteSwapped) requires a fixed-sized subcon \
@@ -217,7 +217,7 @@ impl Construct for TransformNode {
     ) -> Result<(), ConstructError> {
         // 先在临时 BuildStream 上 build inner。
         // 预估容量：若 inner sizeof 可算则用，否则用 0（Vec 自动扩容）。
-        let capacity = self.inner.sizeof(ctx).unwrap_or(0);
+        let capacity = self.inner.sizeof(py, ctx).unwrap_or(0);
         let mut sub_stream = BuildStream::with_capacity(capacity);
         self.inner.build(py, obj, &mut sub_stream, ctx, path)?;
         let data = sub_stream.into_bytes();
@@ -228,9 +228,9 @@ impl Construct for TransformNode {
         Ok(())
     }
 
-    fn sizeof(&self, ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, py: Python<'_>, ctx: &Context<'_>) -> Result<usize, ConstructError> {
         // 变换不改变长度。
-        self.inner.sizeof(ctx)
+        self.inner.sizeof(py, ctx)
     }
 }
 
@@ -552,11 +552,11 @@ mod tests {
             let ctx = Context::placeholder(py);
             let inner = Node::FormatField(FormatFieldNode::new(PythonFormat::UnsignedInt16Big));
             let node = TransformNode::new(inner, ByteTransform::ByteSwap);
-            assert_eq!(node.sizeof(&ctx).unwrap(), 2);
+            assert_eq!(node.sizeof(py, &ctx).unwrap(), 2);
 
             let inner = Node::Bytes(BytesNode::new_const(4));
             let node = TransformNode::new(inner, ByteTransform::BitSwap);
-            assert_eq!(node.sizeof(&ctx).unwrap(), 4);
+            assert_eq!(node.sizeof(py, &ctx).unwrap(), 4);
         });
     }
 

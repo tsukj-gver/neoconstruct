@@ -474,8 +474,8 @@ impl Construct for ChecksumNode {
         self.checksumfield.build(py, &hash_py, stream, ctx, path)
     }
 
-    fn sizeof(&self, ctx: &Context<'_>) -> Result<usize, ConstructError> {
-        self.checksumfield.sizeof(ctx)
+    fn sizeof(&self, py: Python<'_>, ctx: &Context<'_>) -> Result<usize, ConstructError> {
+        self.checksumfield.sizeof(py, ctx)
     }
 }
 
@@ -815,7 +815,7 @@ mod tests {
                 BytesSource::StreamRange { start, end },
             );
             let ctx = Context::placeholder(py);
-            assert_eq!(node.sizeof(&ctx).unwrap(), 32);
+            assert_eq!(node.sizeof(py, &ctx).unwrap(), 32);
         });
     }
 

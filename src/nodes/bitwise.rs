@@ -29,7 +29,7 @@
 //!
 //! ## sizeof
 //!
-//! `inner.sizeof(ctx)? / 8`——inner 报 bit 数，外层报字节数。若 inner sizeof 非 8 倍数，
+//! `inner.sizeof(py, ctx)? / 8`——inner 报 bit 数，外层报字节数。若 inner sizeof 非 8 倍数，
 //! 返回 [`ConstructError::BitField`]。
 //!
 //! ## 嵌套 Bitwise 对齐语义
@@ -154,9 +154,9 @@ impl Construct for BitwiseNode {
         Ok(())
     }
 
-    fn sizeof(&self, ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, py: Python<'_>, ctx: &Context<'_>) -> Result<usize, ConstructError> {
         // inner.sizeof() 返回 bit 数，外层报字节数。
-        let inner_bits = self.inner.sizeof(ctx)?;
+        let inner_bits = self.inner.sizeof(py, ctx)?;
 
         // inner sizeof 非 8 倍数 → BitField 错误。
         // 注意：inner_bits % 8 != 0 时返回错误（与 parse/build 时校验一致），
@@ -581,12 +581,12 @@ mod tests {
             // Bitwise(BitsInteger(8)) → sizeof = 1
             let inner = Node::BitsInteger(BitsIntegerNode::new(8, false, false));
             let node = BitwiseNode::new(inner);
-            assert_eq!(node.sizeof(&ctx).unwrap(), 1);
+            assert_eq!(node.sizeof(py, &ctx).unwrap(), 1);
 
             // Bitwise(BitsInteger(16)) → sizeof = 2
             let inner = Node::BitsInteger(BitsIntegerNode::new(16, false, false));
             let node = BitwiseNode::new(inner);
-            assert_eq!(node.sizeof(&ctx).unwrap(), 2);
+            assert_eq!(node.sizeof(py, &ctx).unwrap(), 2);
         });
     }
 
@@ -609,7 +609,7 @@ mod tests {
             );
             let node = BitwiseNode::new(Node::Struct(inner_struct));
             let ctx = Context::placeholder(py);
-            assert_eq!(node.sizeof(&ctx).unwrap(), 2);
+            assert_eq!(node.sizeof(py, &ctx).unwrap(), 2);
         });
     }
 
@@ -621,7 +621,7 @@ mod tests {
             let node = BitwiseNode::new(inner);
             let ctx = Context::placeholder(py);
 
-            let err = node.sizeof(&ctx).expect_err("should fail");
+            let err = node.sizeof(py, &ctx).expect_err("should fail");
             match err {
                 ConstructError::BitField { message, .. } => {
                     assert!(
@@ -642,7 +642,7 @@ mod tests {
             let inner_struct = StructNode::new_for_test(py, Vec::new());
             let node = BitwiseNode::new(Node::Struct(inner_struct));
             let ctx = Context::placeholder(py);
-            assert_eq!(node.sizeof(&ctx).unwrap(), 0);
+            assert_eq!(node.sizeof(py, &ctx).unwrap(), 0);
         });
     }
 

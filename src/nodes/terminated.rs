@@ -80,7 +80,7 @@ impl Construct for TerminatedNode {
         Ok(())
     }
 
-    fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
         Err(ConstructError::Generic {
             message: "size of Terminated is undefined".to_string(),
             path: String::new(),
@@ -231,7 +231,7 @@ mod tests {
         with_py(|py| {
             let node = TerminatedNode::new();
             let ctx = Context::placeholder(py);
-            let err = node.sizeof(&ctx).expect_err("should fail");
+            let err = node.sizeof(py, &ctx).expect_err("should fail");
             assert!(matches!(err, ConstructError::Generic { .. }));
         });
     }

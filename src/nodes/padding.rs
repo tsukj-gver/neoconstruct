@@ -129,7 +129,7 @@ impl Construct for PaddingNode {
         Ok(())
     }
 
-    fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
         Ok(self.length)
     }
 }
@@ -310,9 +310,12 @@ mod tests {
     fn sizeof_returns_length_in_bytes() {
         with_py(|py| {
             let ctx = Context::placeholder(py);
-            assert_eq!(PaddingNode::new_const(0, 0x00).sizeof(&ctx).unwrap(), 0);
-            assert_eq!(PaddingNode::new_const(1, 0x00).sizeof(&ctx).unwrap(), 1);
-            assert_eq!(PaddingNode::new_const(100, 0xAB).sizeof(&ctx).unwrap(), 100);
+            assert_eq!(PaddingNode::new_const(0, 0x00).sizeof(py, &ctx).unwrap(), 0);
+            assert_eq!(PaddingNode::new_const(1, 0x00).sizeof(py, &ctx).unwrap(), 1);
+            assert_eq!(
+                PaddingNode::new_const(100, 0xAB).sizeof(py, &ctx).unwrap(),
+                100
+            );
         });
     }
 

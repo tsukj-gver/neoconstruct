@@ -97,7 +97,7 @@ impl super::Construct for GreedyBytesNode {
         Ok(())
     }
 
-    fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
         // 对齐 Python construct：GreedyBytes 的 sizeof 抛出 SizeofError。
         // 我们的错误枚举无 SizeofError 变体，使用 Generic 表示大小未知。
         Err(ConstructError::Generic {
@@ -348,7 +348,7 @@ mod tests {
         with_py(|py| {
             let node = GreedyBytesNode::new();
             let ctx = Context::new_root(py).expect("ctx");
-            let err = node.sizeof(&ctx).expect_err("should fail");
+            let err = node.sizeof(py, &ctx).expect_err("should fail");
             match err {
                 ConstructError::Generic { message, .. } => {
                     assert!(message.contains("undefined"), "got: {}", message);

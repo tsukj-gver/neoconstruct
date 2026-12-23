@@ -378,7 +378,7 @@ impl Construct for SwitchNode {
         sub.build(py, obj, stream, ctx, path)
     }
 
-    fn sizeof(&self, ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, py: Python<'_>, ctx: &Context<'_>) -> Result<usize, ConstructError> {
         // 对齐 Python L4051-4058：try evaluate(keyfunc) → match → sizeof；
         // except (KeyError, AttributeError) → SizeofError。
         //
@@ -388,7 +388,7 @@ impl Construct for SwitchNode {
         match &self.key {
             SwitchKey::ConstInt(k) => {
                 let sub = self.match_sub_int(*k);
-                sub.sizeof(ctx)
+                sub.sizeof(py, ctx)
             }
             SwitchKey::IntExpr(_) | SwitchKey::FieldRef(_) => Err(ConstructError::Generic {
                 message: "Switch size is undefined when keyfunc is not a constant".to_string(),
@@ -754,7 +754,7 @@ mod tests {
             ];
             let node = SwitchNode::new(SwitchKey::ConstInt(2), cases, Node::Pass(PassNode::new()));
             let ctx = Context::placeholder(py);
-            assert_eq!(node.sizeof(&ctx).expect("sizeof"), 4);
+            assert_eq!(node.sizeof(py, &ctx).expect("sizeof"), 4);
         });
     }
 
@@ -768,7 +768,7 @@ mod tests {
                 Node::Pass(PassNode::new()),
             );
             let ctx = Context::placeholder(py);
-            let err = node.sizeof(&ctx).expect_err("sizeof");
+            let err = node.sizeof(py, &ctx).expect_err("sizeof");
             match err {
                 ConstructError::Generic { message, .. } => {
                     assert!(message.contains("Switch"), "got: {}", message);
@@ -787,7 +787,7 @@ mod tests {
                 Node::Pass(PassNode::new()),
             );
             let ctx = Context::placeholder(py);
-            assert!(node.sizeof(&ctx).is_err());
+            assert!(node.sizeof(py, &ctx).is_err());
         });
     }
 

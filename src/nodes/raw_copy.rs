@@ -177,8 +177,8 @@ impl Construct for RawCopyNode {
         }
     }
 
-    fn sizeof(&self, ctx: &Context<'_>) -> Result<usize, ConstructError> {
-        self.inner.sizeof(ctx)
+    fn sizeof(&self, py: Python<'_>, ctx: &Context<'_>) -> Result<usize, ConstructError> {
+        self.inner.sizeof(py, ctx)
     }
 }
 
@@ -453,7 +453,7 @@ mod tests {
             let ctx = Context::placeholder(py);
             let inner = Node::FormatField(FormatFieldNode::new(PythonFormat::UnsignedInt16Big));
             let node = RawCopyNode::new(inner);
-            assert_eq!(node.sizeof(&ctx).unwrap(), 2);
+            assert_eq!(node.sizeof(py, &ctx).unwrap(), 2);
         });
     }
 

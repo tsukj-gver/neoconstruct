@@ -141,7 +141,7 @@ impl super::Construct for VarIntNode {
         })
     }
 
-    fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
         // 变长字段，无法预知大小，返回 Err(SizeofError)。
         // error.rs 无 Sizeof 变体，项目惯例（GreedyRange / PrefixedArray）
         // 用 ConstructError::Generic。Python 端 SizeofError 是 ConstructError 子类，
@@ -417,7 +417,7 @@ mod tests {
     fn sizeof_returns_err() {
         with_py(|py| {
             let ctx = Context::new_root(py).expect("ctx");
-            let err = VarIntNode::new().sizeof(&ctx).expect_err("should err");
+            let err = VarIntNode::new().sizeof(py, &ctx).expect_err("should err");
             // 项目惯例：变长字段 sizeof 返回 Generic（error.rs 无 Sizeof 变体）
             assert!(matches!(err, ConstructError::Generic { .. }));
         });

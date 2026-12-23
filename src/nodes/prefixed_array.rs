@@ -153,7 +153,7 @@ impl super::Construct for PrefixedArrayNode {
         // 封顶，防止巨额分配 abort；超出部分由逐元素 parse 自然报 Stream 错误。
         let capacity = super::common::capped_result_capacity(
             count,
-            self.inner.sizeof(ctx).ok(),
+            self.inner.sizeof(py, ctx).ok(),
             stream.remaining(),
         );
         let mut elems: Vec<Py<PyAny>> = Vec::with_capacity(capacity);
@@ -230,7 +230,7 @@ impl super::Construct for PrefixedArrayNode {
         Ok(())
     }
 
-    fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
         // 保守返回 Err。
         // 元素数量运行时未知，无法静态计算。对齐 Python PrefixedArray._actualsize
         // 需流上下文（无静态 _sizeof）。
@@ -855,7 +855,7 @@ mod tests {
         with_py(|py| {
             let ctx = setup_ctx(py);
             let node = prefixed_byte_byte();
-            let err = node.sizeof(&ctx).expect_err("should fail");
+            let err = node.sizeof(py, &ctx).expect_err("should fail");
             match err {
                 ConstructError::Generic { message, .. } => {
                     assert!(message.contains("PrefixedArray"), "got: {}", message);

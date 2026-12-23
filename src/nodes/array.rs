@@ -173,7 +173,7 @@ impl super::Construct for ArrayNode {
         // count 超出实际可解析数量时由逐元素 parse 的 Stream 错误拒绝。
         let capacity = super::common::capped_result_capacity(
             count,
-            self.inner.sizeof(ctx).ok(),
+            self.inner.sizeof(py, ctx).ok(),
             stream.remaining(),
         );
         let mut elems: Vec<Py<PyAny>> = Vec::with_capacity(capacity);
@@ -253,27 +253,22 @@ impl super::Construct for ArrayNode {
         Ok(())
     }
 
-    fn sizeof(&self, ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, py: Python<'_>, ctx: &Context<'_>) -> Result<usize, ConstructError> {
         let count = match &self.count {
             CountSource::Const(n) => *n,
             CountSource::Expr(prog) => {
-                // 表达式 count：需在 GIL 持有条件下求值。
-                // 用 with_gil（sizeof 在 GIL 持有
-                // 线程调用，with_gil 在已持 GIL 时 O(1)）。正确写法（避免借用逃逸）：
-                // 所有需要 py 的逻辑放进闭包内。
-                Python::with_gil(|py| -> Result<usize, ConstructError> {
-                    let v = eval_expr_int(prog, ctx, py).map_err(expr_err("count"))?;
-                    if v < 0 {
-                        return Err(ConstructError::Range {
-                            message: format!("sizeof array count {} is negative", v),
-                            path: String::new(),
-                        });
-                    }
-                    Ok(v as usize)
-                })?
+                // BL-06b：sizeof 签名已带 py（调用方持 GIL），直接求值，不再 with_gil。
+                let v = eval_expr_int(prog, ctx, py).map_err(expr_err("count"))?;
+                if v < 0 {
+                    return Err(ConstructError::Range {
+                        message: format!("sizeof array count {} is negative", v),
+                        path: String::new(),
+                    });
+                }
+                v as usize
             }
         };
-        let elem_size = self.inner.sizeof(ctx)?;
+        let elem_size = self.inner.sizeof(py, ctx)?;
         count
             .checked_mul(elem_size)
             .ok_or_else(|| ConstructError::Generic {
@@ -904,7 +899,7 @@ mod tests {
         with_py(|py| {
             let ctx = Context::new_root(py).expect("ctx");
             let node = ArrayNode::new(byte_node(), CountSource::Const(10), false);
-            assert_eq!(node.sizeof(&ctx).unwrap(), 10);
+            assert_eq!(node.sizeof(py, &ctx).unwrap(), 10);
         });
     }
 
@@ -913,7 +908,7 @@ mod tests {
         with_py(|py| {
             let ctx = Context::new_root(py).expect("ctx");
             let node = ArrayNode::new(byte_node(), CountSource::Const(0), false);
-            assert_eq!(node.sizeof(&ctx).unwrap(), 0);
+            assert_eq!(node.sizeof(py, &ctx).unwrap(), 0);
         });
     }
 
@@ -924,7 +919,7 @@ mod tests {
             let ctx = setup_ctx_for_expr(py, &[("count", 4)]);
             let prog = ExprProgram::new(vec![ExprOp::GetInt(0)]);
             let node = ArrayNode::new(byte_node(), CountSource::Expr(prog), false);
-            assert_eq!(node.sizeof(&ctx).unwrap(), 4);
+            assert_eq!(node.sizeof(py, &ctx).unwrap(), 4);
         });
     }
 
@@ -934,7 +929,7 @@ mod tests {
             let ctx = Context::new_root(py).expect("ctx");
             let prog = ExprProgram::new(vec![ExprOp::Const(-1)]);
             let node = ArrayNode::new(byte_node(), CountSource::Expr(prog), false);
-            let err = node.sizeof(&ctx).expect_err("should fail");
+            let err = node.sizeof(py, &ctx).expect_err("should fail");
             assert!(matches!(err, ConstructError::Range { .. }));
         });
     }

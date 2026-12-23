@@ -193,7 +193,7 @@ impl Construct for SelectNode {
         ))
     }
 
-    fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
         // Python Select 无 _sizeof 方法定义，默认抛 SizeofError。
         Err(ConstructError::Generic {
             message: "Select size is undefined".to_string(),
@@ -486,7 +486,7 @@ mod tests {
         with_py(|py| {
             let node = SelectNode::new(vec![fmt_node(PythonFormat::UnsignedInt8Big)]);
             let ctx = Context::placeholder(py);
-            let err = node.sizeof(&ctx).expect_err("sizeof");
+            let err = node.sizeof(py, &ctx).expect_err("sizeof");
             match err {
                 ConstructError::Generic { message, .. } => {
                     assert!(message.contains("Select"), "got: {}", message);

@@ -123,7 +123,7 @@ impl Construct for PeekNode {
         Ok(())
     }
 
-    fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
         Ok(0)
     }
 }
@@ -304,7 +304,7 @@ mod tests {
             let inner = Node::FormatField(FormatFieldNode::new(PythonFormat::UnsignedInt8Big));
             let node = PeekNode::new(inner);
             let ctx = Context::placeholder(py);
-            assert_eq!(node.sizeof(&ctx).expect("sizeof"), 0);
+            assert_eq!(node.sizeof(py, &ctx).expect("sizeof"), 0);
         });
     }
 
@@ -315,7 +315,7 @@ mod tests {
             let inner = Node::FormatField(FormatFieldNode::new(PythonFormat::UnsignedInt32Big));
             let node = PeekNode::new(inner);
             let ctx = Context::placeholder(py);
-            assert_eq!(node.sizeof(&ctx).expect("sizeof"), 0);
+            assert_eq!(node.sizeof(py, &ctx).expect("sizeof"), 0);
         });
     }
 

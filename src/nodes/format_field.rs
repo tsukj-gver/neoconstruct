@@ -551,7 +551,7 @@ impl super::Construct for FormatFieldNode {
         Ok(())
     }
 
-    fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
         Ok(self.length)
     }
 }
@@ -1409,25 +1409,25 @@ mod tests {
             let ctx = Context::new_root(py).expect("ctx");
             assert_eq!(
                 FormatFieldNode::new(PythonFormat::UnsignedInt8Big)
-                    .sizeof(&ctx)
+                    .sizeof(py, &ctx)
                     .unwrap(),
                 1
             );
             assert_eq!(
                 FormatFieldNode::new(PythonFormat::SignedInt16Little)
-                    .sizeof(&ctx)
+                    .sizeof(py, &ctx)
                     .unwrap(),
                 2
             );
             assert_eq!(
                 FormatFieldNode::new(PythonFormat::UnsignedInt32Big)
-                    .sizeof(&ctx)
+                    .sizeof(py, &ctx)
                     .unwrap(),
                 4
             );
             assert_eq!(
                 FormatFieldNode::new(PythonFormat::SignedInt64Little)
-                    .sizeof(&ctx)
+                    .sizeof(py, &ctx)
                     .unwrap(),
                 8
             );

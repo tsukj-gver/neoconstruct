@@ -229,7 +229,7 @@ impl super::Construct for StopIfNode {
         }
     }
 
-    fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
         // 对齐 Python `StopIf._sizeof` L4113-4114：永远 SizeofError。
         Err(ConstructError::Generic {
             message: "StopIf size is undefined".to_string(),
@@ -584,7 +584,7 @@ mod tests {
             let never = StopIfNode::new(StopIfCondition::Never);
             let expr = StopIfNode::new(StopIfCondition::Expr(eq_expr(0, 0)));
             for node in [&always, &never, &expr] {
-                let err = node.sizeof(&ctx).expect_err("sizeof should fail");
+                let err = node.sizeof(py, &ctx).expect_err("sizeof should fail");
                 match err {
                     ConstructError::Generic { message, .. } => {
                         assert!(message.contains("StopIf"), "got: {}", message);
@@ -600,7 +600,7 @@ mod tests {
         with_py(|py| {
             let ctx = Context::placeholder(py);
             let node = StopIfNode::new(StopIfCondition::Always);
-            assert!(node.sizeof(&ctx).is_err());
+            assert!(node.sizeof(py, &ctx).is_err());
         });
     }
 

@@ -266,7 +266,7 @@ impl Construct for HexNode {
                 None => {
                     // 运行期 fallback：用 inner sizeof 计算 fmtstr
                     // （inner sizeof 不可静态计算时走此路径，每次构造新 PyString）
-                    let size = self.inner.sizeof(ctx).unwrap_or(0);
+                    let size = self.inner.sizeof(py, ctx).unwrap_or(0);
                     let fmt_str = format!("0{}X", 2 * size);
                     let fmt_py = PyString::new_bound(py, &fmt_str);
                     set_fmtstr(py, &new_obj, &fmt_py, path)?;
@@ -321,8 +321,8 @@ impl Construct for HexNode {
         self.inner.build(py, obj, stream, ctx, path)
     }
 
-    fn sizeof(&self, ctx: &Context<'_>) -> Result<usize, ConstructError> {
-        self.inner.sizeof(ctx)
+    fn sizeof(&self, py: Python<'_>, ctx: &Context<'_>) -> Result<usize, ConstructError> {
+        self.inner.sizeof(py, ctx)
     }
 }
 
@@ -460,7 +460,7 @@ mod tests {
             let inner = Node::FormatField(FormatFieldNode::new(PythonFormat::UnsignedInt32Big));
             let node = HexNode::new(inner, classes, Some(intern_fmtstr(py, "08X")));
             let ctx = Context::placeholder(py);
-            assert_eq!(node.sizeof(&ctx).unwrap(), 4);
+            assert_eq!(node.sizeof(py, &ctx).unwrap(), 4);
         });
     }
 

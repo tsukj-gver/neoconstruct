@@ -51,7 +51,7 @@ use crate::nodes::Node;
 ///
 /// - parse：`subcon.parse(...)` → Rust→Python 回调 `_decode(obj, ctx, path)`
 /// - build：Rust→Python 回调 `_encode(obj, ctx, path)` → `subcon.build(result)`
-/// - sizeof：`subcon.sizeof(ctx)`
+/// - sizeof：`subcon.sizeof(py, ctx)`
 #[derive(Debug)]
 pub struct AdapterCallbackNode {
     /// Rust 端执行的 subcon。
@@ -175,8 +175,8 @@ impl Construct for AdapterCallbackNode {
         self.subcon.build(py, encoded.bind(py), stream, ctx, path)
     }
 
-    fn sizeof(&self, ctx: &Context<'_>) -> Result<usize, ConstructError> {
-        self.subcon.sizeof(ctx)
+    fn sizeof(&self, py: Python<'_>, ctx: &Context<'_>) -> Result<usize, ConstructError> {
+        self.subcon.sizeof(py, ctx)
     }
 }
 
@@ -300,7 +300,7 @@ class HexAdapter:
             let subcon = Node::FormatField(FormatFieldNode::new(PythonFormat::UnsignedInt16Big));
             let (_, decode, encode) = make_hex_adapter(py);
             let node = AdapterCallbackNode::new(subcon, decode.into(), encode.into());
-            assert_eq!(node.sizeof(&ctx).unwrap(), 2);
+            assert_eq!(node.sizeof(py, &ctx).unwrap(), 2);
         });
     }
 

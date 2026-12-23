@@ -107,7 +107,7 @@ impl super::Construct for ZigZagNode {
         zz_node.build(py, zz_obj.bind(py), stream, ctx, path)
     }
 
-    fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
         // 变长字段。与 VarIntNode 同（见 varint.rs 注释）。
         Err(ConstructError::Generic {
             message: "ZigZag has variable size".into(),
@@ -254,7 +254,7 @@ mod tests {
     fn sizeof_returns_err() {
         with_py(|py| {
             let ctx = Context::new_root(py).expect("ctx");
-            let err = ZigZagNode::new().sizeof(&ctx).expect_err("should err");
+            let err = ZigZagNode::new().sizeof(py, &ctx).expect_err("should err");
             assert!(matches!(err, ConstructError::Generic { .. }));
         });
     }

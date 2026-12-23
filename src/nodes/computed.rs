@@ -101,7 +101,7 @@ impl Construct for ComputedNode {
         Ok(())
     }
 
-    fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
         Ok(0)
     }
 }
@@ -448,7 +448,7 @@ mod tests {
             let prog = ExprProgram::new(vec![ExprOp::Const(42)]);
             let node = ComputedNode::new(prog);
             let ctx = Context::placeholder(py);
-            assert_eq!(node.sizeof(&ctx).expect("sizeof"), 0);
+            assert_eq!(node.sizeof(py, &ctx).expect("sizeof"), 0);
         });
     }
 

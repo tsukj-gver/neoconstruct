@@ -185,7 +185,7 @@ impl crate::nodes::Construct for PaddedStringNode {
         Ok(())
     }
 
-    fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
         match &self.length {
             BytesLength::Const(n) => Ok(*n),
             BytesLength::Expr(_) => Err(ConstructError::Generic {
@@ -501,7 +501,7 @@ mod tests {
         with_py(|py| {
             let node = PaddedStringNode::new(BytesLength::Const(7), Encoding::Utf8);
             let ctx = Context::new_root(py).expect("ctx");
-            assert_eq!(node.sizeof(&ctx).unwrap(), 7);
+            assert_eq!(node.sizeof(py, &ctx).unwrap(), 7);
         });
     }
 
@@ -511,7 +511,7 @@ mod tests {
             let prog = ExprProgram::new(vec![ExprOp::Const(5)]);
             let node = PaddedStringNode::new(BytesLength::Expr(prog), Encoding::Utf8);
             let ctx = Context::new_root(py).expect("ctx");
-            assert!(node.sizeof(&ctx).is_err());
+            assert!(node.sizeof(py, &ctx).is_err());
         });
     }
 }

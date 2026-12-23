@@ -83,7 +83,7 @@ impl Construct for TellNode {
         Ok(())
     }
 
-    fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
         Ok(0)
     }
 }
@@ -263,7 +263,7 @@ mod tests {
         with_py(|py| {
             let node = TellNode::new();
             let ctx = Context::placeholder(py);
-            assert_eq!(node.sizeof(&ctx).expect("sizeof"), 0);
+            assert_eq!(node.sizeof(py, &ctx).expect("sizeof"), 0);
         });
     }
 
@@ -272,7 +272,7 @@ mod tests {
         with_py(|py| {
             let node = TellNode::new();
             let ctx = Context::new_root(py).expect("root");
-            assert_eq!(node.sizeof(&ctx).expect("sizeof"), 0);
+            assert_eq!(node.sizeof(py, &ctx).expect("sizeof"), 0);
         });
     }
 

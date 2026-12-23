@@ -134,7 +134,7 @@ impl Construct for BitPaddingNode {
         Ok(())
     }
 
-    fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
         // 返回 bit 数（在 bit 域内由 StructNode 累加）。
         Ok(self.length)
     }
@@ -382,11 +382,11 @@ mod tests {
         with_py(|py| {
             let ctx = Context::placeholder(py);
             let node = BitPaddingNode::new(4, 0x00).expect("valid");
-            assert_eq!(node.sizeof(&ctx).unwrap(), 4);
+            assert_eq!(node.sizeof(py, &ctx).unwrap(), 4);
             let node = BitPaddingNode::new(16, 0x01).expect("valid");
-            assert_eq!(node.sizeof(&ctx).unwrap(), 16);
+            assert_eq!(node.sizeof(py, &ctx).unwrap(), 16);
             let node = BitPaddingNode::new(0, 0x00).expect("valid");
-            assert_eq!(node.sizeof(&ctx).unwrap(), 0);
+            assert_eq!(node.sizeof(py, &ctx).unwrap(), 0);
         });
     }
 

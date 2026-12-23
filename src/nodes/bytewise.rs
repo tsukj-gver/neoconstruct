@@ -15,7 +15,7 @@
 //! 零额外开销。这是 `Bytewise(Int16ub)` 在 BitStruct 字节边界处的常见快路径。
 //!
 //! **未对齐慢路径**（`stream.bit_pos() != 0`）：
-//! 1. `size = inner.sizeof(ctx)?`（字节节点必须有定长，否则 Err，对齐 Python
+//! 1. `size = inner.sizeof(py, ctx)?`（字节节点必须有定长，否则 Err，对齐 Python
 //!    Transformed 路径要求定长）。
 //! 2. 从 bit 流提取 `size * 8` bit 到临时 `Vec<u8>` 缓冲（逐 bit 组装）。
 //! 3. 在临时缓冲上创建 `ParseStream`，`inner.parse(&mut sub_stream, ...)`。
@@ -28,7 +28,7 @@
 //!
 //! ## sizeof
 //!
-//! `inner.sizeof(ctx)? * 8`——inner 报字节数，外层报 bit 数。
+//! `inner.sizeof(py, ctx)? * 8`——inner 报字节数，外层报 bit 数。
 
 use crate::call_user::preserve_non_mismatch;
 use crate::context::Context;
@@ -100,7 +100,7 @@ impl Construct for BytewiseNode {
         // inner 必须有定长 sizeof。
         // Program/Control/Host/User 类错误原样保留；仅 DataMismatch 类 sizeof
         // 失败转换为 BitField（DEC-09，类别不得被覆盖）。
-        let size = self.inner.sizeof(ctx).map_err(|e| {
+        let size = self.inner.sizeof(py, ctx).map_err(|e| {
             preserve_non_mismatch(e, |e| ConstructError::BitField {
                 message: format!(
                     "Bytewise requires a fixed-sized subcon (inner sizeof failed: {})",
@@ -176,7 +176,7 @@ impl Construct for BytewiseNode {
         }
 
         // 未对齐慢路径——inner build 到临时 BuildStream，再逐 bit 写回主流。
-        let size = self.inner.sizeof(ctx).map_err(|e| {
+        let size = self.inner.sizeof(py, ctx).map_err(|e| {
             preserve_non_mismatch(e, |e| ConstructError::BitField {
                 message: format!(
                     "Bytewise requires a fixed-sized subcon (inner sizeof failed: {})",
@@ -211,10 +211,10 @@ impl Construct for BytewiseNode {
         Ok(())
     }
 
-    fn sizeof(&self, ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, py: Python<'_>, ctx: &Context<'_>) -> Result<usize, ConstructError> {
         // inner.sizeof() 返回字节数，外层报 bit 数。
         // inner 可能返回 Err（变长 subcon），此时 Bytewise 的 sizeof 也 Err。
-        let inner_bytes = self.inner.sizeof(ctx)?;
+        let inner_bytes = self.inner.sizeof(py, ctx)?;
         Ok(inner_bytes * 8)
     }
 }
@@ -516,12 +516,12 @@ mod tests {
             // Int16ub → sizeof = 2 字节 = 16 bit
             let inner = Node::FormatField(FormatFieldNode::new(PythonFormat::UnsignedInt16Big));
             let node = BytewiseNode::new(inner);
-            assert_eq!(node.sizeof(&ctx).unwrap(), 16);
+            assert_eq!(node.sizeof(py, &ctx).unwrap(), 16);
 
             // Int32ub → sizeof = 4 字节 = 32 bit
             let inner = Node::FormatField(FormatFieldNode::new(PythonFormat::UnsignedInt32Big));
             let node = BytewiseNode::new(inner);
-            assert_eq!(node.sizeof(&ctx).unwrap(), 32);
+            assert_eq!(node.sizeof(py, &ctx).unwrap(), 32);
         });
     }
 
@@ -532,7 +532,7 @@ mod tests {
             let ctx = Context::placeholder(py);
             let inner = Node::GreedyBytes(crate::nodes::greedy_bytes::GreedyBytesNode::new());
             let node = BytewiseNode::new(inner);
-            assert!(node.sizeof(&ctx).is_err());
+            assert!(node.sizeof(py, &ctx).is_err());
         });
     }
 

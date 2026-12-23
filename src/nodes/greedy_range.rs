@@ -236,7 +236,7 @@ impl super::Construct for GreedyRangeNode {
         Ok(())
     }
 
-    fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
         // 对齐 Python `GreedyRange._sizeof` L2630-2631：永远 SizeofError。
         // 保守用 Generic（错误消息明确）。
         Err(ConstructError::Generic {
@@ -954,7 +954,7 @@ mod tests {
         with_py(|py| {
             let ctx = setup_ctx(py);
             let node = GreedyRangeNode::new(byte_node(), false);
-            let err = node.sizeof(&ctx).expect_err("should fail");
+            let err = node.sizeof(py, &ctx).expect_err("should fail");
             match err {
                 ConstructError::Generic { message, .. } => {
                     assert!(message.contains("GreedyRange"), "got: {}", message);

@@ -95,7 +95,7 @@ impl Construct for CheckNode {
         Ok(())
     }
 
-    fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
         Ok(0)
     }
 }
@@ -274,7 +274,7 @@ mod tests {
             let func = ExprProgram::new(vec![ExprOp::Const(1)]);
             let node = CheckNode::new(func);
             let ctx = Context::placeholder(py);
-            assert_eq!(node.sizeof(&ctx).unwrap(), 0);
+            assert_eq!(node.sizeof(py, &ctx).unwrap(), 0);
         });
     }
 

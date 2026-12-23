@@ -154,7 +154,7 @@ impl crate::nodes::Construct for PascalStringNode {
         Ok(())
     }
 
-    fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
         Err(ConstructError::Generic {
             message: "PascalString size depends on stream data".to_string(),
             path: String::new(),
@@ -392,7 +392,7 @@ mod tests {
         with_py(|py| {
             let node = PascalStringNode::new(byte_node(), Encoding::Utf8);
             let ctx = Context::new_root(py).expect("ctx");
-            assert!(node.sizeof(&ctx).is_err());
+            assert!(node.sizeof(py, &ctx).is_err());
         });
     }
 }

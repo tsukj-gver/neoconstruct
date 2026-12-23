@@ -28,7 +28,7 @@ use crate::nodes::Node;
 ///
 /// - parse：`inner.parse(...)`，结果原样返回（不解码）
 /// - build：`inner.build(obj, ...)`，obj 原样传入（不编码）
-/// - sizeof：`inner.sizeof(ctx)`
+/// - sizeof：`inner.sizeof(py, ctx)`
 #[derive(Debug)]
 pub struct SubconstructNode {
     /// 被包装的子树根。
@@ -84,8 +84,8 @@ impl Construct for SubconstructNode {
         self.inner.build(py, obj, stream, ctx, path)
     }
 
-    fn sizeof(&self, ctx: &Context<'_>) -> Result<usize, ConstructError> {
-        self.inner.sizeof(ctx)
+    fn sizeof(&self, py: Python<'_>, ctx: &Context<'_>) -> Result<usize, ConstructError> {
+        self.inner.sizeof(py, ctx)
     }
 }
 
@@ -194,11 +194,11 @@ mod tests {
             let ctx = Context::placeholder(py);
             let inner = Node::FormatField(FormatFieldNode::new(PythonFormat::UnsignedInt16Big));
             let node = SubconstructNode::new(inner);
-            assert_eq!(node.sizeof(&ctx).unwrap(), 2);
+            assert_eq!(node.sizeof(py, &ctx).unwrap(), 2);
 
             let inner = Node::Bytes(BytesNode::new_const(4));
             let node = SubconstructNode::new(inner);
-            assert_eq!(node.sizeof(&ctx).unwrap(), 4);
+            assert_eq!(node.sizeof(py, &ctx).unwrap(), 4);
         });
     }
 

@@ -212,7 +212,7 @@ pub trait Construct {
     /// # 参数
     ///
     /// - `ctx`：当前上下文（某些节点的大小可能依赖上下文字段）
-    fn sizeof(&self, ctx: &Context<'_>) -> Result<usize, ConstructError>;
+    fn sizeof(&self, py: Python<'_>, ctx: &Context<'_>) -> Result<usize, ConstructError>;
 }
 
 /// 执行树节点：封闭枚举，编译期类型集合固定。

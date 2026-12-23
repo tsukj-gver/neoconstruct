@@ -228,14 +228,11 @@ impl Construct for ProbeNode {
         Ok(())
     }
 
-    fn sizeof(&self, ctx: &Context<'_>) -> Result<usize, ConstructError> {
-        // sizeof 路径无 path / py 参数，直接调用 Python print（with_gil 获取）。
+    fn sizeof(&self, py: Python<'_>, ctx: &Context<'_>) -> Result<usize, ConstructError> {
+        // BL-06b：sizeof 签名已带 py（调用方持 GIL），直接调用 printout。
         // 注：与 Python 原版行为一致——sizeof 也调 printout。
-        Python::with_gil(|py| {
-            let dummy_path = Path::new();
-            self.printout(py, None, ctx, &dummy_path)?;
-            Ok::<(), ConstructError>(())
-        })?;
+        let dummy_path = Path::new();
+        self.printout(py, None, ctx, &dummy_path)?;
         Ok(0)
     }
 }
@@ -390,7 +387,7 @@ mod tests {
         with_py(|py| {
             let node = ProbeNode::new(None, None);
             let ctx = Context::placeholder(py);
-            let size = node.sizeof(&ctx).expect("sizeof");
+            let size = node.sizeof(py, &ctx).expect("sizeof");
             assert_eq!(size, 0);
         });
     }

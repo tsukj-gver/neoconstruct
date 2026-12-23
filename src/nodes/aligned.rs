@@ -190,7 +190,7 @@ impl Construct for AlignedNode {
         Ok(())
     }
 
-    fn sizeof(&self, ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, py: Python<'_>, ctx: &Context<'_>) -> Result<usize, ConstructError> {
         // 检测 modulus 是否编译期常量（单条 ExprOp::Const 指令）。
         // - 编译期常量且 >= 2：计算 inner.sizeof + pad。
         // - 非常量或非法常量（< 2）：返回 Err（对齐 Python SizeofError）。
@@ -210,7 +210,7 @@ impl Construct for AlignedNode {
                 });
             }
         };
-        let inner_len = self.inner.sizeof(ctx)?;
+        let inner_len = self.inner.sizeof(py, ctx)?;
         // pad = -(inner_len) % modulus（Python 语义 → rem_euclid）
         let pad = (-(inner_len as i64)).rem_euclid(modulus as i64) as usize;
         Ok(inner_len + pad)
@@ -460,7 +460,7 @@ mod tests {
             let inner = Node::FormatField(FormatFieldNode::new(PythonFormat::UnsignedInt16Big));
             let node = AlignedNode::new(inner, modulus_four(), 0x00);
             let ctx = Context::placeholder(py);
-            assert_eq!(node.sizeof(&ctx).expect("const modulus 4 + Int16ub"), 4);
+            assert_eq!(node.sizeof(py, &ctx).expect("const modulus 4 + Int16ub"), 4);
         });
     }
 
@@ -471,7 +471,10 @@ mod tests {
             let inner = Node::Bytes(BytesNode::new_const(3));
             let node = AlignedNode::new(inner, modulus_four(), 0x00);
             let ctx = Context::placeholder(py);
-            assert_eq!(node.sizeof(&ctx).expect("const modulus 4 + Bytes(3)"), 4);
+            assert_eq!(
+                node.sizeof(py, &ctx).expect("const modulus 4 + Bytes(3)"),
+                4
+            );
         });
     }
 
@@ -482,7 +485,10 @@ mod tests {
             let inner = Node::Bytes(BytesNode::new_const(4));
             let node = AlignedNode::new(inner, modulus_four(), 0x00);
             let ctx = Context::placeholder(py);
-            assert_eq!(node.sizeof(&ctx).expect("const modulus 4 + Bytes(4)"), 4);
+            assert_eq!(
+                node.sizeof(py, &ctx).expect("const modulus 4 + Bytes(4)"),
+                4
+            );
         });
     }
 
@@ -494,7 +500,7 @@ mod tests {
             let modulus = ExprProgram::new(vec![ExprOp::Const(8)]);
             let node = AlignedNode::new(inner, modulus, 0x00);
             let ctx = Context::placeholder(py);
-            assert_eq!(node.sizeof(&ctx).expect("const modulus 8 + Int8ub"), 8);
+            assert_eq!(node.sizeof(py, &ctx).expect("const modulus 8 + Int8ub"), 8);
         });
     }
 
@@ -509,7 +515,7 @@ mod tests {
         with_py(|py| {
             let ctx = Context::placeholder(py);
             let err = node
-                .sizeof(&ctx)
+                .sizeof(py, &ctx)
                 .expect_err("runtime modulus should fail sizeof");
             assert!(matches!(err, ConstructError::Sizeof { .. }));
         });
@@ -525,7 +531,7 @@ mod tests {
         with_py(|py| {
             let ctx = Context::placeholder(py);
             let err = node
-                .sizeof(&ctx)
+                .sizeof(py, &ctx)
                 .expect_err("const modulus < 2 should fail");
             assert!(matches!(err, ConstructError::Sizeof { .. }));
         });

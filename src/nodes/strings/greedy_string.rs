@@ -81,7 +81,7 @@ impl super::super::Construct for GreedyStringNode {
         Ok(())
     }
 
-    fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
         Err(ConstructError::Generic {
             message: "GreedyString size is undefined".to_string(),
             path: String::new(),
@@ -433,7 +433,7 @@ mod tests {
         with_py(|py| {
             let node = GreedyStringNode::new(Encoding::Utf8);
             let ctx = Context::new_root(py).expect("ctx");
-            let err = node.sizeof(&ctx).expect_err("should fail");
+            let err = node.sizeof(py, &ctx).expect_err("should fail");
             assert!(matches!(err, ConstructError::Generic { .. }));
         });
     }

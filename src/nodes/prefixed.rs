@@ -148,7 +148,7 @@ impl Construct for PrefixedNode {
         }
         // 2. if includelength，减去 lengthfield.sizeof。
         if self.includelength {
-            let lf_size = self.lengthfield.sizeof(ctx).map_err(|mut e| {
+            let lf_size = self.lengthfield.sizeof(py, ctx).map_err(|mut e| {
                 e.push_path_segment("lengthfield");
                 e
             })? as i64;
@@ -189,7 +189,7 @@ impl Construct for PrefixedNode {
         // 2. 计算 length（+ lengthfield.sizeof if includelength）。
         let mut length = data.len() as i64;
         if self.includelength {
-            length += self.lengthfield.sizeof(ctx).map_err(|mut e| {
+            length += self.lengthfield.sizeof(py, ctx).map_err(|mut e| {
                 e.push_path_segment("lengthfield");
                 e
             })? as i64;
@@ -208,14 +208,14 @@ impl Construct for PrefixedNode {
         Ok(())
     }
 
-    fn sizeof(&self, ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, py: Python<'_>, ctx: &Context<'_>) -> Result<usize, ConstructError> {
         // 对齐 Python _sizeof：lengthfield.sizeof + subcon.sizeof（includelength 不影响总和，
         // 因为 includelength 仅调整 length 值，不改变两字段总字节数）。
-        let lf = self.lengthfield.sizeof(ctx).map_err(|mut e| {
+        let lf = self.lengthfield.sizeof(py, ctx).map_err(|mut e| {
             e.push_path_segment("lengthfield");
             e
         })?;
-        let sub = self.subcon.sizeof(ctx)?;
+        let sub = self.subcon.sizeof(py, ctx)?;
         Ok(lf + sub)
     }
 }
@@ -490,7 +490,7 @@ mod tests {
         with_py(|py| {
             let node = PrefixedNode::new(int16ub_node(), bytes_node(3), false);
             let ctx = Context::placeholder(py);
-            assert_eq!(node.sizeof(&ctx).expect("sizeof"), 5);
+            assert_eq!(node.sizeof(py, &ctx).expect("sizeof"), 5);
         });
     }
 
@@ -504,7 +504,7 @@ mod tests {
         with_py(|py| {
             let node = PrefixedNode::new(byte_node(), greedy_bytes_node(), false);
             let ctx = Context::placeholder(py);
-            let err = node.sizeof(&ctx).expect_err("should fail");
+            let err = node.sizeof(py, &ctx).expect_err("should fail");
             // GreedyBytes sizeof 失败 → 错误传播
             assert!(matches!(err, ConstructError::Generic { .. }));
         });

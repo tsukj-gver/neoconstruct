@@ -325,7 +325,7 @@ impl super::Construct for BytesIntegerNode {
         }
     }
 
-    fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
         Ok(self.length)
     }
 }
@@ -1296,11 +1296,15 @@ mod tests {
         with_py(|py| {
             let ctx = Context::new_root(py).expect("ctx");
             assert_eq!(
-                BytesIntegerNode::new(3, false, false).sizeof(&ctx).unwrap(),
+                BytesIntegerNode::new(3, false, false)
+                    .sizeof(py, &ctx)
+                    .unwrap(),
                 3
             );
             assert_eq!(
-                BytesIntegerNode::new(16, true, true).sizeof(&ctx).unwrap(),
+                BytesIntegerNode::new(16, true, true)
+                    .sizeof(py, &ctx)
+                    .unwrap(),
                 16
             );
         });

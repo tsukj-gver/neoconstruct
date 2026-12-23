@@ -342,7 +342,7 @@ impl super::Construct for BitsIntegerNode {
         Ok(())
     }
 
-    fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
         Ok(self.length)
     }
 }
@@ -469,19 +469,27 @@ mod tests {
         with_py(|py| {
             let ctx = Context::placeholder(py);
             assert_eq!(
-                BitsIntegerNode::new(1, false, false).sizeof(&ctx).unwrap(),
+                BitsIntegerNode::new(1, false, false)
+                    .sizeof(py, &ctx)
+                    .unwrap(),
                 1
             );
             assert_eq!(
-                BitsIntegerNode::new(4, false, false).sizeof(&ctx).unwrap(),
+                BitsIntegerNode::new(4, false, false)
+                    .sizeof(py, &ctx)
+                    .unwrap(),
                 4
             );
             assert_eq!(
-                BitsIntegerNode::new(8, false, false).sizeof(&ctx).unwrap(),
+                BitsIntegerNode::new(8, false, false)
+                    .sizeof(py, &ctx)
+                    .unwrap(),
                 8
             );
             assert_eq!(
-                BitsIntegerNode::new(64, false, false).sizeof(&ctx).unwrap(),
+                BitsIntegerNode::new(64, false, false)
+                    .sizeof(py, &ctx)
+                    .unwrap(),
                 64
             );
         });

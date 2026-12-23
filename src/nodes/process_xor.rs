@@ -106,7 +106,7 @@ impl Construct for ProcessXorNode {
         path: &mut Path,
     ) -> Result<(), ConstructError> {
         // 1. inner build 到子流
-        let capacity = self.inner.sizeof(ctx).unwrap_or(0);
+        let capacity = self.inner.sizeof(py, ctx).unwrap_or(0);
         let mut sub_stream = BuildStream::with_capacity(capacity);
         self.inner.build(py, obj, &mut sub_stream, ctx, path)?;
         let data = sub_stream.into_bytes();
@@ -117,8 +117,8 @@ impl Construct for ProcessXorNode {
         Ok(())
     }
 
-    fn sizeof(&self, ctx: &Context<'_>) -> Result<usize, ConstructError> {
-        self.inner.sizeof(ctx)
+    fn sizeof(&self, py: Python<'_>, ctx: &Context<'_>) -> Result<usize, ConstructError> {
+        self.inner.sizeof(py, ctx)
     }
 }
 
@@ -307,7 +307,7 @@ mod tests {
         with_py(|py| {
             let node = make_processxor_int(0xf0);
             let ctx = Context::placeholder(py);
-            assert_eq!(node.sizeof(&ctx).unwrap(), 2);
+            assert_eq!(node.sizeof(py, &ctx).unwrap(), 2);
         });
     }
 

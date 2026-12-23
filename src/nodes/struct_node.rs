@@ -916,15 +916,15 @@ impl Construct for StructNode {
         Ok(())
     }
 
-    fn sizeof(&self, ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, py: Python<'_>, ctx: &Context<'_>) -> Result<usize, ConstructError> {
         let mut total = 0usize;
         for field in &self.fields {
-            total = total.checked_add(field.node.sizeof(ctx)?).ok_or_else(|| {
-                ConstructError::Generic {
+            total = total
+                .checked_add(field.node.sizeof(py, ctx)?)
+                .ok_or_else(|| ConstructError::Generic {
                     message: "struct size overflowed usize".to_string(),
                     path: String::new(),
-                }
-            })?;
+                })?;
         }
         Ok(total)
     }
@@ -1431,7 +1431,7 @@ mod tests {
         with_py(|py| {
             let ctx = Context::new_root(py).expect("ctx");
             let node = StructNode::new_for_test(py, Vec::new());
-            assert_eq!(node.sizeof(&ctx).unwrap(), 0);
+            assert_eq!(node.sizeof(py, &ctx).unwrap(), 0);
         });
     }
 
@@ -1447,7 +1447,7 @@ mod tests {
                     ("c".to_string(), Node::Bytes(BytesNode::new_const(4))), // 4
                 ],
             );
-            assert_eq!(node.sizeof(&ctx).unwrap(), 7);
+            assert_eq!(node.sizeof(py, &ctx).unwrap(), 7);
         });
     }
 
@@ -1463,7 +1463,7 @@ mod tests {
                     ("b".to_string(), Node::GreedyBytes(GreedyBytesNode::new())),
                 ],
             );
-            assert!(node.sizeof(&ctx).is_err());
+            assert!(node.sizeof(py, &ctx).is_err());
         });
     }
 

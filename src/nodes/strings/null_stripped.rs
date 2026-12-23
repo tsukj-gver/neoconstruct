@@ -125,7 +125,7 @@ impl crate::nodes::Construct for NullStrippedNode {
         self.inner.build(py, obj, stream, ctx, path)
     }
 
-    fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
         Err(ConstructError::Generic {
             message: "NullStripped size is undefined".to_string(),
             path: String::new(),
@@ -358,7 +358,7 @@ mod tests {
         with_py(|py| {
             let node = NullStrippedNode::new(greedy_bytes_node());
             let ctx = Context::new_root(py).expect("ctx");
-            assert!(node.sizeof(&ctx).is_err());
+            assert!(node.sizeof(py, &ctx).is_err());
         });
     }
 }

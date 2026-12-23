@@ -18,6 +18,8 @@
 //!   Python 描述符中的强引用保持存活，见 `lifecycle` 模块说明）。
 //! - **运行时解析**：首次 `NodeA.parse(data)` 时，NodeB 已完成编译，
 //!   [`StructRefNode::resolve_schema`] 通过 `cls._construct_compiled` 获取 NodeB 产物。
+//! - **sizeof 路径（BL-06b）**：`sizeof` 不走 `root_cache`，每次经 `read_current_schema` 读类当前
+//!   `_construct_compiled.static_size()`（内层重编译后立即反映）；parse/build 仍走 `root_cache`。
 //! - **弱缓存**：`OnceLock<Weak<Node>>` 首次解析后缓存对方执行树根的 Rust 侧弱引用（不是强根，
 //!   schema 仍存活时后续调用复用，已回收时回退到类属性重新解析。
 //!
@@ -27,6 +29,9 @@
 //! 借用实例 `__dict__` 流程构造实例（create_class → getattr `__dict__` → 填充 dict）。无需 Rust→Python 回调。
 //! 内层含表达式时创建 `new_child_placeholder`（零 PyDict 分配），内层 parse
 //! 自行 inject 实例 dict。
+
+// clippy 对 thread_local! 宏误报 missing_const_for_thread_local（初始化器已是 const）。
+#![allow(clippy::missing_const_for_thread_local)]
 
 use crate::context::Context;
 use crate::error::ConstructError;
@@ -122,16 +127,18 @@ impl StructRefNode {
     ///    （不触发用户 `__getattribute__`），取其 `root_arc()` 并把 `Arc::downgrade`
     ///    写入缓存。
     ///
+    /// 只读 tp_dict（零用户代码），**不经 `root_cache`**；返回类**当前**的 `CompiledSchema`
+    /// 与类名。供 `resolve_root`（缓存未命中路径）与 `sizeof`（每次读类属性，反映内层
+    /// 当前 schema；parse/build 走 `root_cache` 快路径，见模块注释）共用。
+    ///
     /// # 错误
     ///
-    /// - [`ConstructError::UnresolvedReference`]：对方类未编译 / 已回收。
-    fn resolve_root(&self, py: Python<'_>) -> Result<std::sync::Arc<Node>, ConstructError> {
-        if let Some(cached) = self.root_cache.get() {
-            if let Some(root) = cached.upgrade() {
-                return Ok(root);
-            }
-        }
-        // 2. 弱类引用 upgrade：类已被回收（只剩计划引用）→ 结构化错误，不悬空。
+    /// - [`ConstructError::UnresolvedReference`]：类已回收 / 非 StructMixin 子类 / 延迟桩 /
+    ///   `_construct_compiled` 非 CompiledSchema。
+    fn read_current_schema<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> Result<(Bound<'py, CompiledSchema>, String), ConstructError> {
         let cls_name = self.cls.name().to_string();
         let cls = self
             .cls
@@ -199,6 +206,20 @@ impl StructRefNode {
                     cls_name, e
                 ),
             })?;
+        Ok((schema, cls_name))
+    }
+}
+
+impl StructRefNode {
+    /// 执行树根（`resolve_root`）：`root_cache` 命中直接返回；否则读当前 schema 取 root
+    /// 并缓存弱引用。
+    fn resolve_root(&self, py: Python<'_>) -> Result<std::sync::Arc<Node>, ConstructError> {
+        if let Some(cached) = self.root_cache.get() {
+            if let Some(root) = cached.upgrade() {
+                return Ok(root);
+            }
+        }
+        let (schema, _cls_name) = self.read_current_schema(py)?;
         // 借用 CompiledSchema 取 root 的 Arc 克隆（调用期间保活执行树），缓存其弱引用。
         let root = schema.borrow().root_arc();
         let _ = self.root_cache.set(std::sync::Arc::downgrade(&root));
@@ -214,6 +235,39 @@ impl StructRefNode {
         cls.visit_py(visit)
     }
 }
+/// `StructRefNode::sizeof` 的嵌套深度守卫（BL-06b）：thread_local 计数 + RAII，
+/// 成功 / `Err(?)` 早退 / panic 栈展开 / 重入都由 Drop 恢复。sizeof 非热路径。
+struct SizeofDepthGuard;
+
+thread_local! {
+    static SIZEOF_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+const SIZEOF_DEPTH_LIMIT: u32 = 64;
+
+impl SizeofDepthGuard {
+    fn enter() -> Result<Self, ConstructError> {
+        SIZEOF_DEPTH.with(|d| {
+            let n = d.get();
+            if n >= SIZEOF_DEPTH_LIMIT {
+                Err(ConstructError::Sizeof {
+                    message: "sizeof nesting exceeds 64 levels".to_string(),
+                    path: String::new(),
+                })
+            } else {
+                d.set(n + 1);
+                Ok(SizeofDepthGuard)
+            }
+        })
+    }
+}
+
+impl Drop for SizeofDepthGuard {
+    fn drop(&mut self) {
+        SIZEOF_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
 impl Construct for StructRefNode {
     fn parse<'py>(
         &self,
@@ -255,14 +309,19 @@ impl Construct for StructRefNode {
         root.build(py, obj, stream, &mut inner_ctx, path)
     }
 
-    fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
-        // sizeof 签名无 py 参数，无法解析引用获取对方 schema。
-        // 对应 Python construct 的 SizeofError（嵌套引用大小未知）。
-        Err(ConstructError::Generic {
-            message: "StructRefNode size cannot be determined without resolving the reference"
-                .to_string(),
-            path: String::new(),
-        })
+    /// BL-06b：读类**当前** schema 的编译期 `static_size`（不走 `root_cache`，内层重编译后
+    /// 立即反映）；无静态大小 → `Sizeof`。内层 static_size 已在其编译期递归算好，不再向下递归；
+    /// 深度守卫仅防御手工节点环/未来变体。
+    fn sizeof(&self, py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
+        let _guard = SizeofDepthGuard::enter()?;
+        let (schema, cls_name) = self.read_current_schema(py)?;
+        schema
+            .borrow()
+            .static_size()
+            .ok_or_else(|| ConstructError::Sizeof {
+                message: format!("nested struct '{}' has no static size", cls_name),
+                path: String::new(),
+            })
     }
 }
 
@@ -717,15 +776,192 @@ class {name}:
     // sizeof
     // ======================================================================
 
+    // ------------------------------------------------------------------
+    // BL-06b：sizeof 读当前 schema（不走 root_cache）、RAII 深度守卫、嵌套静态大小
+    // ------------------------------------------------------------------
+
+    fn sizeof_of(node: &StructRefNode, py: Python<'_>) -> Result<usize, ConstructError> {
+        let ctx = Context::placeholder(py);
+        node.sizeof(py, &ctx)
+    }
+
     #[test]
-    fn sizeof_returns_err_because_cannot_resolve_without_gil() {
+    fn sizeof_reads_current_schema_static_size() {
         with_py(|py| {
             let cls = define_test_class(py, "Sized", &["x"]);
-            install_schema_for_class(py, &cls, vec![("x".to_string(), u8_node())]);
-            let struct_ref = StructRefNode::new(cls);
-            let ctx = Context::new_root(py).expect("ctx");
-            let err = struct_ref.sizeof(&ctx).expect_err("should fail");
-            assert!(matches!(err, ConstructError::Generic { .. }));
+            let _keep = install_schema_for_class(py, &cls, vec![("x".to_string(), u8_node())]);
+            let node = StructRefNode::new(cls);
+            assert_eq!(sizeof_of(&node, py).expect("static size"), 1);
+        });
+    }
+
+    #[test]
+    fn sizeof_reflects_recompile_while_outer_static_size_stays_cached() {
+        with_py(|py| {
+            let inner_cls = define_test_class(py, "Inner", &["a"]);
+            let old_schema =
+                install_schema_for_class(py, &inner_cls, vec![("a".to_string(), u8_node())]);
+            let inner_ref = StructRefNode::new(inner_cls.clone_ref(py));
+            // 先走一次 parse 路径填充 root_cache（指向旧 schema 的 root）。
+            {
+                let mut stream = ParseStream::new(&[0x01]);
+                let mut ctx = Context::new_root(py).expect("ctx");
+                let mut path = Path::new();
+                inner_ref
+                    .parse(py, &mut stream, &mut ctx, &mut path)
+                    .expect("parse");
+            }
+            // 外层：x + inner(1) → 编译期 static_size = Some(2)。
+            let outer_cls = define_test_class(py, "Outer", &["x", "inner"]);
+            let outer_schema = install_schema_for_class(
+                py,
+                &outer_cls,
+                vec![
+                    ("x".to_string(), u8_node()),
+                    (
+                        "inner".to_string(),
+                        Node::StructRef(StructRefNode::new(inner_cls.clone_ref(py))),
+                    ),
+                ],
+            );
+            assert_eq!(outer_schema.bind(py).borrow().static_size(), Some(2));
+            // 内层重编译为 2 字段（旧 schema 仍存活 → root_cache 仍可 upgrade 到旧根）。
+            let _new_schema = install_schema_for_class(
+                py,
+                &inner_cls,
+                vec![("a".to_string(), u8_node()), ("b".to_string(), u8_node())],
+            );
+            drop(_new_schema);
+            // sizeof 不走 root_cache：读当前 schema → 2。
+            assert_eq!(sizeof_of(&inner_ref, py).expect("recompiled size"), 2);
+            // 外层 static_size 仍是外层编译期缓存（不随内层重编译刷新，既有语义）。
+            assert_eq!(outer_schema.bind(py).borrow().static_size(), Some(2));
+            drop(old_schema);
+        });
+    }
+
+    #[test]
+    fn three_level_nested_all_static_sums() {
+        with_py(|py| {
+            let c = define_test_class(py, "C", &["v"]);
+            let _cs = install_schema_for_class(py, &c, vec![("v".to_string(), u8_node())]);
+            let b = define_test_class(py, "B", &["c", "v"]);
+            let _bs = install_schema_for_class(
+                py,
+                &b,
+                vec![
+                    (
+                        "c".to_string(),
+                        Node::StructRef(StructRefNode::new(c.clone_ref(py))),
+                    ),
+                    ("v".to_string(), u8_node()),
+                ],
+            );
+            assert_eq!(_bs.bind(py).borrow().static_size(), Some(2));
+            let a = define_test_class(py, "A", &["b", "v"]);
+            let asch = install_schema_for_class(
+                py,
+                &a,
+                vec![
+                    (
+                        "b".to_string(),
+                        Node::StructRef(StructRefNode::new(b.clone_ref(py))),
+                    ),
+                    ("v".to_string(), u8_node()),
+                ],
+            );
+            assert_eq!(asch.bind(py).borrow().static_size(), Some(3));
+        });
+    }
+
+    #[test]
+    fn sizeof_errors_are_sizeof_or_unresolved_not_generic() {
+        with_py(|py| {
+            // 内层无静态大小（GreedyBytes）→ Sizeof。
+            let dyn_cls = define_test_class(py, "Dyn", &["g"]);
+            let _keep = install_schema_for_class(
+                py,
+                &dyn_cls,
+                vec![(
+                    "g".to_string(),
+                    Node::GreedyBytes(crate::nodes::GreedyBytesNode::new()),
+                )],
+            );
+            let err = sizeof_of(&StructRefNode::new(dyn_cls), py).expect_err("no static size");
+            assert!(matches!(err, ConstructError::Sizeof { .. }), "{:?}", err);
+            // 无 _construct_compiled → UnresolvedReference（沿用 read_current_schema 分类）。
+            let bare: Py<PyType> = py
+                .eval_bound("type('Bare', (), {})", None, None)
+                .unwrap()
+                .extract()
+                .unwrap();
+            let err = sizeof_of(&StructRefNode::new(bare), py).expect_err("unresolved");
+            assert!(
+                matches!(err, ConstructError::UnresolvedReference { .. }),
+                "{:?}",
+                err
+            );
+        });
+    }
+
+    #[test]
+    fn u1_wrappers_over_static_structref_now_sized() {
+        // 有意变化（BL-06b U-1）：包装器的 inner.sizeof 由失败变可算。
+        use crate::nodes::array::{ArrayNode, CountSource};
+        use crate::nodes::bytewise::BytewiseNode;
+        with_py(|py| {
+            let cls = define_test_class(py, "Sized", &["a", "b"]);
+            let _keep = install_schema_for_class(
+                py,
+                &cls,
+                vec![("a".to_string(), u8_node()), ("b".to_string(), u8_node())],
+            );
+            let ctx = Context::placeholder(py);
+            let bw = BytewiseNode::new(Node::StructRef(StructRefNode::new(cls.clone_ref(py))));
+            // Bytewise 报 bit 数（2 字节 → 16），与既有语义一致。
+            assert_eq!(bw.sizeof(py, &ctx).expect("bytewise"), 16);
+            let arr = ArrayNode::new(
+                Node::StructRef(StructRefNode::new(cls)),
+                CountSource::Const(3),
+                false,
+            );
+            assert_eq!(arr.sizeof(py, &ctx).expect("array"), 6);
+        });
+    }
+
+    #[test]
+    fn sizeof_depth_guard_is_raii() {
+        use std::cell::Cell;
+        // 直接操纵 thread_local 计数验证四种路径。
+        SIZEOF_DEPTH.with(|d| d.set(0));
+        with_py(|py| {
+            let cls = define_test_class(py, "Guard", &["x"]);
+            let _keep = install_schema_for_class(py, &cls, vec![("x".to_string(), u8_node())]);
+            let node = StructRefNode::new(cls);
+            // 1) 达到上限 → Err，计数不变。
+            SIZEOF_DEPTH.with(|d| d.set(SIZEOF_DEPTH_LIMIT));
+            let err = sizeof_of(&node, py).expect_err("limit");
+            assert!(matches!(err, ConstructError::Sizeof { .. }));
+            assert_eq!(SIZEOF_DEPTH.with(Cell::get), SIZEOF_DEPTH_LIMIT);
+            // 2) 上限 -1 → Ok 后计数回到上限 -1。
+            SIZEOF_DEPTH.with(|d| d.set(SIZEOF_DEPTH_LIMIT - 1));
+            assert_eq!(sizeof_of(&node, py).expect("under limit"), 1);
+            assert_eq!(SIZEOF_DEPTH.with(Cell::get), SIZEOF_DEPTH_LIMIT - 1);
+            SIZEOF_DEPTH.with(|d| d.set(0));
+            // 3) 嵌套进入/退出对称。
+            {
+                let _g1 = SizeofDepthGuard::enter().unwrap();
+                let _g2 = SizeofDepthGuard::enter().unwrap();
+                assert_eq!(SIZEOF_DEPTH.with(Cell::get), 2);
+            }
+            assert_eq!(SIZEOF_DEPTH.with(Cell::get), 0);
+            // 4) panic 栈展开后恢复。
+            let r = std::panic::catch_unwind(|| {
+                let _g = SizeofDepthGuard::enter().unwrap();
+                panic!("boom");
+            });
+            assert!(r.is_err());
+            assert_eq!(SIZEOF_DEPTH.with(Cell::get), 0);
         });
     }
 

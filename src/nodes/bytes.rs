@@ -218,7 +218,7 @@ impl super::Construct for BytesNode {
         Ok(())
     }
 
-    fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
         match &self.length {
             BytesLength::Const(n) => Ok(*n),
             BytesLength::Expr(_) => {
@@ -743,9 +743,9 @@ mod tests {
     fn sizeof_const_returns_length() {
         with_py(|py| {
             let ctx = Context::new_root(py).expect("ctx");
-            assert_eq!(BytesNode::new_const(0).sizeof(&ctx).unwrap(), 0);
-            assert_eq!(BytesNode::new_const(1).sizeof(&ctx).unwrap(), 1);
-            assert_eq!(BytesNode::new_const(100).sizeof(&ctx).unwrap(), 100);
+            assert_eq!(BytesNode::new_const(0).sizeof(py, &ctx).unwrap(), 0);
+            assert_eq!(BytesNode::new_const(1).sizeof(py, &ctx).unwrap(), 1);
+            assert_eq!(BytesNode::new_const(100).sizeof(py, &ctx).unwrap(), 100);
         });
     }
 
@@ -756,7 +756,7 @@ mod tests {
             let ctx = Context::new_root(py).expect("ctx");
             let prog = ExprProgram::new(vec![ExprOp::GetInt(0)]);
             let node = BytesNode::new_expr(prog);
-            let err = node.sizeof(&ctx).expect_err("should fail");
+            let err = node.sizeof(py, &ctx).expect_err("should fail");
             assert!(matches!(err, ConstructError::Generic { .. }));
         });
     }

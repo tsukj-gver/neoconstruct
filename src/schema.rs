@@ -75,7 +75,7 @@ pub struct CompiledSchema {
     has_expressions: bool,
     /// 缓存：静态大小（无表达式时为 `Some(n)`，有表达式时为 `None`）。
     ///
-    /// 创建时调用一次 `root.sizeof(placeholder)`。`_build_raw` 直接读此缓存
+    /// 创建时调用一次 `root.sizeof(py, placeholder)`。`_build_raw` 直接读此缓存
     /// 决定 `BuildStream::with_capacity` 预分配，消除每次 build 的 sizeof 递归遍历。
     static_size: Option<usize>,
     /// 每字段的实例化默认值三态（编译期由 [`crate::nodes::struct_node::ValueKind`]
@@ -113,7 +113,7 @@ impl CompiledSchema {
         let has_expressions = root.has_expressions();
         // 仅对无表达式结构尝试 sizeof（含表达式时 sizeof 必然失败，跳过无用计算）。
         let static_size = if !has_expressions {
-            root.sizeof(&Context::placeholder(py)).ok()
+            root.sizeof(py, &Context::placeholder(py)).ok()
         } else {
             None
         };
@@ -131,6 +131,13 @@ impl CompiledSchema {
     /// 递归遍历以处理嵌套结构。
     pub fn root(&self) -> &Node {
         &self.root
+    }
+
+    /// 执行树编译期静态大小（BL-06b）：`Some(n)` 当且仅当整棵树在 `placeholder` 下可算
+    /// （含 `StructRef` 指向当前 `static_size=Some` 的类）。仅内部（`StructRefNode::sizeof`
+    /// / build 预分配）；不开放公共 sizeof API（DEC-15）。
+    pub(crate) fn static_size(&self) -> Option<usize> {
+        self.static_size
     }
 
     /// 执行树根的共享句柄（`StructRefNode` 以 `Weak<Node>` 缓存，命中时直接

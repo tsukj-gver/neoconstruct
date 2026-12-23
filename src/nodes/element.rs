@@ -128,7 +128,7 @@ impl super::Construct for ElementNode {
         Ok(())
     }
 
-    fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
         // 对齐 IndexNode：返回 0（不消耗字节）。
         Ok(0)
     }
@@ -222,7 +222,7 @@ mod tests {
         with_py(|py| {
             let ctx = Context::new_root(py).expect("ctx");
             let node = ElementNode::new();
-            assert_eq!(node.sizeof(&ctx).expect("sizeof"), 0);
+            assert_eq!(node.sizeof(py, &ctx).expect("sizeof"), 0);
         });
     }
 
@@ -231,7 +231,7 @@ mod tests {
         with_py(|py| {
             let ctx = Context::placeholder(py);
             let node = ElementNode::new();
-            assert_eq!(node.sizeof(&ctx).expect("sizeof"), 0);
+            assert_eq!(node.sizeof(py, &ctx).expect("sizeof"), 0);
         });
     }
 

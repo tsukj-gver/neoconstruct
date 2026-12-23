@@ -206,7 +206,7 @@ impl Construct for PointerNode {
         result
     }
 
-    fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
         // 对齐 Python _sizeof return 0（Pointer 不占主流位置）
         Ok(0)
     }
@@ -400,7 +400,7 @@ mod tests {
         with_py(|py| {
             let node = PointerNode::new(PointerOffset::Const(8), false, bytes_1());
             let ctx = Context::placeholder(py);
-            assert_eq!(node.sizeof(&ctx).expect("sizeof"), 0);
+            assert_eq!(node.sizeof(py, &ctx).expect("sizeof"), 0);
         });
     }
 

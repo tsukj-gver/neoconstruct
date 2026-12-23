@@ -119,8 +119,8 @@ impl Construct for HexDumpNode {
         self.inner.build(py, obj, stream, ctx, path)
     }
 
-    fn sizeof(&self, ctx: &Context<'_>) -> Result<usize, ConstructError> {
-        self.inner.sizeof(ctx)
+    fn sizeof(&self, py: Python<'_>, ctx: &Context<'_>) -> Result<usize, ConstructError> {
+        self.inner.sizeof(py, ctx)
     }
 }
 
@@ -208,7 +208,7 @@ mod tests {
             let inner = Node::Bytes(BytesNode::new_const(4));
             let node = HexDumpNode::new(inner, classes);
             let ctx = Context::placeholder(py);
-            assert_eq!(node.sizeof(&ctx).unwrap(), 4);
+            assert_eq!(node.sizeof(py, &ctx).unwrap(), 4);
         });
     }
 

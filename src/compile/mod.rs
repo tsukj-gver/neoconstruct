@@ -3776,7 +3776,7 @@ fn build_hex_node(
     //    编译期 intern 为 Py<PyString>，parse 时直接借用（消除每次 PyString::new）。
     //    使用 placeholder ctx 调 sizeof（无表达式时可成功）。
     let placeholder_ctx = crate::context::Context::placeholder(py);
-    let fmtstr: Option<Py<PyString>> = match inner_node.sizeof(&placeholder_ctx) {
+    let fmtstr: Option<Py<PyString>> = match inner_node.sizeof(py, &placeholder_ctx) {
         Ok(size) => {
             let fmt_str = format!("0{}X", 2 * size);
             Some(PyString::new_bound(py, &fmt_str).into_py(py))

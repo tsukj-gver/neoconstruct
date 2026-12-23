@@ -447,7 +447,7 @@ impl super::Construct for RepeatUntilNode {
         Ok(())
     }
 
-    fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
         // 元素数量由终止表达式运行时决定，无静态尺寸 → SizeofError
         // （错误分类学与 Python 侧 SizeofError 类接线一致）。
         Err(ConstructError::Sizeof {
@@ -881,7 +881,7 @@ mod tests {
         with_py(|py| {
             let ctx = Context::new_root(py).expect("ctx");
             let node = make_ru_gt(byte_node(), 5, 0);
-            let err = node.sizeof(&ctx).expect_err("should fail");
+            let err = node.sizeof(py, &ctx).expect_err("should fail");
             match err {
                 ConstructError::Sizeof { message, .. } => {
                     assert!(message.contains("RepeatUntil"), "got: {}", message);

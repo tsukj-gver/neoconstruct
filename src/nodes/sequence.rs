@@ -308,16 +308,16 @@ impl Construct for SequenceNode {
         Ok(())
     }
 
-    fn sizeof(&self, ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, py: Python<'_>, ctx: &Context<'_>) -> Result<usize, ConstructError> {
         // sizeof 无 py token，无法 new_child。直接 sum（与 FocusedSeq sizeof 同处理）。
         let mut total = 0usize;
         for field in &self.fields {
-            total = total.checked_add(field.node.sizeof(ctx)?).ok_or_else(|| {
-                ConstructError::Generic {
+            total = total
+                .checked_add(field.node.sizeof(py, ctx)?)
+                .ok_or_else(|| ConstructError::Generic {
                     message: "Sequence sizeof overflow".to_string(),
                     path: String::new(),
-                }
-            })?;
+                })?;
         }
         Ok(total)
     }
@@ -446,7 +446,7 @@ mod tests {
         with_py(|py| {
             let node = make_simple_sequence(py);
             let ctx = Context::placeholder(py);
-            assert_eq!(node.sizeof(&ctx).unwrap(), 2);
+            assert_eq!(node.sizeof(py, &ctx).unwrap(), 2);
         });
     }
 

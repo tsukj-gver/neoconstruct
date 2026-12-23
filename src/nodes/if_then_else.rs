@@ -155,14 +155,14 @@ impl Construct for IfThenElseNode {
         sub.build(py, obj, stream, ctx, path)
     }
 
-    fn sizeof(&self, ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, py: Python<'_>, ctx: &Context<'_>) -> Result<usize, ConstructError> {
         // 对齐 Python L3984-3987：求值 cond 选 subcon sizeof。
         // sizeof 接口无 py token——但 Expr 求值需要 py（GetInt 调 PyDict）。
         // 处理方式（与 ComputedNode::sizeof 同模式）：sizeof 仅对常量条件返回；
         // Expr 条件下抛 Generic（SizeofError 等价）——因为无法在 sizeof 接口内求值。
         match &self.cond {
-            StopIfCondition::Always => self.then_sub.sizeof(ctx),
-            StopIfCondition::Never => self.else_sub.sizeof(ctx),
+            StopIfCondition::Always => self.then_sub.sizeof(py, ctx),
+            StopIfCondition::Never => self.else_sub.sizeof(py, ctx),
             StopIfCondition::Expr(_) => Err(ConstructError::Generic {
                 message: "IfThenElse size is undefined when condition is an expression".to_string(),
                 path: String::new(),
@@ -426,7 +426,7 @@ mod tests {
                 fmt_node(PythonFormat::UnsignedInt8Big),
             );
             let ctx = Context::placeholder(py);
-            assert_eq!(node.sizeof(&ctx).expect("sizeof"), 4);
+            assert_eq!(node.sizeof(py, &ctx).expect("sizeof"), 4);
         });
     }
 
@@ -439,7 +439,7 @@ mod tests {
                 fmt_node(PythonFormat::UnsignedInt8Big),
             );
             let ctx = Context::placeholder(py);
-            assert_eq!(node.sizeof(&ctx).expect("sizeof"), 1);
+            assert_eq!(node.sizeof(py, &ctx).expect("sizeof"), 1);
         });
     }
 
@@ -453,7 +453,7 @@ mod tests {
                 fmt_node(PythonFormat::UnsignedInt16Big),
             );
             let ctx = Context::placeholder(py);
-            let err = node.sizeof(&ctx).expect_err("sizeof");
+            let err = node.sizeof(py, &ctx).expect_err("sizeof");
             match err {
                 ConstructError::Generic { message, .. } => {
                     assert!(message.contains("IfThenElse"), "got: {}", message);

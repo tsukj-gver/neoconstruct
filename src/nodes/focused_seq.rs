@@ -275,19 +275,19 @@ impl Construct for FocusedSeqNode {
         Ok(())
     }
 
-    fn sizeof(&self, ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, py: Python<'_>, ctx: &Context<'_>) -> Result<usize, ConstructError> {
         // sizeof 接口无 py token，无法 new_child（需创建 PyDict）。
         // 替代：直接在父 ctx 上 sum sizeof（context nesting 仅影响字段间引用，
         // 不影响静态 sizeof——Python L3265 也是 sum(sc._sizeof for sc in subcons)）。
         // 字段大小依赖嵌套 ctx 时通过 ExprProgram 求值失败抛 Err。
         let mut total: usize = 0;
         for field in &self.fields {
-            total = total.checked_add(field.node.sizeof(ctx)?).ok_or_else(|| {
-                ConstructError::Generic {
+            total = total
+                .checked_add(field.node.sizeof(py, ctx)?)
+                .ok_or_else(|| ConstructError::Generic {
                     message: "FocusedSeq sizeof overflow".to_string(),
                     path: String::new(),
-                }
-            })?;
+                })?;
         }
         Ok(total)
     }
@@ -455,7 +455,7 @@ mod tests {
             let node = fs1_node(py);
             let ctx = Context::new_root(py).expect("ctx");
             // Bytes(3) + Int8ub(1) + Padding(0) = 4
-            assert_eq!(node.sizeof(&ctx).expect("sizeof"), 4);
+            assert_eq!(node.sizeof(py, &ctx).expect("sizeof"), 4);
         });
     }
 
@@ -472,7 +472,7 @@ mod tests {
             let node = FocusedSeqNode::new(fields, 0, false);
             let ctx = Context::new_root(py).expect("ctx");
             // Int16ub(2) + Padding(4) = 6
-            assert_eq!(node.sizeof(&ctx).expect("sizeof"), 6);
+            assert_eq!(node.sizeof(py, &ctx).expect("sizeof"), 6);
         });
     }
 

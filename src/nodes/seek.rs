@@ -141,7 +141,7 @@ impl Construct for SeekNode {
         stream.seek(at, self.whence, path)
     }
 
-    fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
+    fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {
         Err(ConstructError::Generic {
             message: "Seek only moves the stream, size is not meaningful".to_string(),
             path: String::new(),
@@ -375,7 +375,7 @@ mod tests {
         with_py(|py| {
             let node = SeekNode::new(SeekOffset::Const(5), Whence::Start);
             let ctx = Context::placeholder(py);
-            let err = node.sizeof(&ctx).expect_err("should fail");
+            let err = node.sizeof(py, &ctx).expect_err("should fail");
             match err {
                 ConstructError::Generic { message, .. } => {
                     assert!(message.contains("Seek"), "got: {}", message);
