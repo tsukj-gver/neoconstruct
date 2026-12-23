@@ -12,6 +12,12 @@ R-a  ``src/nodes/**`` and ``src/compile/**`` must not touch implicit Python
      (both heuristically detected; see LIMITATIONS). Exact-builtin gates and
      the L7 doors live in ``src/value_gate.rs`` / ``src/call_user.rs`` which
      are OUTSIDE the R-a scope by design, not by allowlist entries.
+     ``.getattr`` with a NON-literal (variable) attribute name is flagged
+     unless the call sits inside a ``call_user_with(...)`` argument list
+     (the L7 AttributeRead closure; tracked by local paren-depth scope,
+     not a blanket whitelist) or is covered by the small reasoned
+     function allowlist (internal package loaders) / a boundary-allow
+     marker.
 R-b  No ``impl From<PyErr> for ConstructError`` anywhere in ``src/`` (implicit
      PyErr folding is banned), and no ``map_err(|_|`` (PyErr discarding) in
      ``src/nodes/**``.
@@ -37,7 +43,12 @@ LIMITATIONS (by design, keep the script simple):
   internal descriptor/dict carriers (safe-by-construction) and cannot be
   separated from user-object lookups at line level; user-object lookups must
   go through the ``value_gate`` / ``call_user`` doors and are reviewed there.
-- Dynamic ``getattr(name)`` with a non-literal attribute is not flagged.
+- Dynamic ``getattr(name)`` with a non-literal attribute is flagged and must
+  be inside a ``call_user_with(...)`` closure, in the tiny FN_ALLOWLIST
+  (internal package loaders on our own modules), or carry a
+  ``boundary-allow(R-a)`` marker. A getattr whose ``(`` is the last token of
+  the line is conservatively treated as dynamic (the argument is not visible
+  on that line).
 - ``#[cfg(test)]`` module bodies are skipped: tests intentionally exercise
   real pyo3 calls.
 
@@ -93,6 +104,25 @@ RULE_RB_MAP_ERR = re.compile(r"map_err\(\|_\|")
 RULE_RC_PROTO = re.compile(
     '"__(' + "|".join(PROTOCOL_NAMES) + ')__"'
 )
+RULE_RA_DYN_GETATTR = re.compile(r'\.getattr\(\s*(?!")')
+RULE_FN_DEF = re.compile(
+    r"^(?:pub(?:\((?:crate|super|self|in\s+[\w:]+)\))?\s+)?"
+    r"(?:async\s+)?(?:unsafe\s+)?(?:extern\s+\"[^\"]*\"\s+)?fn\s+(\w+)"
+)
+RULE_CALL_USER = "call_user_with"
+
+# Small, reasoned function-level allowlist for R-a dynamic getattr: pure
+# internal module/descriptor loaders that read OUR OWN package's classes
+# (``neoconstruct.lib.hex`` display classes) at compile time. The receiver is
+# an internal module object and the names are package-internal; no user
+# instance is involved. Keep this list tiny; prefer call_user_with or
+# boundary-allow markers for anything else.
+FN_ALLOWLIST = {
+    # Compile-time loader for our own neoconstruct.lib.hex display classes;
+    # module.getattr(name) with package-internal names, no user object.
+    ("src/nodes/hex.rs", "load_hex_display_classes"),
+    ("src/nodes/hex.rs", "load_hexdump_display_classes"),
+}
 ALLOW_MARKER = re.compile(r"boundary-allow\((R-[abc])\)")
 
 # ------------------------------------------------------------ line model ---
@@ -107,9 +137,22 @@ class Hit:
     reason: str
 
 
-def strip_comment(line: str, in_block: bool) -> tuple[str, bool]:
-    """Remove // and /* */ comments outside string literals (approximate)."""
-    out = []
+def strip_comment(line: str, in_block: bool) -> tuple[str, str, bool]:
+    """Strip comments and return TWO views of the line.
+
+    Returns ``(matched, depth_view, in_block)``:
+
+    - ``matched``: comments removed, string-literal CONTENTS PRESERVED —
+      used for rule matching (e.g. ``getattr("_decode")``) and
+      ``boundary-allow`` detection.
+    - ``depth_view``: comments removed AND string-literal contents blanked
+      to spaces (quotes kept) — used exclusively for parenthesis/brace
+      depth counting so parens inside strings cannot corrupt the
+      call_user_with-scope tracker (approximate; char literals are rare
+      in this codebase and not handled).
+    """
+    matched: list[str] = []
+    depth: list[str] = []
     i = 0
     in_str = False
     while i < len(line):
@@ -122,18 +165,24 @@ def strip_comment(line: str, in_block: bool) -> tuple[str, bool]:
             i += 1
             continue
         if in_str:
-            out.append(ch)
             if ch == "\\" and i + 1 < len(line):
-                out.append(line[i + 1])
+                matched.append(line[i:i + 2])
+                depth.append("  ")
                 i += 2
                 continue
             if ch == '"':
                 in_str = False
+                matched.append(ch)
+                depth.append(ch)
+            else:
+                matched.append(ch)
+                depth.append(" ")
             i += 1
             continue
         if ch == '"':
             in_str = True
-            out.append(ch)
+            matched.append(ch)
+            depth.append(ch)
             i += 1
             continue
         if line.startswith("//", i):
@@ -142,9 +191,10 @@ def strip_comment(line: str, in_block: bool) -> tuple[str, bool]:
             in_block = True
             i += 2
             continue
-        out.append(ch)
+        matched.append(ch)
+        depth.append(ch)
         i += 1
-    return "".join(out), in_block
+    return "".join(matched), "".join(depth), in_block
 
 
 def iter_source_files(src_root: Path):
@@ -168,7 +218,7 @@ def iter_test_only_files(src_root: Path):
         code_lines = []
         with path.open(encoding="utf-8", errors="replace") as fh:
             for raw in fh:
-                code, in_block = strip_comment(raw, in_block)
+                _, code, in_block = strip_comment(raw, in_block)
                 code_lines.append(code)
         for name in CFG_TEST_OUTLINE_MOD.findall("\n".join(code_lines)):
             target = path.parent / f"{name}.rs"
@@ -177,20 +227,24 @@ def iter_test_only_files(src_root: Path):
 
 
 def scan(rel: str, path: Path):
-    """Yield (line_no, code_without_comments, raw_line, allow_rules)."""
+    """Yield (line_no, matched_code, depth_view, raw_line, allow_rules).
+
+    ``matched_code`` keeps string-literal contents (for rule matching);
+    ``depth_view`` blanks them (for paren/brace depth counting).
+    """
     in_block = False
     in_test = False
     test_depth = 0
     expect_mod = False
     with path.open(encoding="utf-8", errors="replace") as fh:
         for line_no, raw in enumerate(fh, 1):
-            code, in_block = strip_comment(raw, in_block)
+            code, depth_view, in_block = strip_comment(raw, in_block)
             stripped = code.strip()
             allow = set(ALLOW_MARKER.findall(raw))
             if expect_mod and re.match(r"(pub\s+)?mod\s", stripped):
                 expect_mod = False
                 in_test = True
-                test_depth = code.count("{") - code.count("}")
+                test_depth = depth_view.count("{") - depth_view.count("}")
                 continue
             if expect_mod:
                 expect_mod = False
@@ -198,13 +252,13 @@ def scan(rel: str, path: Path):
                 expect_mod = True
                 continue
             if in_test:
-                test_depth += code.count("{") - code.count("}")
+                test_depth += depth_view.count("{") - depth_view.count("}")
                 if test_depth <= 0:
                     in_test = False
                 continue
             if not stripped:
                 continue
-            yield line_no, code, raw.rstrip("\n"), allow
+            yield line_no, code, depth_view, raw.rstrip("\n"), allow
 
 
 def in_scope(rel: str, files: tuple[str, ...], dirs: tuple[str, ...]) -> bool:
@@ -225,7 +279,87 @@ def check(rel: str, path: Path, hits: list[Hit], allowed: list[Hit]) -> None:
             hits.append(hit)
 
     prev_code = ""
-    for line_no, code, raw, allow_rules in scan(rel, path):
+    # Function-body scope for FN_ALLOWLIST (task-126): the allowlisted name
+    # is bound from its signature to the matching closing brace only.
+    fn_allow_active = False
+    pending_fn = None      # fn name seen on a signature line, awaiting `{`
+    fn_body_depth = None   # brace depth *before* the fn body `{`
+    paren_depth = 0
+    brace_depth = 0
+    # Stack of paren depths just inside each open `call_user_with(` (task-126:
+    # per-call, char-position aware; a call_user_with token inside a string
+    # literal is invisible because tokens are searched in depth_view).
+    cu_stack: list[int] = []
+    # `code` (string contents preserved) is used for rule matching;
+    # `depth_view` (string contents blanked) is used for paren/brace depth
+    # and token positions so parens/identifiers inside string literals
+    # cannot corrupt the scope trackers.
+    for line_no, code, depth_view, raw, allow_rules in scan(rel, path):
+        # Allowlisted fn scope ends when its body braces close.
+        if fn_allow_active and fn_body_depth is not None and brace_depth <= fn_body_depth:
+            fn_allow_active = False
+        fn_match = RULE_FN_DEF.match(code.strip())
+        if fn_match:
+            pending_fn = fn_match.group(1)
+
+        # Char walk over depth_view: updates paren/brace depth, opens/closes
+        # call_user_with scopes, and records each .getattr( occurrence with
+        # whether it sits inside a call_user_with argument list. Same-line
+        # getattrs before a call_user_with token are NOT exempted, and a
+        # call that closes mid-line stops exempting later getattrs on that
+        # line.
+        getattr_inside: list[bool] = []
+        i = 0
+        n = len(depth_view)
+        while i < n:
+            if depth_view.startswith(RULE_CALL_USER, i):
+                j = i + len(RULE_CALL_USER)
+                while j < n and depth_view[j] in " \t":
+                    j += 1
+                if j < n and depth_view[j] == "(":
+                    cu_stack.append(paren_depth + 1)
+                    i = j  # the '(' itself is handled below
+                    continue
+                i += 1
+                continue
+            if depth_view.startswith(".getattr(", i):
+                # Only dynamic getattrs (non-string-literal first argument)
+                # are subject to the call_user_with requirement; string
+                # literals keep their opening quote even in depth_view.
+                k = i + len(".getattr(")
+                while k < n and depth_view[k] in " \t":
+                    k += 1
+                if k < n and depth_view[k] != '"':
+                    # Inside iff the running depth is at or below the
+                    # call's argument-list level (marker = depth right
+                    # after its opening paren).
+                    getattr_inside.append(bool(cu_stack) and paren_depth >= cu_stack[-1])
+                i += len(".getattr(")
+                continue
+            ch = depth_view[i]
+            if ch == "(":
+                paren_depth += 1
+            elif ch == ")":
+                paren_depth -= 1
+                while cu_stack and paren_depth < cu_stack[-1]:
+                    cu_stack.pop()
+            elif ch == "{":
+                if pending_fn is not None and fn_body_depth is None:
+                    fn_body_depth = brace_depth
+                    fn_allow_active = (rel, pending_fn) in FN_ALLOWLIST
+                    pending_fn = None  # consumed; never leaks to later `{`
+                brace_depth += 1
+            elif ch == "}":
+                brace_depth -= 1
+                if fn_body_depth is not None and brace_depth <= fn_body_depth:
+                    # Function body closed: end allow scope, free the slot.
+                    fn_allow_active = False
+                    fn_body_depth = None
+            i += 1
+
+        if fn_allow_active and fn_body_depth is not None and brace_depth <= fn_body_depth:
+            fn_allow_active = False
+
         if in_scope(rel, RA_SCOPE_FILES, RA_SCOPE_DIRS):
             for pattern, reason in RULE_RA_STRONG:
                 if re.search(pattern, code):
@@ -236,6 +370,21 @@ def check(rel: str, path: Path, hits: list[Hit], allowed: list[Hit]) -> None:
             if RULE_RA_CONTAINS.search(code):
                 add("R-a", line_no, code, raw,
                     "chained/fallible .contains() (runs user __contains__/__eq__)")
+            # Dynamic attribute name: obj.getattr(variable) reads a
+            # user-controlled attribute outside the literal rule and must go
+            # through the L7 AttributeRead door (inside a call_user_with(...)
+            # argument list, judged per getattr occurrence by char/paren
+            # position) or carry an explicit boundary-allow(R-a) marker.
+            # Scoped to src/nodes/**: in src/compile/** dynamic carrier reads
+            # (desc.getattr(spec_param_name)) are the designed L5b mechanism
+            # — compile time only sees package-internal descriptor carriers,
+            # never user instances.
+            if (rel.startswith("src/nodes/")
+                    and any(not inside for inside in getattr_inside)
+                    and not fn_allow_active):
+                add("R-a", line_no, code, raw,
+                    "dynamic getattr (variable attribute name) outside "
+                    "call_user_with closure")
 
         if in_scope(rel, (), RB_SCOPE_DIRS) and RULE_RB_FROM.search(code):
             add("R-b", line_no, code, raw,
