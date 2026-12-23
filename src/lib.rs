@@ -84,6 +84,7 @@ fn _neoconstruct_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // pyclass 注册
     m.add_class::<CompiledSchema>()?;
+    m.add_class::<error::CandidateSpecs>()?;
     m.add_class::<FormatFieldDescriptor>()?;
     m.add_class::<BytesDescriptor>()?;
     m.add_class::<GreedyBytesDescriptor>()?;

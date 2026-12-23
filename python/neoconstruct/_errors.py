@@ -61,6 +61,8 @@ Python 异常                    Rust ConstructError 变体
     ``CALL_SITES`` 表。
 """
 
+import threading as _threading
+
 # ---------------------------------------------------------------------------
 # call_site 名称表（与内核 ``CallSite::as_str`` 一一对应；设计 §3.2/§4）
 #
@@ -314,8 +316,55 @@ class SelectError(ConstructError):
     """
 
     def __init__(self, message: str = "", path: str = None, candidates=None):
-        self.candidates = list(candidates) if candidates is not None else []
+        # Rust 侧的 fast-path 构造会绕过 __init__ 直接写 message/path/args；惰性路径
+        # 只写 `_candidate_specs`。因此 ``candidates`` 用 property：首次访问时把 specs
+        # 物化成普通 ``list`` 并缓存（``type(e.candidates) is list``，重复访问同一对象）。
+        self._candidates_cache = list(candidates) if candidates is not None else []
         super().__init__(message, path)
+
+    @property
+    def candidates(self):
+        """候选错误链（普通 ``list``，按尝试顺序；每个候选附 ``category`` 属性）。
+
+        Rust 内核产生的 ``SelectError`` 在首次读取本属性时才逐个构造候选异常
+        （惰性物化），之后缓存为普通 list 并重复返回同一对象。首次物化在模块级锁
+        内双重检查，多线程并发访问只构造一次、所有线程得到同一 list。
+        """
+        cache = self.__dict__.get("_candidates_cache")
+        if cache is not None:
+            return cache
+        with _SELECT_CANDIDATES_LOCK:
+            cache = self.__dict__.get("_candidates_cache")
+            if cache is not None:
+                return cache
+            specs = self.__dict__.get("_candidate_specs")
+            cache = [] if specs is None else [specs.materialize(i) for i in range(len(specs))]
+            self.__dict__["_candidates_cache"] = cache
+            return cache
+
+    @candidates.setter
+    def candidates(self, value):
+        with _SELECT_CANDIDATES_LOCK:
+            self.__dict__["_candidates_cache"] = list(value) if value is not None else []
+            self.__dict__.pop("_candidate_specs", None)
+
+    def __reduce__(self):
+        # pickle / copy：先物化候选（惰性 specs 是 Rust pyclass，不可序列化），
+        # 再以 (cls, (message, path, candidates), state) 还原；state 排除 specs，
+        # 保留 message/path/candidates 与其它既有属性。还原后 ``candidates`` 是普通 list。
+        candidates = self.candidates
+        state = {k: v for k, v in self.__dict__.items() if k != "_candidate_specs"}
+        return (self.__class__, (self.message, self.path, candidates), state)
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        self.__dict__.pop("_candidate_specs", None)
+        if "_candidates_cache" not in self.__dict__:
+            self.__dict__["_candidates_cache"] = []
+
+
+# 首次物化的互斥锁（模块级，不放入实例 __dict__，避免影响 pickle/copy）。
+_SELECT_CANDIDATES_LOCK = _threading.RLock()
 
 
 # ---------------------------------------------------------------------------
