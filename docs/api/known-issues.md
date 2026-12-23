@@ -70,9 +70,9 @@ class P(StructMixin):
 
 parse 直接填充实例，随后**无参**调用 `__post_init__()`；`@dataclass` 的 `InitVar`（含字符串注解形式）不会在 parse 通路获得参数。当前实现已在**类定义期**以带原因的 `CompilationError` 拒绝：`InitVar` 伪字段、带必需位置参数的 `__post_init__`（含 `staticmethod`/`classmethod`、仅位置参数）、`slots=True`/手写空 `__slots__`。带默认值参数、`*args`/`**kwargs`、无必需参数的 `staticmethod`/`classmethod`/可调用对象的 `__post_init__` 正常可用。parse 后的计算应使用无参 `__post_init__` 或 `rfield(Computed(...))`。测试：`tests/unit/test_declaration_protocol.py`。
 
-### 4.4 没有公共 `sizeof`；含嵌套 StructMixin 时静态大小不可用
+### 4.4 没有公共 `sizeof`；内部静态大小支持静态嵌套
 
-**⚠️ 已知问题（非承诺）**：没有公开的 `.sizeof()`/`sizeof()` API；`SizeofError` 是预留异常面。内部 `sizeof` 实现不接收 Python GIL，因此嵌套 `StructMixin`（`StructRef`）的静态大小求值总是失败；含嵌套用户结构的 schema 无法获得静态大小，构建时无法使用基于静态大小的预分配。当前不把这个“预分配缺失”反映为 parse/build 正确性错误；需要大小时应按协议自行计算，或记录 `Tell` 前后位置。
+没有公开的 `.sizeof()`/`sizeof()` API（DEC-15，公共 API 仍不开放）；`SizeofError` 是预留异常面。内部 `sizeof` 已改为 `Construct::sizeof(py, ctx)`（可访问 Python 上下文）：**静态嵌套** `StructMixin`（`StructRef` 读取对方当前 schema）的静态大小可算，`Bytewise(StructRef)`（如 16 bit）、`Array(Const 3, StructRef)`（= 6 字节）等原先失败的组合现在可算（有意变化）；未知/动态长度/表达式驱动/递归引用仍返回 `Sizeof` 错误。外层类的 `static_size` 是**编译期缓存**，不会因内层类重新编译而刷新（既有语义，与 parse/build 的执行树根缓存路径不同）。历史基线：旧实现 `sizeof` 不接收 GIL、嵌套 `StructRef` 恒失败。需要大小时仍应按协议自行计算，或记录 `Tell` 前后位置。
 
 ### 4.5 常量长度/计数参数是静态参数；spec 表达式型参数保留站点（✅ 已修复）
 

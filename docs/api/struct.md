@@ -28,7 +28,7 @@ raw = pkt.build()               # 实例方法；返回 bytes
 
 解析成功不要求消费全部输入；多余字节会被忽略。若需在结构末尾断言 EOF，使用 `rfield(Terminated)`。空结构可 `parse` 任意 `bytes` 并忽略其内容，`build()` 返回 `b""`。
 
-没有公共的 `sizeof`、`parse_stream`、`open` 或 `Container` API。`SizeofError` 等属于预留异常面，见 [errors.md](errors.md)。内部 `sizeof` 在含嵌套 `StructMixin` 时无法求静态大小（影响预分配，不影响 parse/build 正确性），见 [known-issues.md](known-issues.md#vm-and-declarations)。
+没有公共的 `sizeof`、`parse_stream`、`open` 或 `Container` API。`SizeofError` 等属于预留异常面，见 [errors.md](errors.md)。内部 `sizeof(py, ctx)` 可求静态嵌套 `StructMixin` 的静态大小（外层 `static_size` 为编译期缓存，不随内层重编译刷新；不影响 parse/build 正确性），见 [known-issues.md](known-issues.md#vm-and-declarations)。
 
 <a id="declaration"></a>
 ## 2. 声明与编译生命周期

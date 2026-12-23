@@ -327,7 +327,7 @@ fn user_pyerr_to_user_error(e: PyErr, py: Python<'_>, site: CallSite, path: &Pat
 - **`call_user` 前置/后置：`f` 只包含一次用户 Python 调用；`site` 必须准确标明类别；`path` 为当前字段/索引路径。`ExplicitError`/`CancelParsing` 必须按 `isinstance`/子类型（含用户子类）保真，不得包装为其他错误或重试；`BaseException` 必须走 Host 直通，不包装、不吞；其他 `Exception` 必须包装为带 `CallSite`/path 的构造错误并把原异常保存为 `__cause__`（traceback 可追溯）。`call_user` 不保存 `f` 的调用期借用到返回之后。
 - **错误分类与候选策略**：`UserCallError` 进入统一的分类表（DataMismatch/Program/Control/Host/User）；`Select`/`Peek` 只对 DataMismatch 重试/返回空，Program/Control/Host/User 传播；`SelectError` 默认只报告 base message/path/类别，不保留每个候选的错误（DEC-09）。
 - **`SchemaResolver`**：`resolve(TypeKey) -> Result<Arc<ExecutionPlan>, UnresolvedReference>`；缓存弱/可清理；不得强持有类或 schema 使其无法回收；解析失败应给出可诊断的 `UnresolvedReference`（其是否为当前功能取决于 DEC-11；不得据此把类型前向引用当承诺）。
-- **`sizeof`/静态大小接口**：大小计算必须能访问 Python 上下文（`sizeof(py, ctx)`），或由 L5a/L5b 在计划构建期用类令牌/`SchemaResolver` 解析嵌套引用得到 `static_size`；无法确定时必须显式未知并放弃预分配。`Node::sizeof` 当前无 `py` 的签名不满足嵌套/类解析需求（DEC-15）；公共用户 `sizeof` API 仅在独立决策后开放。接口变化必须同步大小测试与预分配说明。
+- **`sizeof`/静态大小接口**：大小计算必须能访问 Python 上下文（`sizeof(py, ctx)`），或由 L5a/L5b 在计划构建期用类令牌/`SchemaResolver` 解析嵌套引用得到 `static_size`；无法确定时必须显式未知并放弃预分配。该要求已落地：`Construct::sizeof(py, ctx)` 可访问 Python 上下文并解析静态嵌套 `StructRef`（历史基线为无 `py` 的签名，嵌套恒 Err）；公共用户 `sizeof` API 仍按 DEC-15 仅在独立决策后开放。接口变化必须同步大小测试与预分配说明。
 
 ### 7.3 流程与时序
 
@@ -505,7 +505,7 @@ fn user_pyerr_to_user_error(e: PyErr, py: Python<'_>, site: CallSite, path: &Pat
 | R-OWN-07 | 用户对象重入/重写方法导致非预期行为 | 崩溃/语义错误 | 每次调用独立 Context；不依赖二次查找；异常/重入测试 | 用户回调实现时 |
 | R-OWN-08 | 错误边界改为 isinstance 子类/BaseException 直通/cause/Select 分类后会改变旧行为，可能漏测或与上游分歧 | 控制流被降级或兼容性回归 | DEC-06/09；参数化异常穿透测试进门禁；API/限制文档同步与 parity 分歧登记 | 迁移/发布 |
 | R-OWN-09 | Context 只读投影 + 候选回滚改变回调契约并增加复制/回滚成本 | 兼容性/性能/内存 | DEC-10；只读 context 形态/回滚/实例-槽位一致性测试；按性能预算评估回滚实现 | Context/Select 实现 |
-| R-OWN-10 | `sizeof` 缺少 Python 令牌、嵌套恒 Err、无公共 API；预分配覆盖与性能说明可能不准确 | 性能/能力 | DEC-15；带 `py`/plan 级大小计算；基准验证预分配收益 | 大小/性能相关变更 |
+| R-OWN-10 | `sizeof` 缺少 Python 令牌、嵌套恒 Err、无公共 API（已由 sizeof(py, ctx)/计划级解析落地，公共 API 仍按 DEC-15 不开放；仅作回归风险） | 性能/能力 | DEC-15；带 `py`/plan 级大小计算；基准验证预分配收益 | 大小/性能相关变更 |
 | R-OWN-11 | 质量门禁未建立：无 GC weakref/异常穿透/bench CI；并发/重入未验证 | 回退/控制流/并发缺陷无法阻断 | DEC-17；CI/nightly 门禁与失败基线；当前缺口见[实现证据](../architecture-evidence.md) | 每个发布周期 |
 | R-OWN-12 | CPython 互操作边界（L7）仍只是部分隔离：unsafe/私有 ABI/运行期 import/回调散落在节点 | 审计点分散/分类遗漏 | 按[实现证据](../architecture-evidence.md)的 L7 互操作清单集中到 L7；SAFETY/allowlist；测试覆盖；不得以“use pyo3 计数”代替清单 | 新节点/依赖升级 |
 | R-OWN-13 | 值契约改造把声明期错误前移到构造器、公开构造器变为 Python 门面，并把多个 `call_site` 并入 `value_normalize`；`parse` 正式接受 bytes-like 并归一化为精确 bytes | 兼容性/文档 | 接口契约设计 §9 登记；API 参考/限制文档同步；parity 分歧登记（QA-06） | 构造器归一化/`_normalize` 落地 |

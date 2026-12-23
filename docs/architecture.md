@@ -422,7 +422,7 @@ Python 进程内有 `neoconstruct` Python 包（L1、L2a–L2c、L3 的 Python �
 | R-10 | Context 双权威/Adapter 三形态/候选不回滚导致实例值与表达式值不一致（目标设计落地后已消解；当前仅作为回归风险保留） | 数据不一致/用户可观察差异 | DEC-10 的槽位权威、单一映射、候选回滚（已实现，见实现证据 AR-08/09/10）；回归测试与 parity 登记 | Context/Select 变更 |
 | R-11 | 静态参数位（长度/计数）的常量整数被当表达式导致字段 Required→Optional、整 Struct 走表达式路径 | 默认值/性能/实例化行为变化 | DEC-13；常量 vs 字段引用默认值矩阵测试 | 编译/默认值迁移 |
 | R-12 | 声明协议未校验导致静默或运行期失败 | 声明错误晚/不可诊断 | DEC-14 的编译/首次使用校验与负例测试 | 声明/装饰器变更 |
-| R-13 | sizeof 无 GIL、嵌套 StructRef 恒 Unknown、无公共 API，导致预分配说明不准确 | 性能宣称/能力缺失 | DEC-15 的 sizeof(py,ctx)/plan 级 static_size 设计；基准评估 | 性能/大小计算变更 |
+| R-13 | sizeof 无 GIL、嵌套 StructRef 恒 Unknown、无公共 API（DEC-15 已落地 sizeof(py,ctx)，仅作回归风险；公共 API 仍不开放） | 性能宣称/能力缺失 | DEC-15 的 sizeof(py,ctx)/plan 级 static_size 设计；基准评估 | 性能/大小计算变更 |
 | R-14 | 性能/GC/异常穿透自动门禁与并发/重入尚未验证 | 回退/控制流缺陷无法阻断 | DEC-17 + QA/AC 门禁建设；现状见 evidence | 每个发布周期 |
 | R-16 | 非 abi3/PyO3 升级、CPython 3.14/free-threading 是必然变化轴 | 构建矩阵/性能/兼容 | DEC-16：升级/转 abi3 必须独立 DEC 与完整矩阵 | 依赖/平台升级 |
 | R-18 | CPython 互操作边界不完整（L7 仅部分隔离） | 审计点分散/错误分类遗漏 | DEC-06/17 与 L7 实体化；现状清单/allowlist 见 evidence | 每个新节点/回调点 |

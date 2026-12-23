@@ -60,7 +60,7 @@ class Child(Base): ...
 
 - 漏写 `@dataclass`：类定义仍成功，但首次 `parse`/`build` 报带原因的 `CompilationError`（消息含 `缺少 @dataclass`）；作为嵌套字段时在外层类编译期拒绝。类没有生成的 `__init__`/`repr`/`eq`。始终加 `@dataclass`。
 - `@dataclass` 里用 `InitVar`（含字符串注解）、写带必需参数的 `__post_init__(self, arg)`（含 `staticmethod`/`classmethod`），或 `slots=True`/手写 `__slots__`：类定义期报带原因的 `CompilationError`。parse 直接填字段后**无参**调用 `__post_init__()`；带默认值参数、`*args`/`**kwargs` 的写法可用。请用无参 `__post_init__` 或 `rfield(Computed(...))`。
-- 没有公共 `sizeof`；含嵌套 `StructMixin` 时内部静态大小不可用（没有基于它的构建预分配），不影响 parse/build 正确性。详见 [known-issues.md](../../../docs/api/known-issues.md#vm-and-declarations)。
+- 没有公共 `sizeof`；内部静态大小已支持静态嵌套 `StructMixin`（外层缓存不随内层重编译刷新），不影响 parse/build 正确性。详见 [known-issues.md](../../../docs/api/known-issues.md#vm-and-declarations)。
 
 ## 2. 表达式与作用域
 
