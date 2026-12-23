@@ -224,5 +224,6 @@ crc: bytes = rfield(Checksum(Bytes(2), fn, start=body_start, end=body_end))
 | `ExplicitError` / `CancelParsing` 的任意子类都保持控制流语义 | 成立：按 `isinstance` 识别；`KeyboardInterrupt`/`SystemExit` 原样传播。 |
 | `SelectError` 会保留每个候选的错误 | 不会：默认只含 base message/`path`/类别，无 `candidates` 属性；非 DataMismatch 错误直接传播。要定位候选失败原因，单独运行该候选。 |
 | `GenericConstructError` 的 `__cause__` 可拿原异常 | 成立：用户代码异常的 `__cause__` 为原异常，`call_site` 标识调用点。 |
+| 字段注解能拦住类型不对的值 | 不能：注解不参与运行期校验；`x: str = field(Int8ub)` 正常工作，`Enum` 字段写 Enum 类名注解是错的（parse 输出是 `str`/`int` 子类）；`default=None` 不等于可选，`None` 仍报 `FieldValueMissingError`。接受范围见 `docs/api/input-types.md`。 |
 | `Bytes is BytesDescriptor` / 任意对象都能当长度参数 | `Bytes`/`BytesInteger` 是 Python 工厂函数（`type(Bytes(4)) is BytesDescriptor`）；长度参数接受 int/`IntEnum`/`__index__` 对象，其它在构造器抛 `TypeError`。 |
 | 只能靠旧资料中的固定性能倍数/FFI 次数判断实现 | 以当前 [README](../../../README.md)、[docs/features.md](../../../docs/features.md)、[docs/limitations.md](../../../docs/limitations.md) 与基准说明为准，不在使用指南里作性能保证。 |
