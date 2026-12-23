@@ -1,0 +1,707 @@
+//! 层/职责：L4b 构造器注册表（BL-07a）——静态只读注册表、`init_check`、测试 overlay。
+//!
+//! 生产路径无 mutable registry：`lookup(id)` 在排序静态切片上二分；`RegistryOverlay` 仅供
+//! 测试（`lookup_with` / `all_with`），`Compiler.overlay` 默认 `None`（AC-DESC-11）。
+//! BL-07a 只登记试点族（primitive.format_field / primitive.bytes / arrays.array）的规格，
+//! builder 占位（`None`，07b 起填充并切分派）；其余族未迁移（见 07c/07d）。
+
+use std::collections::HashMap;
+
+use super::spec::{
+    ChildShape, ChildSlotSpec, ConstructorId, ConstructorSpec, ExprSiteSpec, ExprTypeRef, Family,
+    LoopSlot, ParamKind, ParamSpec,
+};
+use super::{BuiltNode, Compiler, DescriptorInput};
+use crate::error::ConstructError;
+
+/// 族 builder：从描述符输入构造节点 + 元数据（07b 起逐族实现并切分派）。
+pub type BuilderFn = for<'a, 'b> fn(
+    &mut Compiler<'a>,
+    &DescriptorInput<'a, 'b>,
+) -> Result<BuiltNode, ConstructError>;
+
+/// 注册表条目：规格 + builder（BL-07a 为占位 `None`）。
+pub struct ConstructorEntry {
+    pub spec: ConstructorSpec,
+    /// **BL-07a 占位**：生产条目恒为 `None`（分派仍走 `compile/mod.rs` 旧 match）。
+    /// 07b 切分派时：`init_check` / 覆盖测试**必须拒绝 `None`**（见 `tests::no_builder_is_only_an_07a_placeholder`），
+    /// 不可永久占位。
+    pub builder: Option<BuilderFn>,
+}
+
+const fn entry(
+    id: &'static str,
+    family: Family,
+    params: &'static [ParamSpec],
+    expr_sites: &'static [ExprSiteSpec],
+    children: &'static [ChildSlotSpec],
+) -> ConstructorEntry {
+    entry_with_loop(id, family, params, expr_sites, children, &[])
+}
+
+/// 带 `loop_slots` 的条目构造（仅 Arrays 族可非空）。
+const fn entry_with_loop(
+    id: &'static str,
+    family: Family,
+    params: &'static [ParamSpec],
+    expr_sites: &'static [ExprSiteSpec],
+    children: &'static [ChildSlotSpec],
+    loop_slots: &'static [LoopSlot],
+) -> ConstructorEntry {
+    ConstructorEntry {
+        spec: ConstructorSpec {
+            id: ConstructorId(id),
+            family,
+            params,
+            expr_sites,
+            children,
+            loop_slots,
+        },
+        builder: None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 已声明条目（BL-07a 试点族；按 ID 字典序排列供二分）
+// ---------------------------------------------------------------------------
+
+/// `primitive.format_field`：无表达式参数；`format` 为 pyclass 字段（静态）。
+const FORMAT_FIELD: ConstructorEntry = entry(
+    "primitive.format_field",
+    Family::Primitive,
+    &[ParamSpec {
+        name: "format",
+        kind: ParamKind::Static,
+        required: true,
+    }],
+    &[],
+    &[],
+);
+
+/// `primitive.bytes`：`length` 静态或站点（精确 int 常量保持静态，`int_literal_is_expr=false`）。
+const BYTES: ConstructorEntry = entry(
+    "primitive.bytes",
+    Family::Primitive,
+    &[ParamSpec {
+        name: "length",
+        kind: ParamKind::StaticOrExprSite {
+            int_literal_is_expr: false,
+        },
+        required: true,
+    }],
+    &[ExprSiteSpec {
+        site_id: "length",
+        param: "length",
+        expected_type: ExprTypeRef::Int,
+    }],
+    &[],
+);
+
+/// `arrays.array`：`count` 站点 + `subcon` 子槽位（Single）+ `discard` 静态可选。
+const ARRAY: ConstructorEntry = entry(
+    "arrays.array",
+    Family::Arrays,
+    &[
+        ParamSpec {
+            name: "count",
+            kind: ParamKind::StaticOrExprSite {
+                int_literal_is_expr: false,
+            },
+            required: true,
+        },
+        ParamSpec {
+            name: "subcon",
+            kind: ParamKind::Child,
+            required: true,
+        },
+        ParamSpec {
+            name: "discard",
+            kind: ParamKind::Static,
+            required: false,
+        },
+    ],
+    &[ExprSiteSpec {
+        site_id: "count",
+        param: "count",
+        expected_type: ExprTypeRef::Int,
+    }],
+    &[ChildSlotSpec {
+        attr: "subcon",
+        shape: ChildShape::Single,
+    }],
+);
+
+/// 全量注册表（**必须**按 `ConstructorId.as_str()` 字典序排列，`lookup` 依赖此不变量）。
+pub static REGISTRY: &[ConstructorEntry] = &[ARRAY, BYTES, FORMAT_FIELD];
+
+/// 生产查找：排序切片二分。
+pub fn lookup(id: &str) -> Option<&'static ConstructorEntry> {
+    REGISTRY
+        .binary_search_by(|e| e.spec.id.as_str().cmp(id))
+        .ok()
+        .map(|i| &REGISTRY[i])
+}
+
+/// 生产全量条目。
+pub fn all() -> &'static [ConstructorEntry] {
+    REGISTRY
+}
+
+/// 测试专用 overlay：注入最小构造器（不改生产 `all()`）。
+pub type RegistryOverlay = HashMap<&'static str, ConstructorEntry>;
+
+/// 带 overlay 查找（测试/覆盖入口）：先查 overlay，再查生产（`&'static` 协变缩短到 `'r`）。
+pub fn lookup_with<'r>(
+    overlay: Option<&'r RegistryOverlay>,
+    id: &str,
+) -> Option<&'r ConstructorEntry> {
+    overlay.and_then(|o| o.get(id)).or_else(|| lookup(id))
+}
+
+/// 带 overlay 的全量条目（测试）：生产 + overlay 中新增的 ID（同 ID 以 overlay 为准）。
+pub fn all_with<'r>(overlay: Option<&'r RegistryOverlay>) -> Vec<&'r ConstructorEntry> {
+    let mut out: Vec<&'r ConstructorEntry> = REGISTRY.iter().collect();
+    if let Some(o) = overlay {
+        for (id, e) in o {
+            match out.iter_mut().find(|x| x.spec.id.as_str() == *id) {
+                Some(slot) => *slot = e,
+                None => out.push(e),
+            }
+        }
+    }
+    out
+}
+
+/// 对任一条目集合做 `init_check`（生产 `all()` 与测试 `all_with(overlay)` 共用）。
+pub fn check_entries<'a>(
+    entries: impl IntoIterator<Item = &'a ConstructorEntry>,
+) -> Result<(), String> {
+    let entries: Vec<&ConstructorEntry> = entries.into_iter().collect();
+    // 1. ID 唯一。
+    let mut ids: Vec<&str> = entries.iter().map(|e| e.spec.id.as_str()).collect();
+    ids.sort_unstable();
+    if let Some(dup) = ids.windows(2).find(|w| w[0] == w[1]) {
+        return Err(format!("duplicate constructor id '{}'", dup[0]));
+    }
+    for e in &entries {
+        let s = &e.spec;
+        let id = s.id.as_str();
+        // 5. family 前缀。
+        if !s.id.family_prefix_ok(s.family) {
+            return Err(format!(
+                "constructor id '{}' prefix does not match family '{}'",
+                id,
+                s.family.prefix()
+            ));
+        }
+        // 2. 各自唯一。
+        for (what, names) in [
+            (
+                "params.name",
+                s.params.iter().map(|p| p.name).collect::<Vec<_>>(),
+            ),
+            (
+                "expr_sites.site_id",
+                s.expr_sites.iter().map(|x| x.site_id).collect::<Vec<_>>(),
+            ),
+            (
+                "children.attr",
+                s.children.iter().map(|c| c.attr).collect::<Vec<_>>(),
+            ),
+        ] {
+            let mut sorted = names.clone();
+            sorted.sort_unstable();
+            if let Some(dup) = sorted.windows(2).find(|w| w[0] == w[1]) {
+                return Err(format!(
+                    "constructor '{}': duplicate {} '{}'",
+                    id, what, dup[0]
+                ));
+            }
+        }
+        // 3. 站点↔参数：每个站点必须对应 StaticOrExprSite；Static/Child 不得有站点；反向不强制。
+        for site in s.expr_sites {
+            match s.params.iter().find(|p| p.name == site.param) {
+                None => {
+                    return Err(format!(
+                        "constructor '{}': expr site '{}' references unknown param '{}'",
+                        id, site.site_id, site.param
+                    ))
+                }
+                Some(ParamSpec { kind: ParamKind::StaticOrExprSite { .. }, .. }) => {}
+                Some(ParamSpec { kind, .. }) => {
+                    return Err(format!(
+                        "constructor '{}': expr site '{}' must map to a StaticOrExprSite param, got {:?}",
+                        id, site.site_id, kind
+                    ))
+                }
+            }
+        }
+        // 5b. loop_slots：非空仅 Arrays 族；不重复；须至少一个站点（循环终止/条件）。
+        if !s.loop_slots.is_empty() {
+            if s.family != Family::Arrays {
+                return Err(format!(
+                    "constructor '{}': loop_slots only allowed in Family::Arrays",
+                    id
+                ));
+            }
+            if s.expr_sites.is_empty() {
+                return Err(format!(
+                    "constructor '{}': loop_slots require at least one ExprSiteSpec",
+                    id
+                ));
+            }
+            let mut slots = s.loop_slots.to_vec();
+            slots.sort_by_key(|l| l.as_str());
+            if slots.windows(2).any(|w| w[0] == w[1]) {
+                return Err(format!("constructor '{}': duplicate loop slot", id));
+            }
+        }
+        // 4. Child ↔ ChildSlotSpec 双向。
+        for p in s.params.iter().filter(|p| p.kind == ParamKind::Child) {
+            if !s.children.iter().any(|c| c.attr == p.name) {
+                return Err(format!(
+                    "constructor '{}': child param '{}' has no ChildSlotSpec",
+                    id, p.name
+                ));
+            }
+        }
+        for c in s.children {
+            if !s
+                .params
+                .iter()
+                .any(|p| p.name == c.attr && p.kind == ParamKind::Child)
+            {
+                return Err(format!(
+                    "constructor '{}': child slot '{}' has no Child param",
+                    id, c.attr
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 注册表一致性检查（模块初始化与 `cargo test` 均调用；失败 → `PyImportError`）。
+pub fn init_check() -> Result<(), String> {
+    check_entries(REGISTRY.iter())
+        // 6. 排序不变量（lookup 二分依赖）。
+        .and_then(|_| {
+            let sorted = REGISTRY
+                .windows(2)
+                .all(|w| w[0].spec.id.as_str() < w[1].spec.id.as_str());
+            if sorted {
+                Ok(())
+            } else {
+                Err("REGISTRY must be sorted by ConstructorId".to_string())
+            }
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pyo3::prelude::*;
+
+    fn spec_with(
+        id: &'static str,
+        family: Family,
+        params: &'static [ParamSpec],
+        sites: &'static [ExprSiteSpec],
+        children: &'static [ChildSlotSpec],
+    ) -> ConstructorEntry {
+        spec_with_loop(id, family, params, sites, children, &[])
+    }
+
+    fn spec_with_loop(
+        id: &'static str,
+        family: Family,
+        params: &'static [ParamSpec],
+        sites: &'static [ExprSiteSpec],
+        children: &'static [ChildSlotSpec],
+        loop_slots: &'static [LoopSlot],
+    ) -> ConstructorEntry {
+        ConstructorEntry {
+            spec: ConstructorSpec {
+                id: ConstructorId(id),
+                family,
+                params,
+                expr_sites: sites,
+                children,
+                loop_slots,
+            },
+            builder: None,
+        }
+    }
+
+    #[test]
+    fn init_check_passes_for_production_registry() {
+        init_check().expect("production registry must be consistent");
+        // 排序不变量与 lookup 二分一致。
+        for e in all() {
+            assert!(std::ptr::eq(
+                lookup(e.spec.id.as_str()).unwrap(),
+                e as *const _
+            ));
+        }
+        assert!(lookup("nope.nope").is_none());
+    }
+
+    #[test]
+    fn pilot_entries_match_declared_specs() {
+        let b = lookup("primitive.bytes").unwrap().spec;
+        assert_eq!(b.family, Family::Primitive);
+        assert_eq!(b.params.len(), 1);
+        assert_eq!(
+            b.params[0].kind,
+            ParamKind::StaticOrExprSite {
+                int_literal_is_expr: false
+            }
+        );
+        assert_eq!(b.expr_sites[0].site_id, "length");
+        let a = lookup("arrays.array").unwrap().spec;
+        assert_eq!(
+            a.children,
+            &[ChildSlotSpec {
+                attr: "subcon",
+                shape: ChildShape::Single
+            }]
+        );
+        assert!(a
+            .params
+            .iter()
+            .any(|p| p.name == "discard" && !p.required && p.kind == ParamKind::Static));
+        let f = lookup("primitive.format_field").unwrap().spec;
+        assert!(f.expr_sites.is_empty() && f.children.is_empty());
+    }
+
+    #[test]
+    fn negative_cases_are_rejected() {
+        let site = &[ExprSiteSpec {
+            site_id: "x",
+            param: "length",
+            expected_type: ExprTypeRef::Int,
+        }];
+        // Static 参数带站点 → 拒绝。
+        let e = [spec_with(
+            "primitive.t",
+            Family::Primitive,
+            &[ParamSpec {
+                name: "length",
+                kind: ParamKind::Static,
+                required: true,
+            }],
+            site,
+            &[],
+        )];
+        assert!(check_entries(e.iter())
+            .unwrap_err()
+            .contains("must map to a StaticOrExprSite"));
+        // Child 参数带站点 → 拒绝。
+        let e = [spec_with(
+            "wrappers.t",
+            Family::Wrappers,
+            &[ParamSpec {
+                name: "subcon",
+                kind: ParamKind::Child,
+                required: true,
+            }],
+            &[ExprSiteSpec {
+                site_id: "x",
+                param: "subcon",
+                expected_type: ExprTypeRef::Any,
+            }],
+            &[ChildSlotSpec {
+                attr: "subcon",
+                shape: ChildShape::Single,
+            }],
+        )];
+        assert!(check_entries(e.iter())
+            .unwrap_err()
+            .contains("must map to a StaticOrExprSite"));
+        // StaticOrExprSite{false}/{true} 带站点 → 接受（bytes.length / arrays.array.count）。
+        const P_FALSE: &[ParamSpec] = &[ParamSpec {
+            name: "length",
+            kind: ParamKind::StaticOrExprSite {
+                int_literal_is_expr: false,
+            },
+            required: true,
+        }];
+        const P_TRUE: &[ParamSpec] = &[ParamSpec {
+            name: "length",
+            kind: ParamKind::StaticOrExprSite {
+                int_literal_is_expr: true,
+            },
+            required: true,
+        }];
+        for p in [P_FALSE, P_TRUE] {
+            let e = [spec_with("primitive.t", Family::Primitive, p, site, &[])];
+            check_entries(e.iter()).expect("site on StaticOrExprSite accepted");
+        }
+        // 站点引用未知参数 → 拒绝。
+        let e = [spec_with("primitive.t", Family::Primitive, &[], site, &[])];
+        assert!(check_entries(e.iter())
+            .unwrap_err()
+            .contains("unknown param"));
+        // site_id / param / attr 重名 → 拒绝。
+        let e = [spec_with(
+            "primitive.t",
+            Family::Primitive,
+            &[
+                ParamSpec {
+                    name: "a",
+                    kind: ParamKind::Static,
+                    required: true,
+                },
+                ParamSpec {
+                    name: "a",
+                    kind: ParamKind::Static,
+                    required: true,
+                },
+            ],
+            &[],
+            &[],
+        )];
+        assert!(check_entries(e.iter())
+            .unwrap_err()
+            .contains("duplicate params.name"));
+        let e = [spec_with(
+            "arrays.t",
+            Family::Arrays,
+            &[ParamSpec {
+                name: "p",
+                kind: ParamKind::StaticOrExprSite {
+                    int_literal_is_expr: false,
+                },
+                required: true,
+            }],
+            &[
+                ExprSiteSpec {
+                    site_id: "s",
+                    param: "p",
+                    expected_type: ExprTypeRef::Int,
+                },
+                ExprSiteSpec {
+                    site_id: "s",
+                    param: "p",
+                    expected_type: ExprTypeRef::Int,
+                },
+            ],
+            &[],
+        )];
+        assert!(check_entries(e.iter())
+            .unwrap_err()
+            .contains("duplicate expr_sites.site_id"));
+        // Child ↔ ChildSlotSpec 双向。
+        let e = [spec_with(
+            "wrappers.t",
+            Family::Wrappers,
+            &[ParamSpec {
+                name: "subcon",
+                kind: ParamKind::Child,
+                required: true,
+            }],
+            &[],
+            &[],
+        )];
+        assert!(check_entries(e.iter())
+            .unwrap_err()
+            .contains("has no ChildSlotSpec"));
+        let e = [spec_with(
+            "wrappers.t",
+            Family::Wrappers,
+            &[],
+            &[],
+            &[ChildSlotSpec {
+                attr: "subcon",
+                shape: ChildShape::Single,
+            }],
+        )];
+        assert!(check_entries(e.iter())
+            .unwrap_err()
+            .contains("has no Child param"));
+        // 前缀与 family 不一致 / ID 重复 → 拒绝。
+        let e = [spec_with("arrays.t", Family::Primitive, &[], &[], &[])];
+        assert!(check_entries(e.iter())
+            .unwrap_err()
+            .contains("prefix does not match"));
+        let e = [
+            spec_with("primitive.t", Family::Primitive, &[], &[], &[]),
+            spec_with("primitive.t", Family::Primitive, &[], &[], &[]),
+        ];
+        assert!(check_entries(e.iter())
+            .unwrap_err()
+            .contains("duplicate constructor id"));
+    }
+
+    #[test]
+    fn overlay_is_test_only_and_does_not_change_production() {
+        let mut overlay = RegistryOverlay::new();
+        overlay.insert(
+            "wrappers.custom",
+            spec_with("wrappers.custom", Family::Wrappers, &[], &[], &[]),
+        );
+        // 生产 lookup/all 不受影响。
+        assert!(lookup("wrappers.custom").is_none());
+        assert_eq!(all().len(), 3);
+        // lookup_with / all_with 看见 overlay；同 ID 覆盖以 overlay 为准。
+        assert!(lookup_with(Some(&overlay), "wrappers.custom").is_some());
+        assert!(lookup_with(Some(&overlay), "primitive.bytes").is_some());
+        assert!(lookup_with(None, "wrappers.custom").is_none());
+        let all_o = all_with(Some(&overlay));
+        assert_eq!(all_o.len(), 4);
+        check_entries(all_o).expect("overlay entries consistent");
+        overlay.insert(
+            "primitive.bytes",
+            spec_with("primitive.bytes", Family::Primitive, &[], &[], &[]),
+        );
+        assert!(lookup_with(Some(&overlay), "primitive.bytes")
+            .unwrap()
+            .spec
+            .params
+            .is_empty());
+        assert_eq!(lookup("primitive.bytes").unwrap().spec.params.len(), 1);
+    }
+
+    #[test]
+    fn value_policy_views_cover_all_variants() {
+        use crate::constructors::ValuePolicy;
+        use crate::nodes::struct_node::ValueKind;
+        pyo3::prepare_freethreaded_python();
+        let py = unsafe { Python::assume_gil_acquired() };
+        let cases: Vec<(ValueKind, ValuePolicy)> = vec![
+            (
+                ValueKind::Instance {
+                    expr_derived: false,
+                },
+                ValuePolicy::Instance,
+            ),
+            (ValueKind::Const(py.None()), ValuePolicy::Const),
+            (
+                ValueKind::Default(std::sync::Arc::new(crate::expr::ExprProgram::new(vec![]))),
+                ValuePolicy::Default,
+            ),
+            (
+                ValueKind::Rebuild(std::sync::Arc::new(crate::expr::ExprProgram::new(vec![]))),
+                ValuePolicy::Rebuild,
+            ),
+            (
+                ValueKind::Computed(std::sync::Arc::new(crate::expr::ExprProgram::new(vec![]))),
+                ValuePolicy::Computed,
+            ),
+            (ValueKind::Tell, ValuePolicy::Tell),
+            (ValueKind::Void, ValuePolicy::Void),
+            (ValueKind::Control, ValuePolicy::Control),
+            (ValueKind::Conditional, ValuePolicy::Conditional),
+            (ValueKind::Index, ValuePolicy::Index),
+        ];
+        for (k, p) in cases {
+            assert_eq!(k.policy(), p);
+        }
+    }
+
+    #[test]
+    fn loop_slots_rules() {
+        const P: &[ParamSpec] = &[ParamSpec {
+            name: "cond",
+            kind: ParamKind::StaticOrExprSite {
+                int_literal_is_expr: true,
+            },
+            required: true,
+        }];
+        const S: &[ExprSiteSpec] = &[ExprSiteSpec {
+            site_id: "cond",
+            param: "cond",
+            expected_type: ExprTypeRef::Bool,
+        }];
+        const LS: &[LoopSlot] = &[LoopSlot::Index, LoopSlot::Element];
+        check_entries(
+            [spec_with_loop(
+                "arrays.repeat_until",
+                Family::Arrays,
+                P,
+                S,
+                &[],
+                LS,
+            )]
+            .iter(),
+        )
+        .expect("ok");
+        let e = [spec_with_loop(
+            "primitive.t",
+            Family::Primitive,
+            P,
+            S,
+            &[],
+            LS,
+        )];
+        assert!(check_entries(e.iter())
+            .unwrap_err()
+            .contains("loop_slots only allowed"));
+        let e = [spec_with_loop("arrays.t", Family::Arrays, P, &[], &[], LS)];
+        assert!(check_entries(e.iter())
+            .unwrap_err()
+            .contains("require at least one ExprSiteSpec"));
+        const DUP: &[LoopSlot] = &[LoopSlot::Index, LoopSlot::Index];
+        let e = [spec_with_loop("arrays.t", Family::Arrays, P, S, &[], DUP)];
+        assert!(check_entries(e.iter())
+            .unwrap_err()
+            .contains("duplicate loop slot"));
+        assert_eq!(LoopSlot::Index.as_str(), "index");
+        assert_eq!(LoopSlot::Element.as_str(), "element");
+        assert_eq!(ExprTypeRef::Object.as_str(), "object");
+        // 生产条目 loop_slots 均为空（RepeatUntil 07c-2 迁移时声明 [Index, Element]）。
+        assert!(all().iter().all(|e| e.spec.loop_slots.is_empty()));
+    }
+
+    /// 07a 占位清单：生产条目 builder 恒为 `None`。**07b 切分派时必须翻转此断言**：
+    /// 任一条目 `builder.is_none()` → `init_check` 拒绝 / 覆盖测试失败。
+    #[test]
+    fn no_builder_is_only_an_07a_placeholder() {
+        let without_builder: Vec<&str> = all()
+            .iter()
+            .filter(|e| e.builder.is_none())
+            .map(|e| e.spec.id.as_str())
+            .collect();
+        assert_eq!(
+            without_builder,
+            vec!["arrays.array", "primitive.bytes", "primitive.format_field"]
+        );
+    }
+
+    #[test]
+    fn id_of_type_reads_mro_tp_dict() {
+        use crate::constructors::id_of_type;
+        pyo3::prepare_freethreaded_python();
+        Python::with_gil(|py| {
+            let int8 = py.get_type_bound::<crate::descriptors::FormatFieldDescriptor>();
+            // cargo 单测不经 #[pymodule]，ID 由 constructors::init 在模块初始化时 setattr；此处手动挂上。
+            int8.setattr("__constructor_id__", "primitive.format_field")
+                .unwrap();
+            assert_eq!(id_of_type(&int8).as_deref(), Some("primitive.format_field"));
+            // 用户 Python 类：继承 / 重设 __constructor_id__（MRO 最近定义优先）。
+            let globals = pyo3::types::PyDict::new_bound(py);
+            py.run_bound(
+                "class Base:\n    __constructor_id__ = 'primitive.format_field'\nclass Sub(Base): pass\nclass Override(Base):\n    __constructor_id__ = 'primitive.bytes'\nclass Deeper(Sub):\n    __constructor_id__ = 'arrays.array'\n",
+                Some(&globals),
+                None,
+            )
+            .unwrap();
+            let sub = globals.get_item("Sub").unwrap().unwrap();
+            let sub_ty = sub.downcast::<pyo3::types::PyType>().unwrap();
+            assert_eq!(
+                id_of_type(sub_ty).as_deref(),
+                Some("primitive.format_field")
+            );
+            let ov = globals.get_item("Override").unwrap().unwrap();
+            let ov_ty = ov.downcast::<pyo3::types::PyType>().unwrap();
+            assert_eq!(id_of_type(ov_ty).as_deref(), Some("primitive.bytes"));
+            // 更近的子类重设优先于中间父类。
+            let deeper = globals.get_item("Deeper").unwrap().unwrap();
+            let deeper_ty = deeper.downcast::<pyo3::types::PyType>().unwrap();
+            assert_eq!(id_of_type(deeper_ty).as_deref(), Some("arrays.array"));
+            let plain = py.eval_bound("type('Plain', (), {})", None, None).unwrap();
+            let plain_ty = plain.downcast::<pyo3::types::PyType>().unwrap();
+            assert!(id_of_type(plain_ty).is_none());
+        });
+    }
+}

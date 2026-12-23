@@ -717,6 +717,10 @@ class ArrayDescriptor:
 
     __slots__ = ("count", "subcon", "discard")
 
+    #: BL-07a：构造器 ID（Rust 注册表 ``arrays.array`` 的唯一事实源派生视图；仅类属性，
+    #: 07b 起用于分派，当前不改编译行为）。
+    __constructor_id__ = "arrays.array"
+
     def __init__(self, count, subcon, discard=False):
         """初始化 Array 描述符。
 

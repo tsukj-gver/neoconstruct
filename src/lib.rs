@@ -7,6 +7,7 @@
 
 pub mod call_user;
 pub mod compile;
+pub mod constructors;
 pub mod context;
 pub mod descriptors;
 pub mod error;
@@ -95,6 +96,9 @@ fn _neoconstruct_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<BytesDescriptor>()?;
     m.add_class::<GreedyBytesDescriptor>()?;
     m.add_class::<BytesIntegerDescriptor>()?;
+
+    // BL-07a：构造器规格注册表（init_check + constructor_spec/constructor_ids + pyclass ID）。
+    constructors::init(py, m)?;
 
     // 16 个 FormatFieldDescriptor 预定义单例
     register_format_singletons(py, m)?;
