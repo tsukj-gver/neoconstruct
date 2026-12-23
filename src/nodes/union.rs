@@ -112,6 +112,11 @@ impl UnionNode {
         &self.parsefrom
     }
 
+    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
+    pub fn has_context_consumer(&self) -> bool {
+        self.subcons.iter().any(|sc| sc.node.has_context_consumer())
+    }
+
     /// 返回是否含表达式。
     pub fn has_expressions(&self) -> bool {
         self.has_expressions
@@ -168,8 +173,12 @@ impl Construct for UnionNode {
         // 1. context nesting（与 FocusedSeq 同模式）。
         // 子节点表达式按外层 Struct 字段索引编译：父环境已初始化时继承其槽位
         // 快照（此时 init_expr_values 为 no-op，命名字段只写 dict 不覆盖外层槽位）。
-        let mut child_ctx = Context::new_child_inherit_expr(ctx, py).map_err(invariant)?;
-        if self.has_expressions {
+        // BL-04a：包装器无帧——宿主已有 frame 时在同一 frame 上压入局部作用域
+        // （命名字段只写 locals，不占槽位）；宿主无 frame（直接构造节点的单测）退回
+        // 旧语义：本层自建槽位环境。
+        let no_frame = !ctx.has_frame();
+        let mut child_ctx = ctx.push_locals(py).map_err(invariant)?;
+        if no_frame && self.has_expressions {
             child_ctx.init_expr_values(self.subcons.len());
         }
 
@@ -185,8 +194,11 @@ impl Construct for UnionNode {
                 obj.set_item(name.py_name(), subobj.bind(py))
                     .map_err(invariant)?;
                 child_ctx
-                    .set_field_at(idx, name.py_name(), subobj.bind(py), py)
+                    .set_local(name.py_name().bind(py), subobj.bind(py))
                     .map_err(invariant)?;
+                if no_frame {
+                    child_ctx.set_expr_value_only(idx, subobj.bind(py));
+                }
             }
             forwards.push(stream.tell());
             stream.seek(fallback, path)?;
@@ -225,8 +237,12 @@ impl Construct for UnionNode {
         path: &mut Path,
     ) -> Result<(), ConstructError> {
         // 与 parse 同：继承外层表达式环境（父未初始化时退回本层独立环境）。
-        let mut child_ctx = Context::new_child_inherit_expr(ctx, py).map_err(invariant)?;
-        if self.has_expressions {
+        // BL-04a：包装器无帧——宿主已有 frame 时在同一 frame 上压入局部作用域
+        // （命名字段只写 locals，不占槽位）；宿主无 frame（直接构造节点的单测）退回
+        // 旧语义：本层自建槽位环境。
+        let no_frame = !ctx.has_frame();
+        let mut child_ctx = ctx.push_locals(py).map_err(invariant)?;
+        if no_frame && self.has_expressions {
             child_ctx.init_expr_values(self.subcons.len());
         }
         // obj 是 PyDict（用户传 dict({name: value})）
@@ -253,8 +269,11 @@ impl Construct for UnionNode {
             // 精确 dict + interned str 键：C 级查找（BL-03a；obj_dict 已归一化为精确 dict）。
             if let Some(value) = obj_dict.get_item(name.py_name()).map_err(invariant)? {
                 child_ctx
-                    .set_field_at(idx, name.py_name(), &value, py)
+                    .set_local(name.py_name().bind(py), &value)
                     .map_err(invariant)?;
+                if no_frame {
+                    child_ctx.set_expr_value_only(idx, &value);
+                }
                 sc.node.build(py, &value, stream, &mut child_ctx, path)?;
                 return Ok(());
             }

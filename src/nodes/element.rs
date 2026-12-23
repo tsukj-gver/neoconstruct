@@ -76,6 +76,11 @@ impl ElementNode {
         Self
     }
 
+    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
+    pub fn has_context_consumer(&self) -> bool {
+        false
+    }
+
     /// has_expressions 判断。
     ///
     /// 返回 `false`——ElementNode 自身不引用 Struct 字段（仅作为引用入口）。

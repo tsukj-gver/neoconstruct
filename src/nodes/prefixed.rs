@@ -93,6 +93,11 @@ impl PrefixedNode {
         self.includelength
     }
 
+    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
+    pub fn has_context_consumer(&self) -> bool {
+        self.lengthfield.has_context_consumer() || self.subcon.has_context_consumer()
+    }
+
     /// has_expressions：lengthfield 或 subcon 含表达式。
     pub fn has_expressions(&self) -> bool {
         self.lengthfield.has_expressions() || self.subcon.has_expressions()

@@ -123,6 +123,11 @@ impl super::Construct for IndexNode {
 }
 
 impl IndexNode {
+    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
+    pub fn has_context_consumer(&self) -> bool {
+        false
+    }
+
     /// has_expressions 判断。
     ///
     /// IndexNode 仅读 `ctx._index`（不走 ExprProgram），不引用 Struct 字段。

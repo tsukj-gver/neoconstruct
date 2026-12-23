@@ -152,12 +152,9 @@ impl ProbeNode {
                 _ => format!("<field {} missing>", name.rust_name()),
             }
         } else {
-            // 打印整个 context
-            match ctx.fields() {
-                // 用户对象 __repr__ 经 L7 边界（Repr）。
-                Some(d) => repr_user(py, d.as_any(), path)?,
-                None => "<no context>".to_string(),
-            }
+            // 打印整个 context：BL-04a 只读快照（与 Adapter 同形态；无 frame 时空映射）。
+            // 用户对象 __repr__ 经 L7 边界（Repr）。
+            repr_user(py, ctx.view(py).bind(py).as_any(), path)?
         };
         probe_print(py, &ctx_str, path)?;
 

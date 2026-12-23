@@ -117,6 +117,11 @@ impl BytesNode {
         &self.length
     }
 
+    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
+    pub fn has_context_consumer(&self) -> bool {
+        matches!(self.length, BytesLength::Expr(_))
+    }
+
     /// 是否含表达式（长度为 [`BytesLength::Expr`]）。
     ///
     /// 供 [`Node::has_expressions`](crate::nodes::Node::has_expressions) 递归判定：

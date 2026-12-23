@@ -112,6 +112,11 @@ impl PointerNode {
         &self.subcon
     }
 
+    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
+    pub fn has_context_consumer(&self) -> bool {
+        matches!(self.offset, PointerOffset::Expr(_)) || self.subcon.has_context_consumer()
+    }
+
     /// has_expressions：Expr offset 或 subcon 含表达式。
     pub fn has_expressions(&self) -> bool {
         matches!(self.offset, PointerOffset::Expr(_)) || self.subcon.has_expressions()

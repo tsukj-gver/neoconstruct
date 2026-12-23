@@ -27,7 +27,12 @@
 use crate::error::ConstructError;
 use pyo3::ffi;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyString};
+use pyo3::sync::GILOnceCell;
+use pyo3::types::{PyDict, PyString, PyType};
+use std::sync::Arc;
+
+/// 当前 frame 的宿主字段名表（BL-04a EnvFrame：与 `StructNode` 共享的 `Arc` 克隆）。
+pub type FrameNames = Arc<[Py<PyString>]>;
 /// 内联 expr_values 缓冲区的槽位数（快路径）。
 ///
 /// 典型 Struct 有 2-8 个字段，16 覆盖绝大多数场景。索引 < 此值的槽位位于
@@ -133,6 +138,18 @@ pub struct Context<'py> {
     /// 子 Struct context 通过 [`Context::new_child`] / [`Context::new_child_placeholder`]
     /// 继承父的 `_index`，使 Index 字段在子 Struct 中可读。
     _index: Option<usize>,
+
+    /// 当前 frame 的宿主字段名表（BL-04a：与 `StructNode` 共享的 `Arc` 克隆）。
+    ///
+    /// 仅用于 `view()` 构造只读快照 `CtxView`（按名可见宿主槽位）；`None` 表示无 frame。
+    names: Option<FrameNames>,
+
+    /// 包装器局部命名成员栈（BL-04a INV-CTX-6：Sequence/Union/FocusedSeq 不建子帧，
+    /// 通过 [`Context::push_locals`] 在同一 frame 上压入一层局部 dict；guard Drop 弹出）。
+    ///
+    /// 局部名永不占槽位；`get_field` 先查 locals（内层优先）再查 sink。以 owned
+    /// `Py<PyDict>` 持有（build 入口的 `py` 与 `&mut Context<'py>` 生命周期不可统一）。
+    locals: Vec<Py<PyDict>>,
 }
 
 // Context 持有 owned `Py<PyAny>` 槽位与 `Bound<PyDict>`；所有引用计数操作在 GIL
@@ -155,6 +172,8 @@ impl<'py> Context<'py> {
             expr_values_len: 0,
             inherit_expr: false,
             _index: None,
+            names: None,
+            locals: Vec::new(),
         })
     }
 
@@ -175,6 +194,8 @@ impl<'py> Context<'py> {
             expr_values_len: 0,
             inherit_expr: false,
             _index: None,
+            names: None,
+            locals: Vec::new(),
         }
     }
 
@@ -195,6 +216,8 @@ impl<'py> Context<'py> {
             expr_values_len: 0,
             inherit_expr: false,
             _index: parent._index,
+            names: None,
+            locals: Vec::new(),
         })
     }
 
@@ -256,7 +279,140 @@ impl<'py> Context<'py> {
             expr_values_len: 0,
             inherit_expr: false,
             _index: parent._index,
+            names: None,
+            locals: Vec::new(),
         }
+    }
+
+    // ------------------------------------------------------------------
+    // BL-04a：EnvFrame（owned 槽位唯一权威）+ 单向投影 + 包装器局部作用域
+    // ------------------------------------------------------------------
+
+    /// 开始一个 frame：owned 槽位（`names.len()` 个）为唯一权威，`sink` 为单向投影
+    /// （parse：实例 `__dict__`；build：scratch dict）。
+    pub fn begin_frame(&mut self, names: FrameNames, sink: Bound<'py, PyDict>) {
+        let n = names.len();
+        self.fields = Some(sink);
+        self.names = Some(names);
+        self.locals.clear();
+        self.init_expr_values(n);
+    }
+
+    /// 开始**无投影 sink** 的 frame（build 侧仅 Adapter 等消费者、无表达式：没有任何
+    /// 按名 dict 读取者，sink 只会是纯开销）。槽位为唯一权威；`set_field_at*` 只写槽位。
+    pub fn begin_frame_sinkless(&mut self, names: FrameNames) {
+        let n = names.len();
+        self.fields = None;
+        self.names = Some(names);
+        self.locals.clear();
+        self.init_expr_values(n);
+    }
+
+    /// 在**已有 sink**（schema 入口已 `new_root`）的 context 上开始 frame（build 入口）。
+    ///
+    /// 不需要 `py` token：`&mut Context<'py>` 的 `'py` 不能与调用方的 `Python<'_>` 统一，
+    /// 因此新建 sink 的职责留给入口（[`Context::new_root`]）。
+    pub fn rebegin_frame(&mut self, names: FrameNames) -> PyResult<()> {
+        let sink = self.fields.take().ok_or_else(|| {
+            pyo3::exceptions::PyRuntimeError::new_err("rebegin_frame without sink")
+        })?;
+        self.begin_frame(names, sink);
+        Ok(())
+    }
+
+    /// 是否已有 frame（槽位已初始化）。
+    #[inline]
+    pub fn has_frame(&self) -> bool {
+        self.expr_values_len > 0
+    }
+
+    /// 当前 frame 的宿主字段名表（无 frame 为 `None`）。
+    pub fn frame_names(&self) -> Option<&FrameNames> {
+        self.names.as_ref()
+    }
+
+    /// 压入一层包装器局部作用域（INV-CTX-6：同一 frame，不复制槽位）。
+    ///
+    /// 返回的 guard `Deref`/`DerefMut` 到本 `Context`；Drop 时弹出局部 dict。
+    pub fn push_locals(&mut self, py: Python<'_>) -> PyResult<LocalScope<'py, '_>> {
+        self.locals.push(PyDict::new_bound(py).unbind());
+        Ok(LocalScope {
+            ctx: self,
+            _py: std::marker::PhantomData,
+        })
+    }
+
+    /// 写入当前最内层局部命名成员（`push_locals` 之后调用）。
+    pub fn set_local(
+        &mut self,
+        name: &Bound<'_, PyString>,
+        value: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        match self.locals.last() {
+            Some(dict) => dict.bind(name.py()).set_item(name, value),
+            None => Err(pyo3::exceptions::PyRuntimeError::new_err(
+                "set_local without a local scope",
+            )),
+        }
+    }
+
+    /// 独立的嵌套 Struct context（INV-CTX-7：独立 frame、空 locals、无父指针）。
+    ///
+    /// 继承 `_index`（Index 字段在子 Struct 中可读的既有语义，与槽位/dict 权威无关）。
+    /// 内层 `StructNode` 自行 `begin_frame`。
+    pub fn new_struct_context(parent: &Context<'py>) -> Self {
+        Self {
+            fields: None,
+            parent: None,
+            expr_values_buf: [const { None }; MAX_INLINE_FIELDS],
+            expr_values_overflow: Vec::new(),
+            expr_values_len: 0,
+            inherit_expr: false,
+            _index: parent._index,
+            names: None,
+            locals: Vec::new(),
+        }
+    }
+
+    /// 独立的嵌套 Struct context 且带 scratch sink（StructRef build 侧：内层 `needs_frame`）。
+    ///
+    /// 内层 `StructNode::build` 不能在 `&mut Context<'py>` 上新建 sink（`py` 与 `'py`
+    /// 生命周期不可统一），由调用方在此创建；`_index` 继承语义同 [`Self::new_struct_context`]。
+    pub fn new_struct_context_with_sink(parent: &Context<'_>, py: Python<'py>) -> PyResult<Self> {
+        let mut ctx = Self::new_root(py)?;
+        ctx._index = parent.index();
+        Ok(ctx)
+    }
+
+    /// 构造只读 owned 快照（INV-CTX-3）：**新建** dict（以槽位为读源：`Some` 即存在，
+    /// 值可为 `None` 对象；叠加 locals 栈自底向上、内层覆盖），再包成
+    /// `types.MappingProxyType`。
+    ///
+    /// - 快照与 frame 再无关联：dict 是本次新建的 owned 对象，frame 不保留它，
+    ///   用户可长期持有；无活 dict 写穿（INV-CTX-2）。
+    /// - 只读：`ctx[k] = v` → `TypeError`（D1，经 `call_user` 归 User）；不可哈希；
+    ///   `isinstance(ctx, Mapping)` 为真、`isinstance(ctx, dict)` 为假。
+    /// - GC：dict/proxy 是原生 CPython 对象（自带 traverse/clear），无需自定义。
+    /// - `lib.rs` 导出 `_ContextView = types.MappingProxyType` 名称别名。
+    pub fn view(&self, py: Python<'_>) -> Py<PyAny> {
+        let d = PyDict::new_bound(py);
+        if let Some(names) = &self.names {
+            for (i, name) in names.iter().enumerate() {
+                if let Some(v) = self.expr_slot(i) {
+                    let _ = d.set_item(name.bind(py), v.bind(py));
+                }
+            }
+        }
+        for dict in &self.locals {
+            for (k, v) in dict.bind(py).iter() {
+                let _ = d.set_item(k, v);
+            }
+        }
+        mapping_proxy_type(py)
+            .bind(py)
+            .call1((d,))
+            .map(|p| p.unbind())
+            .unwrap_or_else(|_| py.None())
     }
 
     /// 初始化 expr_values 缓冲区（清空旧槽并预分配 n 个 None 槽位）。
@@ -380,17 +536,15 @@ impl<'py> Context<'py> {
         value: &Bound<'_, PyAny>,
         py: Python<'_>,
     ) -> PyResult<()> {
+        // BL-04a：owned 槽位是唯一权威——先写槽位（无 frame 的 placeholder 上
+        // expr_values_len == 0 → no-op），再单向投影到 sink（若有）。
+        // 继承表达式环境的子 context（旧语义兼容）：槽位是外层快照，本层只写 dict。
+        if !self.inherit_expr {
+            self.write_expr_slot_bound(idx, value);
+        }
         if let Some(fields) = &self.fields {
             fields.set_item(name.bind(py), value)?;
-            // 同步 owned 槽位（clone 一份强引用；槽位独立于 dict 生命周期）。
-            // 继承表达式环境的子 context（Sequence/Union/FocusedSeq）：槽位是外层
-            // Struct 的字段快照，本层命名字段只写 dict，不覆盖外层槽位。
-            // idx >= expr_values_len：防御性忽略（不 panic）。
-            if !self.inherit_expr {
-                self.write_expr_slot_bound(idx, value);
-            }
         }
-        // 占位 context（fields = None）：无操作。
         Ok(())
     }
 
@@ -424,15 +578,13 @@ impl<'py> Context<'py> {
         hash: ffi::Py_hash_t,
         py: Python<'_>,
     ) -> PyResult<()> {
-        if let Some(fields) = &self.fields {
-            // 用 KnownHash 跳过运行期 hash 重算。
-            crate::instance::set_item_knownhash(py, fields, name.bind(py), value, hash)?;
-            // 同步 owned 槽位（与 set_field_at 一致：clone 一份强引用）。
-            if !self.inherit_expr {
-                self.write_expr_slot_bound(idx, value);
-            }
+        // BL-04a：槽位唯一权威先写，再单向投影（KnownHash 跳过 hash 重算）。
+        if !self.inherit_expr {
+            self.write_expr_slot_bound(idx, value);
         }
-        // 占位 context（fields = None）：无操作。
+        if let Some(fields) = &self.fields {
+            crate::instance::set_item_knownhash(py, fields, name.bind(py), value, hash)?;
+        }
         Ok(())
     }
 
@@ -534,6 +686,32 @@ impl<'py> Context<'py> {
     ///
     /// 占位 context（`fields = None`）始终返回 `Ok(None)`。
     pub fn get_field(&self, name: &str) -> PyResult<Option<Bound<'_, PyAny>>> {
+        // BL-04a：先查包装器局部命名成员（内层优先），再查投影 sink。
+        if !self.locals.is_empty() || (self.fields.is_none() && self.names.is_some()) {
+            // SAFETY: get_field 仅在持 GIL 的节点 parse/build 路径调用（同 tp_traverse 约定）。
+            let py = unsafe { Python::assume_gil_acquired() };
+            for dict in self.locals.iter().rev() {
+                if let Some(v) = dict.bind(py).get_item(name)? {
+                    return Ok(Some(v));
+                }
+            }
+            // 无投影 sink 的 frame（build 侧仅消费者）：按 frame 名表读 owned 槽位
+            //（INV-CTX-1：槽位是唯一权威，PyDict 永远不是唯一读源）。
+            if self.fields.is_none() {
+                if let Some(names) = &self.names {
+                    let hit = names
+                        .iter()
+                        .enumerate()
+                        .find(|(_, n)| n.bind(py).to_str().map(|s| s == name).unwrap_or(false));
+                    if let Some((i, _)) = hit {
+                        if let Some(v) = self.expr_slot(i) {
+                            return Ok(Some(v.bind(py).to_owned()));
+                        }
+                    }
+                }
+                return Ok(None);
+            }
+        }
         match &self.fields {
             Some(fields) => fields.get_item(name),
             None => Ok(None),
@@ -741,6 +919,50 @@ impl<'py> Context<'py> {
             None => self.clear_index(),
         }
     }
+}
+
+/// 包装器局部作用域 guard（[`Context::push_locals`]）：Deref 到宿主 `Context`，
+/// Drop 弹出最内层局部 dict。
+pub struct LocalScope<'py, 'a> {
+    ctx: &'a mut Context<'py>,
+    _py: std::marker::PhantomData<Python<'py>>,
+}
+
+impl<'py, 'a> std::ops::Deref for LocalScope<'py, 'a> {
+    type Target = Context<'py>;
+    #[inline]
+    fn deref(&self) -> &Context<'py> {
+        self.ctx
+    }
+}
+
+impl<'py, 'a> std::ops::DerefMut for LocalScope<'py, 'a> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Context<'py> {
+        self.ctx
+    }
+}
+
+impl<'py, 'a> Drop for LocalScope<'py, 'a> {
+    fn drop(&mut self) {
+        self.ctx.locals.pop();
+    }
+}
+
+/// `types.MappingProxyType`（缓存的类型对象；P1 微测：对 2 字段快照 ≈52 ns，远低于
+/// pyclass 分配 ≈147 ns）。
+static MAPPING_PROXY_TYPE: GILOnceCell<Py<PyType>> = GILOnceCell::new();
+
+fn mapping_proxy_type(py: Python<'_>) -> Py<PyType> {
+    MAPPING_PROXY_TYPE
+        .get_or_init(py, || {
+            py.import_bound("types")
+                .and_then(|m| m.getattr("MappingProxyType"))
+                .and_then(|t| t.downcast_into::<PyType>().map_err(PyErr::from))
+                .map(|t| t.unbind())
+                .expect("types.MappingProxyType")
+        })
+        .clone_ref(py)
 }
 
 #[cfg(test)]
@@ -1085,20 +1307,18 @@ mod tests {
     }
 
     #[test]
-    fn set_field_at_on_placeholder_is_noop() {
+    fn set_field_at_on_sinkless_frame_writes_slot_only() {
+        // BL-04a：owned 槽位是唯一权威——无投影 sink（fields=None）的 frame 上
+        // set_field_at 只写槽位，表达式可读到；不创建 dict。
         with_python(|py| {
             let mut ctx = Context::placeholder(py);
             ctx.init_expr_values(1);
             let key = PyString::new_bound(py, "x").unbind();
             let value = py.eval_bound("1", None, None).expect("eval 1");
-            // 占位 context 上 set_field_at 为无操作，不报错。
             ctx.set_field_at(0, &key, &value, py)
-                .expect("noop on placeholder");
+                .expect("sinkless write");
             assert!(ctx.fields().is_none());
-            // placeholder 的 fields=None，get_int_at 会因 expr_values 初始化但指针 null
-            // 返回 ExprFieldMissing（因为 set_field_at 在 (None, _) 分支不写 Vec）。
-            let result = ctx.get_int_at(0, py);
-            assert!(result.is_err());
+            assert_eq!(ctx.get_int_at(0, py).expect("slot readable"), 1);
         });
     }
 

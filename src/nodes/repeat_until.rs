@@ -216,6 +216,11 @@ impl RepeatUntilNode {
         self.discard
     }
 
+    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
+    pub fn has_context_consumer(&self) -> bool {
+        true
+    }
+
     /// has_expressions 判断。
     ///
     /// **始终返回 true**：终止表达式始终引用 Element 字段，需要外层 Struct

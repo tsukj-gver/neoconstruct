@@ -106,6 +106,11 @@ impl NullTerminatedNode {
         self.require
     }
 
+    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
+    pub fn has_context_consumer(&self) -> bool {
+        self.inner.has_context_consumer()
+    }
+
     /// has_expressions：递归检查 inner 子树（StructNode 编译期检查用）。
     pub fn has_expressions(&self) -> bool {
         self.inner.has_expressions()

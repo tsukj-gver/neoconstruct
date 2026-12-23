@@ -85,6 +85,11 @@ impl PaddedStringNode {
         &self.pad
     }
 
+    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
+    pub fn has_context_consumer(&self) -> bool {
+        matches!(self.length, BytesLength::Expr(_))
+    }
+
     /// has_expressions：Expr 长度时返回 true（StructNode 编译期检查用）。
     pub fn has_expressions(&self) -> bool {
         matches!(self.length, BytesLength::Expr(_))

@@ -70,6 +70,11 @@ impl PascalStringNode {
         self.encoding
     }
 
+    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
+    pub fn has_context_consumer(&self) -> bool {
+        self.lengthfield.has_context_consumer()
+    }
+
     /// has_expressions：递归检查 lengthfield 子树。
     pub fn has_expressions(&self) -> bool {
         self.lengthfield.has_expressions()

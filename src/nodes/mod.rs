@@ -543,6 +543,85 @@ impl Node {
         }
     }
 
+    /// 子树内是否存在**按名/整体读取 context 的消费者**（BL-04a `needs_frame`）。
+    ///
+    /// 与 [`Node::has_expressions`] 同样无通配：新增变体必须在此声明。叶子规则：
+    /// `AdapterCallback`（`context` 快照）、`Probe(into=...)` 为 true；Switch/Checksum
+    /// 的 FieldRef/ContextBytes 读取已由 `has_expressions` 保守覆盖（恒 true），
+    /// 此处不重复；其余原子节点 false，容器递归子树。
+    pub fn has_context_consumer(&self) -> bool {
+        match self {
+            Node::FormatField(_) => false,
+            Node::GreedyBytes(_) => false,
+            Node::BitsInteger(_) => false,
+            Node::VarInt(_) => false,
+            Node::ZigZag(_) => false,
+            Node::BytesInteger(_) => false,
+            Node::Bytes(_) => false,
+            Node::Struct(s) => s.needs_frame(),
+            Node::StructRef(_) => false,
+            Node::Tell(_) => false,
+            Node::Computed(_) => false,
+            Node::Bitwise(b) => b.inner().has_context_consumer(),
+            Node::Bytewise(b) => b.inner().has_context_consumer(),
+            Node::Transform(t) => t.inner().has_context_consumer(),
+            Node::Array(a) => a.has_context_consumer(),
+            Node::GreedyRange(g) => g.has_context_consumer(),
+            Node::PrefixedArray(p) => p.has_context_consumer(),
+            Node::RepeatUntil(r) => r.has_context_consumer(),
+            Node::Index(_) => false,
+            Node::StopIf(_) => false,
+            Node::Element(_) => false,
+            Node::Subconstruct(s) => s.inner().has_context_consumer(),
+            Node::Peek(p) => p.inner().has_context_consumer(),
+            Node::RawCopy(r) => r.inner().has_context_consumer(),
+            Node::Rebuild(_) => false,
+            Node::Pass(_) => false,
+            Node::AdapterCallback(_) => true,
+            Node::BitPadding(_) => false,
+            Node::Padding(_) => false,
+            Node::CString(_) => false,
+            Node::GreedyString(_) => false,
+            Node::PaddedString(p) => p.has_context_consumer(),
+            Node::PascalString(p) => p.has_context_consumer(),
+            Node::NullTerminated(n) => n.has_context_consumer(),
+            Node::NullStripped(n) => n.has_context_consumer(),
+            Node::IfThenElse(i) => i.has_context_consumer(),
+            Node::Switch(s) => s.has_context_consumer(),
+            Node::Select(s) => s.has_context_consumer(),
+            Node::FocusedSeq(f) => f.has_context_consumer(),
+            Node::Seek(_) => false,
+            Node::Pointer(p) => p.has_context_consumer(),
+            Node::Prefixed(p) => p.has_context_consumer(),
+            Node::Const(c) => c.inner().has_context_consumer(),
+            Node::Default(_) => false,
+            Node::Check(_) => false,
+            Node::Aligned(a) => a.has_context_consumer(),
+            Node::Hex(h) => h.inner().has_context_consumer(),
+            Node::HexDump(h) => h.inner().has_context_consumer(),
+            Node::Checksum(_) => false,
+            Node::Terminated(_) => false,
+            // BL-04a：Probe 无论是否 into 都读取/打印 context（按设计计入 needs_frame）。
+            Node::Probe(_) => true,
+            Node::Enum(e) => e.inner().has_context_consumer(),
+            Node::FlagsEnum(f) => f.inner().has_context_consumer(),
+            Node::Mapping(m) => m.inner().has_context_consumer(),
+            Node::OneOf(o) => o.inner().has_context_consumer(),
+            Node::NoneOf(n) => n.inner().has_context_consumer(),
+            Node::Union(u) => u.has_context_consumer(),
+            Node::Sequence(s) => s.has_context_consumer(),
+            Node::ProcessXor(p) => p.inner().has_context_consumer(),
+            Node::ProcessRotateLeft(p) => p.inner().has_context_consumer(),
+            Node::NamedTuple(n) => n.inner().has_context_consumer(),
+        }
+    }
+
+    /// 当前 Struct/容器是否需要 EnvFrame：含表达式，或子树内有 context 消费者。
+    #[inline]
+    pub fn needs_frame(&self) -> bool {
+        self.has_expressions() || self.has_context_consumer()
+    }
+
     /// GC traverse：穷尽访问本节点（及其子树）拥有的全部 Python 强引用。
     ///
     /// 供 `CompiledSchema::__traverse__` 调用。与 [`Node::has_expressions`] 一样

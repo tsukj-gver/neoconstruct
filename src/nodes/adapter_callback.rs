@@ -124,14 +124,10 @@ impl Construct for AdapterCallbackNode {
 
         // 构造 _decode 调用参数：(obj, context, path)
         // path 用字符串表示（对齐 Python Adapter._decode(obj, context, path) 签名）。
-        // context 用 ctx.fields()（若存在）或 Py_None（占位 ctx / 无表达式 Struct）。
-        // 大多数 Adapter._decode 仅用 obj，context 占位即可。
+        // context：只读 owned 快照 CtxView（BL-04a：四路径同形态、恒非 None）。
         let path_str = path.to_string();
         let path_py = pyo3::types::PyString::new_bound(py, &path_str);
-        let ctx_view: Py<PyAny> = match ctx.fields() {
-            Some(dict) => dict.clone().into_any().unbind(),
-            None => py.None(),
-        };
+        let ctx_view: Py<PyAny> = ctx.view(py).into_any();
         let args = PyTuple::new_bound(py, [inner_value.bind(py), ctx_view.bind(py), &path_py]);
 
         // Rust→Python 回调：_decode 是 bound method，含 self（adapter 实例）。
@@ -160,10 +156,8 @@ impl Construct for AdapterCallbackNode {
         // build：回调 _encode(obj, ctx, path) → subcon.build(result)
         let path_str = path.to_string();
         let path_py = pyo3::types::PyString::new_bound(py, &path_str);
-        let ctx_view: Py<PyAny> = match ctx.fields() {
-            Some(dict) => dict.clone().into_any().unbind(),
-            None => py.None(),
-        };
+        // context：只读 owned 快照 CtxView（BL-04a，与 parse 同形态）。
+        let ctx_view: Py<PyAny> = ctx.view(py).into_any();
         let args = PyTuple::new_bound(py, [obj, ctx_view.bind(py), &path_py]);
 
         let encoded = call_user_with(

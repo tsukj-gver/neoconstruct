@@ -196,7 +196,7 @@ _CONTEXT_SEEN = []
 
 
 class _ContextProbe(Adapter):
-    """记录 Adapter 收到的 context 形态（无表达式 Struct → None；有 → dict）。"""
+    """记录 Adapter 收到的 context（BL-04a：恒为只读 `neoconstruct._ContextView`）。"""
 
     def _decode(self, obj, context, path):
         _CONTEXT_SEEN.append(context)
@@ -244,6 +244,12 @@ class DynamicRotateForContext(StructMixin):
 
 
 def _context_types(cls, data):
+    """返回 (parse 侧 context 类型列表, build 侧 context 类型列表)。
+
+    BL-04a（AR-08 修复）：Adapter `context` 在无表达式/有表达式、parse/build 四路径
+    统一为只读 `_ContextView`——类型形态不再区分“是否走表达式路径”；表达式路径
+    是否被触发改由 `_expr_programs` 判定。
+    """
     _CONTEXT_SEEN.clear()
     obj = cls.parse(data)
     parse_types = [type(c) for c in _CONTEXT_SEEN]
@@ -253,8 +259,13 @@ def _context_types(cls, data):
     return parse_types, build_types
 
 
+_CTX_VIEW = type(None)  # 占位，下方 import 后替换
+from neoconstruct._neoconstruct_core import _ContextView as _CTX_VIEW_T  # noqa: E402
+_CTX_VIEW = _CTX_VIEW_T
+
+
 def test_constant_bytes_does_not_force_struct_expression_path():
-    """Bytes(2) 应和纯原子字段 Struct 一样不走 has_expressions 路径。"""
+    """Bytes(2) 应和纯原子字段 Struct 一样不产生表达式程序。"""
     plain_parse, plain_build = _context_types(PlainForContext, b"\x01")
     const_parse, const_build = _context_types(
         FixedBytesForContext, b"\x01\x02\x03"
@@ -263,24 +274,26 @@ def test_constant_bytes_does_not_force_struct_expression_path():
         DynamicBytesForContext, b"\x02\x01\x02\x03"
     )
 
-    assert const_parse == plain_parse
-    assert const_build == plain_build
-    # 字段引用才进入表达式路径（Adapter context 变为 dict）。
-    assert expr_parse != const_parse
-    assert expr_build != const_build
+    # BL-04a：Adapter context 四路径同形态（只读 _ContextView），不再是路径指示器。
+    for types in (plain_parse, plain_build, const_parse, const_build, expr_parse, expr_build):
+        assert types == [_CTX_VIEW]
+    # 字段引用才产生表达式程序。
+    assert _expr_programs(PlainForContext) == {}
+    assert _expr_programs(FixedBytesForContext) == {}
+    assert _expr_programs(DynamicBytesForContext) != {}
 
 
 def test_process_rotate_left_constants_do_not_force_struct_expression_path():
     """M1：ProcessRotateLeft(1, 8, Bytes(8)) 的 amount/group 都是单条 Const，
-    inner 无表达式 → has_expressions=false；带 Adapter 时 context 与普通
-    无表达式 Struct 一致（None），不再整个 Struct 走表达式路径。"""
+    inner 无表达式 → 无 ExprProgram；带 Adapter 时 context 与普通 Struct 同形态
+    （BL-04a：均为只读 _ContextView）。"""
     plain_parse, plain_build = _context_types(PlainForContext, b"\x01")
     static_parse, static_build = _context_types(
         StaticRotateForContext, b"\x03" + b"12345678"
     )
 
-    assert static_parse == plain_parse == [type(None)]
-    assert static_build == plain_build == [type(None)]
+    assert static_parse == plain_parse == [_CTX_VIEW]
+    assert static_build == plain_build == [_CTX_VIEW]
 
     # 字段仍为静态 Required，且 Python 侧无 ExprProgram。
     assert _expr_programs(StaticRotateForContext) == {}
@@ -291,8 +304,8 @@ def test_process_rotate_left_constants_do_not_force_struct_expression_path():
 
 
 def test_process_rotate_left_field_refs_force_expression_path():
-    """amount/group 为 FieldRef 时节点含运行期表达式 → has_expressions=true，
-    Adapter context 变为 dict（正例，防止 has_expressions 恒 false）。"""
+    """amount/group 为 FieldRef 时节点含运行期表达式（正例，防止 has_expressions 恒 false）；
+    Adapter context 仍为只读 _ContextView（BL-04a 同形态）。"""
     assert _expr_programs(DynamicRotateForContext) == {
         3: {
             "amount": [("getint", 0)],
@@ -302,8 +315,8 @@ def test_process_rotate_left_field_refs_force_expression_path():
     parse_types, build_types = _context_types(
         DynamicRotateForContext, b"\x01\x08\x03" + b"12345678"
     )
-    assert parse_types == [dict]
-    assert build_types == [dict]
+    assert parse_types == [_CTX_VIEW]
+    assert build_types == [_CTX_VIEW]
 
 
 # ---------------------------------------------------------------------------

@@ -100,6 +100,11 @@ impl ProcessRotateLeftNode {
         matches!(self.group.ops(), [ExprOp::Const(_)])
     }
 
+    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
+    pub fn has_context_consumer(&self) -> bool {
+        !self.amount_is_const() || !self.group_is_const() || self.inner.has_context_consumer()
+    }
+
     /// 判断此节点（含子树）是否含运行期表达式字段。
     ///
     /// - amount 或 group 是运行期表达式（非单条 Const，如字段引用）→ `true`

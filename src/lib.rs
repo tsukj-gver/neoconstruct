@@ -84,6 +84,13 @@ fn _neoconstruct_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // pyclass 注册
     m.add_class::<CompiledSchema>()?;
+
+    // BL-04a：Adapter `context` 只读快照 = `types.MappingProxyType`（已注册为
+    // collections.abc.Mapping；D1 写 → TypeError）。`_ContextView` 仅为名称别名。
+    m.add(
+        "_ContextView",
+        py.import_bound("types")?.getattr("MappingProxyType")?,
+    )?;
     m.add_class::<FormatFieldDescriptor>()?;
     m.add_class::<BytesDescriptor>()?;
     m.add_class::<GreedyBytesDescriptor>()?;

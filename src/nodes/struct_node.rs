@@ -400,6 +400,11 @@ pub struct StructNode {
     /// 由于 `"__dict__"` 是 CPython 内部高频使用的字符串，实际开销接近零
     /// （命中 interned 池，仅一次指针比较）。
     dict_attr_name: Py<PyString>,
+    /// 宿主字段名表（BL-04a EnvFrame：与 `Context` 共享的 `Arc` 克隆，供 `CtxView` 按名投影）。
+    names: crate::context::FrameNames,
+    /// 是否需要 EnvFrame（`has_expressions || 子树内有 context 消费者`，BL-04a INV-CTX-8：
+    /// 纯原子 Struct 保持 placeholder，零开销）。
+    needs_frame: bool,
 }
 
 impl StructNode {
@@ -429,12 +434,20 @@ impl StructNode {
             // 这里保留一份强引用以兼容旧单测（不进入发布扩展，不影响 Python GC 回归）。
             std::mem::forget(cls);
         }
+        let needs_frame = has_expressions || fields.iter().any(|f| f.node.has_context_consumer());
+        let names: crate::context::FrameNames = fields
+            .iter()
+            .map(|f| f.name.py_name().clone_ref(py))
+            .collect::<Vec<_>>()
+            .into();
         Self {
             fields,
             cls: cls_weak,
             has_post_init,
             has_expressions,
             dict_attr_name: intern_pystring(py, "__dict__"),
+            names,
+            needs_frame,
         }
     }
 
@@ -495,6 +508,17 @@ impl StructNode {
         &self.cls
     }
 
+    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
+    pub fn has_context_consumer(&self) -> bool {
+        self.needs_frame
+    }
+
+    /// 是否需要 EnvFrame（BL-04a：含表达式或子树内有 Adapter/Probe 等消费者）。
+    #[inline]
+    pub fn needs_frame(&self) -> bool {
+        self.needs_frame
+    }
+
     /// 返回该 Struct 是否含有表达式字段（决定 context 模式）。
     pub fn has_expressions(&self) -> bool {
         self.has_expressions
@@ -551,7 +575,12 @@ impl StructNode {
             has_post_init: _,
             has_expressions: _,
             dict_attr_name,
+            names,
+            needs_frame: _,
         } = self;
+        for name in names.iter() {
+            visit.call(name)?;
+        }
         for field in fields {
             field.name.visit_py(visit)?;
             field.node.visit_py(visit)?;
@@ -674,12 +703,11 @@ impl Construct for StructNode {
             }
         };
 
-        // 步骤 3：根据 has_expressions 选择填充路径。
-        if self.has_expressions {
-            // 表达式路径：将实例 dict 注入 ctx，通过 set_field_at 同步
-            // expr_values_buf（供 GetInt 按索引快速取值）。
-            ctx.inject_fields(dict_bound);
-            ctx.init_expr_values(self.fields.len());
+        // 步骤 3：根据 needs_frame 选择填充路径（BL-04a：一个 Struct 一个 EnvFrame，
+        // 实例 __dict__ 是单向投影 sink；无 frame 的纯原子 Struct 保持零开销直写 dict）。
+        if self.needs_frame {
+            // 有 frame：owned 槽位为唯一权威，set_field_at 同步投影到实例 dict。
+            ctx.begin_frame(self.names.clone(), dict_bound.clone());
 
             for (idx, field) in self.fields.iter().enumerate() {
                 let value = match field.node.parse(py, stream, ctx, path) {
@@ -777,8 +805,15 @@ impl Construct for StructNode {
         path: &mut Path,
     ) -> Result<(), ConstructError> {
         // 有表达式时：初始化 expr_values_buf（栈分配内联数组，零堆开销），供子节点表达式求值使用。
-        if self.has_expressions {
-            ctx.init_expr_values(self.fields.len());
+        // BL-04a：build 侧同样以 owned 槽位为唯一权威，scratch dict 为投影
+        // （有表达式时 schema 已 new_root；仅 Adapter 等消费者时在此新建独立 frame）。
+        if self.needs_frame {
+            if self.has_expressions {
+                ctx.rebegin_frame(self.names.clone()).map_err(invariant)?;
+            } else {
+                // 仅 Adapter 等消费者、无按名 dict 读取者：无投影 sink，零 PyDict。
+                ctx.begin_frame_sinkless(self.names.clone());
+            }
         }
         for (idx, field) in self.fields.iter().enumerate() {
             // resolve：按值来源分类统一求值（缺省补值/显式值尊重/哑值），
@@ -851,7 +886,7 @@ impl Construct for StructNode {
             };
             // ctx 写有效值（供后续表达式引用）。仅 RW/RO 写入——WO 字段
             // 编译期已禁止表达式引用（_check_wo_reference），不写 ctx。
-            if self.has_expressions && !matches!(field.mode, FieldMode::Wo) {
+            if self.needs_frame && !matches!(field.mode, FieldMode::Wo) {
                 ctx.set_field_at(idx, field.name.py_name(), &value, py)
                     .map_err(invariant)?;
             }

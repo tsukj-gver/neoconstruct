@@ -93,6 +93,11 @@ impl PrefixedArrayNode {
         &self.inner
     }
 
+    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
+    pub fn has_context_consumer(&self) -> bool {
+        self.countfield.has_context_consumer() || self.inner.has_context_consumer()
+    }
+
     /// has_expressions 判断。
     /// countfield 与 inner 任一含表达式即返回 true。
     pub fn has_expressions(&self) -> bool {

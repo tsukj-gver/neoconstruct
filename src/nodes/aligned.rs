@@ -90,6 +90,11 @@ impl AlignedNode {
         matches!(self.modulus.ops(), [ExprOp::Const(_)])
     }
 
+    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
+    pub fn has_context_consumer(&self) -> bool {
+        !self.modulus_is_const() || self.inner.has_context_consumer()
+    }
+
     /// 判断此节点（含子树）是否含运行期表达式字段。
     ///
     /// - modulus 是运行期表达式（非单条 Const）→ `true`

@@ -188,10 +188,21 @@ impl SwitchNode {
         &self.default
     }
 
+    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
+    pub fn has_context_consumer(&self) -> bool {
+        // BL-04a：key 引用字段，或任一 case/default 子树内有消费者。
+        !matches!(self.key, SwitchKey::ConstInt(_))
+            || self.cases.iter().any(|c| c.subcon.has_context_consumer())
+            || self.default.has_context_consumer()
+    }
+
     /// has_expressions：IntExpr 与 FieldRef 都引用 Struct 字段，返回 true。
     /// ConstInt 不引用字段，返回 false。
     pub fn has_expressions(&self) -> bool {
+        // BL-04a：所有 case 与 default 子树的表达式/按名消费者都需要宿主 sink。
         !matches!(self.key, SwitchKey::ConstInt(_))
+            || self.cases.iter().any(|c| c.subcon.has_expressions())
+            || self.default.has_expressions()
     }
 
     /// 求值 keyfunc，返回 (i64 快速匹配值, PyObject 慢匹配值)。

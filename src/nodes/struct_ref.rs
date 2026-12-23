@@ -225,20 +225,10 @@ impl Construct for StructRefNode {
         let root = self.resolve_root(py)?;
         let root: &Node = &root;
 
-        // 当内层结构含表达式时，创建 child context 隔离 dict/expr_values，
-        // 避免内层表达式污染外层的 context（expr_values、PyDict 字段）。
-        //
-        // child_ctx 用 new_child_placeholder（零 PyDict 分配），内层
-        // StructNode.parse 会先创建实例并 inject 实例 dict 到 child_ctx。
-        // parent 链保持正确（用于嵌套 `_` 引用）。
-        let inner_has_expr = root.has_expressions();
-        if inner_has_expr {
-            let mut child_ctx = Context::new_child_placeholder(ctx);
-            root.parse(py, stream, &mut child_ctx, path)
-        } else {
-            // 无表达式的内层：直接用传入的 ctx（placeholder），内层不读写 ctx。
-            root.parse(py, stream, ctx, path)
-        }
+        // BL-04a INV-CTX-7：嵌套 Struct 独立 Context（独立 frame、空 locals、无父指针）；
+        // 内层 StructNode 自行 begin_frame（needs_frame），无 frame 时零分配。
+        let mut inner_ctx = Context::new_struct_context(ctx);
+        root.parse(py, stream, &mut inner_ctx, path)
     }
 
     fn build(
@@ -252,18 +242,17 @@ impl Construct for StructRefNode {
         let root = self.resolve_root(py)?;
         let root: &Node = &root;
 
-        // 同 parse 方向，内层含表达式时创建 child context。
-        let inner_has_expr = root.has_expressions();
-        if inner_has_expr {
-            let mut child_ctx =
-                Context::new_child(ctx, py).map_err(|e| ConstructError::Generic {
-                    message: format!("failed to create child context for nested StructRef: {}", e),
-                    path: path.to_string(),
-                })?;
-            root.build(py, obj, stream, &mut child_ctx, path)
+        // 同 parse 方向：独立 Context；内层 needs_frame 时由本层创建 scratch sink
+        // （内层 StructNode::build 不能在 &mut Context 上新建 sink）。
+        let mut inner_ctx = if root.needs_frame() {
+            Context::new_struct_context_with_sink(ctx, py).map_err(|e| ConstructError::Generic {
+                message: format!("failed to create child context for nested StructRef: {}", e),
+                path: path.to_string(),
+            })?
         } else {
-            root.build(py, obj, stream, ctx, path)
-        }
+            Context::new_struct_context(ctx)
+        };
+        root.build(py, obj, stream, &mut inner_ctx, path)
     }
 
     fn sizeof(&self, _ctx: &Context<'_>) -> Result<usize, ConstructError> {

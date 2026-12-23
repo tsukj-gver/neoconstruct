@@ -67,6 +67,10 @@ try:
 except ImportError:  # pragma: no cover - 仅在扩展未构建时触发
     _native = None
 
+#: BL-04a：Adapter ``context`` 的只读快照类型（= ``types.MappingProxyType``；核心模块导出同名别名）。
+if _native is not None:  # pragma: no cover - 扩展未构建时无别名
+    ContextView = _native._ContextView
+
 # 导入类型描述符单例与类，供用户通过 ``from neoconstruct import Int8ub`` 使用。
 # 扩展未构建时静默跳过。
 try:
@@ -282,6 +286,7 @@ else:  # pragma: no cover - 仅在扩展未构建时触发
     __version__ = "0.0.0"
 
 __all__ = [
+    "ContextView",
     # 核心 API
     "StructMixin",
     "BitStructMixin",

@@ -71,12 +71,7 @@ use pyo3::types::{PyAny, PyBytes, PyType};
 pub struct CompiledSchema {
     /// 执行树根节点（通常是 [`Node::Struct`]）。
     root: std::sync::Arc<Node>,
-    /// 缓存：根 StructNode 是否含表达式（创建时计算一次）。
-    ///
-    /// 决定 `_build_raw` 入口使用 `Context::new_root`（有表达式）还是
-    /// `Context::placeholder`（无表达式）。`_parse_raw` 统一使用
-    /// `placeholder`（StructNode.parse 内部自行管理 dict）。缓存避免每次
-    /// build 重新 match。
+    /// 是否含表达式（build 入口是否需要 scratch dict 作为投影 sink）。
     has_expressions: bool,
     /// 缓存：静态大小（无表达式时为 `Some(n)`，有表达式时为 `None`）。
     ///
@@ -145,19 +140,6 @@ impl CompiledSchema {
     /// 不改变 GC 可见性——`CompiledSchema::__traverse__` 仍访问同一棵树。
     pub fn root_arc(&self) -> std::sync::Arc<Node> {
         std::sync::Arc::clone(&self.root)
-    }
-
-    /// 判断根节点（StructNode）是否含有表达式字段。
-    ///
-    /// 决定 `_build_raw` 入口使用 `Context::new_root`（有表达式）还是
-    /// `Context::placeholder`（无表达式，性能优化保留）。调用方仅 `_build_raw`；
-    /// `_parse_raw` 统一使用 `placeholder`（不经过此方法）。
-    ///
-    /// 非 Struct 根节点视为无表达式。
-    ///
-    /// 此方法读取创建时缓存的 `has_expressions` 字段，避免每次调用的 match 开销。
-    fn root_has_expressions(&self) -> bool {
-        self.has_expressions
     }
 }
 
@@ -311,7 +293,8 @@ impl CompiledSchema {
         };
         // 根据 root 是否含表达式选择 context 模式（build 方向）。
         // 注意：parse 方向统一用 placeholder，build 方向仍需区分。
-        let has_expr = self.root_has_expressions();
+        // BL-04a：build 入口 context 模式由 needs_frame 决定（含 Adapter/Probe 等消费者）。
+        let has_expr = self.has_expressions;
         let mut ctx = if has_expr {
             Context::new_root(py)?
         } else {
