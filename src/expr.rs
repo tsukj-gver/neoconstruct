@@ -31,6 +31,7 @@
 use crate::context::Context;
 use crate::error::ConstructError;
 use pyo3::prelude::*;
+use pyo3::types::PyString;
 
 /// 表达式 VM 指令。编译期由 FieldRef/ExprRef 树后序遍历产生。
 ///
@@ -1740,4 +1741,17 @@ mod tests {
             assert_eq!(ctx.get_int_at(2, py).expect("c"), 3);
         });
     }
+}
+
+/// 按名消费者的编译期解析结果（BL-04c §4.1/§4.3）。
+///
+/// - `Frame(idx)`：宿主 Struct 字段槽位（与 `GetInt(idx)` 同源）；
+/// - `Local(name)`：包装器局部命名成员（运行期沿 locals 栈自顶向下取首个命中）。
+///
+/// 由 `compile` 在编译期解析（缺失/歧义/前向/WO → `CompilationError`），
+/// 运行期经 `Context::get_resolved` 读取。
+#[derive(Debug)]
+pub enum ResolvedRef {
+    Frame(usize),
+    Local(Py<PyString>),
 }

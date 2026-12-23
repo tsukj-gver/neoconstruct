@@ -21,7 +21,6 @@
 use crate::call_user::{call_user_with, CallSite};
 use crate::context::Context;
 use crate::error::ConstructError;
-use crate::nodes::struct_node::FieldName;
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use crate::value_gate::repr_user;
@@ -50,7 +49,7 @@ use super::{Construct, PyTraverseError, PyVisit};
 #[derive(Debug)]
 pub struct ProbeNode {
     /// 可选字段名：求值后 repr 打印。None 表示打印整个 context。
-    into: Option<FieldName>,
+    into: Option<crate::expr::ResolvedRef>,
     /// 可选 peek 字节数：None 表示不 peek。
     lookahead: Option<usize>,
     /// 宿主字段名（编译期由 compile.rs 注入；None 时打印裸 path）。
@@ -64,7 +63,7 @@ impl ProbeNode {
     ///
     /// - `into`：可选字段名（任意类型字段引用），None 表示打印整个 context。
     /// - `lookahead`：可选 peek 字节数，None 表示不 peek。
-    pub fn new(into: Option<FieldName>, lookahead: Option<usize>) -> Self {
+    pub fn new(into: Option<crate::expr::ResolvedRef>, lookahead: Option<usize>) -> Self {
         Self {
             into,
             lookahead,
@@ -84,7 +83,7 @@ impl ProbeNode {
     }
 
     /// 返回 into 字段名的引用（None 表示打印整个 context）。
-    pub fn into_field(&self) -> Option<&FieldName> {
+    pub fn into_field(&self) -> Option<&crate::expr::ResolvedRef> {
         self.into.as_ref()
     }
 
@@ -147,9 +146,10 @@ impl ProbeNode {
         // 可选 context dump
         let ctx_str: String = if let Some(name) = &self.into {
             // 求值字段名 → repr
-            match ctx.get_field(name.rust_name()) {
-                Ok(Some(v)) => repr_user(py, &v, path)?,
-                _ => format!("<field {} missing>", name.rust_name()),
+            // BL-04c：编译期已解析为 (frame idx | local)，运行期直接读；缺失为防御路径。
+            match ctx.get_resolved(name, py) {
+                Some(v) => repr_user(py, &v, path)?,
+                None => format!("<field {:?} missing>", name),
             }
         } else {
             // 打印整个 context：BL-04a 只读快照（与 Adapter 同形态；无 frame 时空映射）。
@@ -196,8 +196,8 @@ impl ProbeNode {
             lookahead: _,
             path_label: _,
         } = self;
-        if let Some(name) = into {
-            name.visit_py(visit)?;
+        if let Some(crate::expr::ResolvedRef::Local(name)) = into {
+            visit.call(name)?;
         }
         Ok(())
     }
@@ -278,8 +278,8 @@ mod tests {
 
     #[test]
     fn new_stores_into_and_lookahead() {
-        with_py(|py| {
-            let fname = FieldName::new(py, "x");
+        with_py(|_py| {
+            let fname = crate::expr::ResolvedRef::Frame(0);
             let node = ProbeNode::new(Some(fname), Some(4));
             assert!(node.into_field().is_some());
             assert_eq!(node.lookahead(), Some(4));
@@ -335,7 +335,7 @@ mod tests {
     fn parse_with_into_field_outputs_field_value() {
         // PB-3: Probe(x) where x=42 → 输出含 "42"
         with_py(|py| {
-            let fname = FieldName::new(py, "x");
+            let fname = crate::expr::ResolvedRef::Frame(0);
             let node = ProbeNode::new(Some(fname), None);
             let mut stream = ParseStream::new(b"");
             let mut ctx = make_context(py, &[("x", 42)]);

@@ -63,12 +63,8 @@ pub enum BytesSource {
     /// 原版模式：从 context 求值 bytesfunc 表达式得 bytes 对象。
     /// bytesfunc 编译为 ExprProgram（取字段索引），运行期从 ctx 取 bytes。
     /// 表达式求值得到字段索引 → ctx.fields.get_item(name) → bytes。
-    ContextBytes {
-        /// 字段索引（编译期确定，运行期从 ctx.fields.get_item 取值）。
-        field_idx: usize,
-        /// 字段名（用于 ctx.fields.get_item）。
-        field_name: String,
-    },
+    /// BL-04c：编译期解析的宿主字段 / 包装器局部成员引用。
+    ContextBytes { source: crate::expr::ResolvedRef },
     /// 扩展模式：从 stream 范围 [start, end) 直接切片。
     /// start/end 编译为 ExprProgram，运行期求值得到字节偏移。
     StreamRange {
@@ -173,10 +169,18 @@ impl ChecksumNode {
         let Self {
             checksumfield,
             hashfunc,
-            bytes_source: _,
+            bytes_source,
         } = self;
         checksumfield.visit_py(visit)?;
-        hashfunc.visit_py(visit)
+        hashfunc.visit_py(visit)?;
+        // BL-04c：ContextBytes 的 ResolvedRef::Local 持有 owned PyString，必须 traverse。
+        if let BytesSource::ContextBytes {
+            source: crate::expr::ResolvedRef::Local(name),
+        } = bytes_source
+        {
+            visit.call(name)?;
+        }
+        Ok(())
     }
 }
 
@@ -219,28 +223,21 @@ impl Construct for ChecksumNode {
                             })?
                             .to_vec()
                     }
-                    BytesSource::ContextBytes { field_name, .. } => {
+                    BytesSource::ContextBytes { source, .. } => {
                         // 从 ctx 取字段值，期望 bytes
-                        let bytes_obj = ctx
-                            .get_field(field_name)
-                            .map_err(|e| ConstructError::Checksum {
-                                message: format!(
-                                    "failed to get bytes field '{}': {}",
-                                    field_name, e
-                                ),
+                        let bytes_obj = ctx.get_resolved(source, py).ok_or_else(|| {
+                            ConstructError::Checksum {
+                                message: format!("bytes field {:?} missing in context", source),
                                 path: path.to_string(),
-                            })?
-                            .ok_or_else(|| ConstructError::Checksum {
-                                message: format!("bytes field '{}' missing in context", field_name),
-                                path: path.to_string(),
-                            })?;
+                            }
+                        })?;
                         let borrow: Vec<u8> =
                             super::common::extract_bytes_like(py, &bytes_obj, path)
                                 .map_err(|e| {
                                     e.or_else(|_| ConstructError::Checksum {
                                         message: format!(
-                                            "bytes field '{}' is not bytes-like",
-                                            field_name
+                                            "bytes field {:?} is not bytes-like",
+                                            source
                                         ),
                                         path: path.to_string(),
                                     })
@@ -264,28 +261,21 @@ impl Construct for ChecksumNode {
                         // **拷贝点**：构造新 PyBytes（CPython 硬约束，无法避免）
                         PyBytes::new_bound(py, slice).into()
                     }
-                    BytesSource::ContextBytes { field_name, .. } => {
-                        let bytes_obj = ctx
-                            .get_field(field_name)
-                            .map_err(|e| ConstructError::Checksum {
-                                message: format!(
-                                    "failed to get bytes field '{}': {}",
-                                    field_name, e
-                                ),
+                    BytesSource::ContextBytes { source, .. } => {
+                        let bytes_obj = ctx.get_resolved(source, py).ok_or_else(|| {
+                            ConstructError::Checksum {
+                                message: format!("bytes field {:?} missing in context", source),
                                 path: path.to_string(),
-                            })?
-                            .ok_or_else(|| ConstructError::Checksum {
-                                message: format!("bytes field '{}' missing in context", field_name),
-                                path: path.to_string(),
-                            })?;
+                            }
+                        })?;
                         // 借用 PyBytes → 转 owned Py<PyBytes>
                         let borrow: Vec<u8> =
                             super::common::extract_bytes_like(py, &bytes_obj, path)
                                 .map_err(|e| {
                                     e.or_else(|_| ConstructError::Checksum {
                                         message: format!(
-                                            "bytes field '{}' is not bytes-like",
-                                            field_name
+                                            "bytes field {:?} is not bytes-like",
+                                            source
                                         ),
                                         path: path.to_string(),
                                     })
@@ -388,27 +378,20 @@ impl Construct for ChecksumNode {
                             })?
                             .to_vec()
                     }
-                    BytesSource::ContextBytes { field_name, .. } => {
-                        let bytes_obj = ctx
-                            .get_field(field_name)
-                            .map_err(|e| ConstructError::Checksum {
-                                message: format!(
-                                    "failed to get bytes field '{}': {}",
-                                    field_name, e
-                                ),
+                    BytesSource::ContextBytes { source, .. } => {
+                        let bytes_obj = ctx.get_resolved(source, py).ok_or_else(|| {
+                            ConstructError::Checksum {
+                                message: format!("bytes field {:?} missing in context", source),
                                 path: path.to_string(),
-                            })?
-                            .ok_or_else(|| ConstructError::Checksum {
-                                message: format!("bytes field '{}' missing in context", field_name),
-                                path: path.to_string(),
-                            })?;
+                            }
+                        })?;
                         let borrow: Vec<u8> =
                             super::common::extract_bytes_like(py, &bytes_obj, path)
                                 .map_err(|e| {
                                     e.or_else(|_| ConstructError::Checksum {
                                         message: format!(
-                                            "bytes field '{}' is not bytes-like",
-                                            field_name
+                                            "bytes field {:?} is not bytes-like",
+                                            source
                                         ),
                                         path: path.to_string(),
                                     })
@@ -440,27 +423,20 @@ impl Construct for ChecksumNode {
                         })?;
                         PyBytes::new_bound(py, slice).into()
                     }
-                    BytesSource::ContextBytes { field_name, .. } => {
-                        let bytes_obj = ctx
-                            .get_field(field_name)
-                            .map_err(|e| ConstructError::Checksum {
-                                message: format!(
-                                    "failed to get bytes field '{}': {}",
-                                    field_name, e
-                                ),
+                    BytesSource::ContextBytes { source, .. } => {
+                        let bytes_obj = ctx.get_resolved(source, py).ok_or_else(|| {
+                            ConstructError::Checksum {
+                                message: format!("bytes field {:?} missing in context", source),
                                 path: path.to_string(),
-                            })?
-                            .ok_or_else(|| ConstructError::Checksum {
-                                message: format!("bytes field '{}' missing in context", field_name),
-                                path: path.to_string(),
-                            })?;
+                            }
+                        })?;
                         let borrow: Vec<u8> =
                             super::common::extract_bytes_like(py, &bytes_obj, path)
                                 .map_err(|e| {
                                     e.or_else(|_| ConstructError::Checksum {
                                         message: format!(
-                                            "bytes field '{}' is not bytes-like",
-                                            field_name
+                                            "bytes field {:?} is not bytes-like",
+                                            source
                                         ),
                                         path: path.to_string(),
                                     })
@@ -529,6 +505,7 @@ mod tests {
     }
 
     /// 构造一个含若干整数字段的 `Context`，用于表达式求值测试。
+    #[allow(dead_code)]
     fn make_context_with_ints<'py>(py: Python<'py>, entries: &[(&str, i64)]) -> Context<'py> {
         let mut ctx = Context::new_root(py).expect("new_root");
         ctx.init_expr_values(entries.len());
@@ -547,10 +524,20 @@ mod tests {
         int_entries: &[(&str, i64)],
         bytes_entries: &[(&str, &[u8])],
     ) -> Context<'py> {
-        let mut ctx = make_context_with_ints(py, int_entries);
-        for (name, value) in bytes_entries {
+        // BL-04c：ContextBytes 以编译期 (frame idx | local) 读取 owned 槽位 → bytes 字段也写槽位。
+        let mut ctx = Context::new_root(py).expect("new_root");
+        ctx.init_expr_values(int_entries.len() + bytes_entries.len());
+        for (idx, (name, value)) in int_entries.iter().enumerate() {
+            let key = PyString::new_bound(py, name).unbind();
+            let val = (*value).into_py(py);
+            ctx.set_field_at(idx, &key, val.bind(py), py)
+                .expect("set_field_at");
+        }
+        for (off, (name, value)) in bytes_entries.iter().enumerate() {
+            let key = PyString::new_bound(py, name).unbind();
             let py_bytes = PyBytes::new_bound(py, value);
-            ctx.set_field(name, &py_bytes).expect("set_field bytes");
+            ctx.set_field_at(int_entries.len() + off, &key, py_bytes.as_any(), py)
+                .expect("set_field_at bytes");
         }
         ctx
     }
@@ -738,8 +725,7 @@ mod tests {
                 .unbind();
 
             let bytes_source = BytesSource::ContextBytes {
-                field_idx: 0,
-                field_name: "data".to_string(),
+                source: crate::expr::ResolvedRef::Frame(0),
             };
 
             let checksumfield = Node::Bytes(BytesNode::new_const(32));

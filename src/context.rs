@@ -791,6 +791,28 @@ impl<'py> Context<'py> {
         }
     }
 
+    /// 按编译期解析结果读取（BL-04c §4.3）：`Frame(idx)` 读 owned 槽位；`Local(name)`
+    /// 沿 locals 栈自顶向下取首个命中。不存在返回 `None`（防御路径，正常不可达）。
+    pub fn get_resolved<'a>(
+        &'a self,
+        r: &crate::expr::ResolvedRef,
+        py: Python<'a>,
+    ) -> Option<Bound<'a, PyAny>> {
+        match r {
+            crate::expr::ResolvedRef::Frame(idx) => {
+                self.expr_slot(*idx).map(|v| v.bind(py).to_owned())
+            }
+            crate::expr::ResolvedRef::Local(name) => {
+                for scope in self.locals.iter().rev() {
+                    if let Ok(Some(v)) = scope.dict.bind(py).get_item(name.bind(py)) {
+                        return Some(v);
+                    }
+                }
+                None
+            }
+        }
+    }
+
     /// 返回父 context 的引用（若有）。
     ///
     /// 对应 Python construct 中通过 `_` 访问外层 context 的能力。

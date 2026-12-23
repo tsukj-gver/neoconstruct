@@ -31,6 +31,8 @@
 // 这是宏的已知行为（不是用户代码问题），在此模块级别抑制该 lint。
 // 后续升级 pyo3 版本后若修复，可移除此属性。
 #![allow(clippy::useless_conversion)]
+// clippy 对带文档注释的 thread_local! 宏误报 missing_const_for_thread_local（初始化器已是 const）。
+#![allow(clippy::missing_const_for_thread_local)]
 
 use crate::call_user::{call_user_with, CallSite};
 use crate::descriptors::{
@@ -234,6 +236,8 @@ pub fn compile_schema(
 
     // 4. 逐字段构建节点（FieldName 含 interned PyString）
     let expr_programs_slice: &[Option<Py<PyAny>>] = expr_programs.as_deref().unwrap_or(&[]);
+    // BL-04c：宿主字段表 guard（RAII：成功 / `?` 早退 / panic 均弹出）。
+    let _host_guard = HostGuard::push(&field_names, &modes_resolved);
     let field_names_slice: &[String] = field_names.as_slice();
     let mut fields: Vec<StructField> = Vec::with_capacity(field_names.len());
     for (i, (name, desc)) in field_names.iter().zip(descriptors.iter()).enumerate() {
@@ -321,6 +325,166 @@ fn check_has_post_init(cls: &Bound<'_, PyType>) -> bool {
     // BL-03a：只读类型命名空间（不派发描述符 / 不触发 __getattribute__）。
     type_dict_lookup(cls, "__post_init__").is_some()
 }
+
+// ---------------------------------------------------------------------------
+// BL-04c：按名消费者的编译期解析（设计 §4.1）
+// ---------------------------------------------------------------------------
+
+thread_local! {
+    /// 编译期包装器局部名作用域栈（Sequence/Union/FocusedSeq 进入时 push，退出 pop）。
+    /// 编译在 GIL 下单线程执行；用 thread_local 避免给 ~40 个 build_* 透传新参数。
+    static LOCALS_STACK: std::cell::RefCell<Vec<Vec<String>>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// 宿主字段名 → (idx, is_wo)，`compile_schema` 入口设置。
+    /// 宿主字段表栈（每层 compile 一个条目；RAII `HostGuard` push/pop，成功/Err/panic 均恢复）。
+    static HOST_STACK: std::cell::RefCell<Vec<Vec<(String, bool)>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// 单次编译的宿主字段表 guard：push 当前 `(name, is_wo)`，Drop 弹出——`compile_schema`
+/// 任意 `?` 早退或 panic（pyo3 边界转 PanicException，栈展开）都恢复外层状态；可重入
+/// 编译（内层 compile）只看到内层表，退出后外层表原样。locals 栈由 `LocalsGuard` 独立
+/// 管理，二者互不清理。
+struct HostGuard;
+
+impl HostGuard {
+    fn push(field_names: &[String], modes: &[FieldMode]) -> Self {
+        let table: Vec<(String, bool)> = field_names
+            .iter()
+            .zip(modes.iter())
+            .map(|(n, m)| (n.clone(), matches!(m, FieldMode::Wo)))
+            .collect();
+        HOST_STACK.with(|s| s.borrow_mut().push(table));
+        HostGuard
+    }
+}
+
+impl Drop for HostGuard {
+    fn drop(&mut self) {
+        HOST_STACK.with(|s| {
+            s.borrow_mut().pop();
+        });
+    }
+}
+
+/// 当前编译层的宿主字段表（无编译进行中为 None）。
+fn current_host_fields() -> Option<Vec<(String, bool)>> {
+    HOST_STACK.with(|s| s.borrow().last().cloned())
+}
+
+/// 进入包装器局部作用域（RAII guard，Drop pop）。
+struct LocalsGuard;
+
+impl LocalsGuard {
+    fn push(names: Vec<String>) -> Self {
+        LOCALS_STACK.with(|s| s.borrow_mut().push(names));
+        LocalsGuard
+    }
+}
+
+impl Drop for LocalsGuard {
+    fn drop(&mut self) {
+        LOCALS_STACK.with(|s| {
+            s.borrow_mut().pop();
+        });
+    }
+}
+
+/// 编译期解析按名引用：先同时收集 host + locals 命中，再判定（§4.1）。
+fn resolve_context_name(
+    py: Python<'_>,
+    name: &str,
+    consumer_index: usize,
+) -> Result<crate::expr::ResolvedRef, ConstructError> {
+    let compile_err = |msg: String| ConstructError::Compilation { message: msg };
+    let host = current_host_fields().and_then(|fields| {
+        fields
+            .iter()
+            .enumerate()
+            .find(|(_, (n, _))| n == name)
+            .map(|(idx, (_, wo))| (idx, *wo))
+    });
+    let local_hits: Vec<usize> = LOCALS_STACK.with(|s| {
+        s.borrow()
+            .iter()
+            .enumerate()
+            .filter(|(_, names)| names.iter().any(|n| n == name))
+            .map(|(level, _)| level)
+            .collect()
+    });
+    if host.is_some() && !local_hits.is_empty() {
+        return Err(compile_err(format!(
+            "ambiguous context reference '{}': struct field and wrapper-local name",
+            name
+        )));
+    }
+    if local_hits.len() >= 2 {
+        return Err(compile_err(format!(
+            "ambiguous context reference '{}': multiple wrapper-local names",
+            name
+        )));
+    }
+    if let Some((idx, wo)) = host {
+        if wo {
+            return Err(compile_err(format!(
+                "context reference '{}' refers to a WO (write-only) field",
+                name
+            )));
+        }
+        if idx >= consumer_index {
+            return Err(compile_err(format!(
+                "forward context reference '{}' (field index {} declared after the consumer at index {})",
+                name, idx, consumer_index
+            )));
+        }
+        return Ok(crate::expr::ResolvedRef::Frame(idx));
+    }
+    if !local_hits.is_empty() {
+        return Ok(crate::expr::ResolvedRef::Local(
+            pyo3::types::PyString::new_bound(py, name).unbind(),
+        ));
+    }
+    Err(compile_err(format!(
+        "unresolved context reference '{}': not a struct field or wrapper-local name \
+         (nested Struct classes are isolated; Probe/Checksum/bytesfunc cannot reference outer fields)",
+        name
+    )))
+}
+
+/// 预扫描 subcons 中命名成员的局部名（push 到作用域后再递归编译）。
+///
+/// 只对**内部描述符**做属性访问：类型为 `Renamed`，或类型所属模块以 `neoconstruct.` 开头
+/// 且持有精确 `str` 的 `name`（与 FocusedSeq 编译既有判定同源）。用户自定义对象不做
+/// `hasattr/getattr`（不触发用户 `__getattr__`）；类型名/模块读取是类型对象自身属性。
+fn collect_local_names(subcons: &Bound<'_, pyo3::types::PyList>) -> Vec<String> {
+    let mut names = Vec::new();
+    for sub in subcons.iter() {
+        let ty = sub.get_type();
+        let type_name = ty.name().map(|n| n.to_string()).unwrap_or_default();
+        // `__module__` 经 tp_dict 直读（BL-03a `type_dict_lookup`，不派发用户 __getattribute__）。
+        let mut internal = false;
+        if let Some(module) = crate::value_gate::type_dict_lookup(&ty, "__module__") {
+            if let Ok(s) = module.downcast::<pyo3::types::PyString>() {
+                internal = s
+                    .to_cow()
+                    .map(|c| c.starts_with("neoconstruct."))
+                    .unwrap_or(false);
+            }
+        }
+        if type_name != "Renamed" && !internal {
+            continue;
+        }
+        if let Ok(name_obj) = sub.getattr("name") {
+            // 只接受精确 str（C 级 to_cow，不触发用户 __str__ 协议）。
+            if let Ok(s) = name_obj.downcast::<pyo3::types::PyString>() {
+                names.push(s.to_cow().map(|c| c.to_string()).unwrap_or_default());
+            }
+        }
+    }
+    names
+}
+
+// ---------------------------------------------------------------------------
+// 描述符 → 节点
+// ---------------------------------------------------------------------------
 
 /// 将单个描述符转换为执行树节点。
 ///
@@ -2387,6 +2551,10 @@ fn build_focused_seq_node(
 
     let mut fields: Vec<FocusedSeqField> = Vec::new();
     let mut focus_idx: Option<usize> = None;
+    // BL-04c：focus 名与 Renamed 成员名均为包装器局部名。
+    let mut focus_locals = vec![focus_name.clone()];
+    focus_locals.extend(collect_local_names(subcons_list));
+    let _locals_guard = LocalsGuard::push(focus_locals);
 
     for sub_desc_bound in subcons_list.iter() {
         // Renamed 包装：含 name + subcon；匿名 subcon：无 name。
@@ -3415,7 +3583,7 @@ fn build_probe_node(
                 e, field_index
             ),
         })?;
-    let into: Option<FieldName> = if into_obj.is_none() {
+    let into: Option<crate::expr::ResolvedRef> = if into_obj.is_none() {
         None
     } else {
         let name: String = compile_str(&into_obj).map_err(|e| ConstructError::Compilation {
@@ -3424,7 +3592,7 @@ fn build_probe_node(
                 e, field_index
             ),
         })?;
-        Some(FieldName::new(py, name))
+        Some(resolve_context_name(py, &name, field_index)?)
     };
 
     // 2. lookahead: None 或 usize。
@@ -3830,8 +3998,7 @@ fn build_checksum_node(
                 ),
             })?;
         BytesSource::ContextBytes {
-            field_idx: 0, // 未使用，保留兼容
-            field_name: bytesfunc_name,
+            source: resolve_context_name(py, &bytesfunc_name, field_index)?,
         }
     };
 
@@ -4116,6 +4283,8 @@ fn build_union_node(
     let mut name_to_index: std::collections::HashMap<String, usize> =
         std::collections::HashMap::new();
     let mut has_expressions = false;
+    // BL-04c：成员名为包装器局部名，进入作用域（候选/分支内按名消费者可见）。
+    let _locals_guard = LocalsGuard::push(collect_local_names(subcons_list));
     for (idx, sub_desc) in subcons_list.iter().enumerate() {
         // 检测 Renamed 包装（type name == "Renamed"，有 name + subcon 属性）。
         let (name_opt, inner_desc) = if sub_desc
@@ -4217,6 +4386,8 @@ fn build_sequence_node(
 
     let mut fields: Vec<SequenceField> = Vec::with_capacity(subcons_list.len());
     let mut has_expressions = false;
+    // BL-04c：成员名为包装器局部名（Renamed）。
+    let _locals_guard = LocalsGuard::push(collect_local_names(subcons_list));
     for sub_desc in subcons_list.iter() {
         let (name_opt, inner_desc, kind) = if sub_desc
             .get_type()
@@ -4609,3 +4780,56 @@ fn parse_expr_ops(ops_obj: &Bound<'_, PyAny>) -> Result<ExprProgram, ConstructEr
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod host_scope_tests {
+    use super::*;
+
+    fn modes(n: usize) -> Vec<FieldMode> {
+        vec![FieldMode::Rw; n]
+    }
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn host_guard_is_raii_and_reentrant() {
+        assert!(current_host_fields().is_none());
+        pyo3::prepare_freethreaded_python();
+        Python::with_gil(|py| {
+            let outer_names = names(&["a", "b"]);
+            let outer = HostGuard::push(&outer_names, &modes(2));
+            // 消费者在字段 1：只能引用更早的字段 0（自身/更后 = 前向引用）。
+            assert!(matches!(
+                resolve_context_name(py, "a", 1),
+                Ok(crate::expr::ResolvedRef::Frame(0))
+            ));
+            assert!(resolve_context_name(py, "b", 1).is_err());
+            // 可重入：内层编译只看到内层表；外层名字在内层不可见。
+            let inner_names = names(&["x"]);
+            let inner = HostGuard::push(&inner_names, &modes(1));
+            assert!(resolve_context_name(py, "b", 0).is_err());
+            // 内层字段 x 对位于其后（index 1）的消费者可见。
+            assert!(matches!(
+                resolve_context_name(py, "x", 1),
+                Ok(crate::expr::ResolvedRef::Frame(0))
+            ));
+            // 内层 locals 与 host 独立：内层 push 的 locals 不影响 host 表。
+            let _lg = LocalsGuard::push(vec!["l".to_string()]);
+            assert!(matches!(
+                resolve_context_name(py, "l", 0),
+                Ok(crate::expr::ResolvedRef::Local(_))
+            ));
+            drop(inner); // 模拟内层 Err 早退（guard Drop）
+            assert!(matches!(
+                resolve_context_name(py, "a", 1),
+                Ok(crate::expr::ResolvedRef::Frame(0))
+            ));
+            drop(_lg);
+            drop(outer);
+            assert!(current_host_fields().is_none());
+            assert!(LOCALS_STACK.with(|s| s.borrow().is_empty()));
+        });
+    }
+}

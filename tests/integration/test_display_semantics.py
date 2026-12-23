@@ -19,7 +19,7 @@
 - Probe：parse/build 打印探针输出（分隔线 + "Probe, path is ..." + 可选
   Stream peek 行 + 可选字段值行）；不消费流位置（后继字段不受影响）。
   into=字段名 → 打印该字段值；lookahead=n → 打印后续 n 字节 hex；
-  引用不存在的字段 → <field ... missing>。
+  引用不存在的字段 → 编译期 CompilationError（BL-04c）。
 - 显示包装字段的实例化默认随 inner 根节点分类（over Int → 必填；
   over Bytes → 可省 None）。
 """
@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from neoconstruct import (
+    CompilationError,
     Byte,
     Bytes,
     Hex,
@@ -224,18 +225,18 @@ class TestProbeSemantics:
         out = capsys.readouterr().out
         assert "Stream peek: 0b0c0d" in out
 
-    def test_probe_into_missing_field_reports_missing(self, capsys):
-        """into=不存在的字段：输出 <field ... missing>（显式缺失提示）。[自然]"""
+    def test_probe_into_missing_field_is_compile_error(self):
+        """BL-04c（FR-EXPR-07）：into=不存在的字段 → 编译期 CompilationError（不再运行期打印 missing）。[有意]"""
 
-        @dataclass
-        class PRM(StructMixin):
-            a: int = field(Byte)
-            p: Any = rfield(Probe(into="no_such_field"))
-            b: int = field(Byte)
+        with pytest.raises(CompilationError) as exc_info:
 
-        PRM.parse(b"\x01\x02")
-        out = capsys.readouterr().out
-        assert "<field no_such_field missing>" in out
+            @dataclass
+            class PRM(StructMixin):
+                a: int = field(Byte)
+                p: Any = rfield(Probe(into="no_such_field"))
+                b: int = field(Byte)
+
+        assert "unresolved context reference 'no_such_field'" in str(exc_info.value)
 
     def test_probe_roundtrip_after_parse(self):
         """round-trip：rfield(Probe()) parse → build 字节稳定（探针 no-op）。[自然]"""
