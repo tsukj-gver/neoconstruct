@@ -29,6 +29,7 @@ from typing import Any
 from neoconstruct import (
     Byte,
     Enum,
+    Int8ub,
     FlagsEnum,
     Mapping,
     MappingError,
@@ -298,3 +299,26 @@ class TestMappingSemantics:
 
         with pytest.raises(TypeError):
             M()
+
+
+def test_enum_parse_fast_path_keeps_label_identity_and_normalizes_keys():
+    """task-148：精确 int 键走 C 级快路径，输出类型/identity 与慢路径一致；非精确键仍归一化。"""
+
+    class MyInt(int):
+        pass
+
+    @dataclass
+    class Pkt(StructMixin):
+        op: Any = field(Enum(Int8ub, READ=1, WRITE=2))
+
+    pkt = Pkt.parse(b"\x01")
+    label = pkt.op
+    assert type(label).__name__ == "EnumIntegerString" and label.intvalue == 1
+    # identity：label 是编译期 decmapping 的同一对象（两次 parse 复用）。
+    assert Pkt.parse(b"\x01").op is label
+    # 非精确 int（int 子类）作为 build 值：经 normalize(EnumValue) 归一化后查表。
+    assert Pkt.build(Pkt(op=label)) == b"\x01"
+    assert Pkt.build(Pkt(op=MyInt(2))) == b"\x02"
+    # 未知整数 fallback：EnumInteger(obj)，int() == 原值。
+    unknown = Pkt.parse(b"\x7f").op
+    assert int(unknown) == 0x7F and type(unknown).__name__ == "EnumInteger"

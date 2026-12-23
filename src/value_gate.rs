@@ -196,14 +196,18 @@ pub fn exact_dict<'a>(obj: &'a Bound<'a, PyAny>) -> Option<&'a Bound<'a, PyDict>
 /// 查找键是否为精确内置标量（int / bool / float / str / bytes / None）：只有这些键
 /// 才允许在 C 级做 dict / frozenset 查找（不触发用户 `__hash__` / `__eq__`）。
 pub fn is_exact_lookup_key(obj: &Bound<'_, PyAny>) -> bool {
-    let py = obj.py();
-    let ty = obj.get_type();
-    ty.is(&PyLong::type_object_bound(py))
-        || ty.is(&PyBool::type_object_bound(py))
-        || ty.is(&PyFloat::type_object_bound(py))
-        || ty.is(&PyString::type_object_bound(py))
-        || ty.is(&PyBytes::type_object_bound(py))
-        || obj.is_none()
+    // C 级精确类型检查（Py*_CheckExact 只比对 tp_type 指针）：热路径（Enum/Mapping
+    // parse 每字段一次）避免 `get_type()` 构造 Bound 与 5 次 `type_object_bound` 查找。
+    // bool 是 int 子类但 PyLong_CheckExact 为假，单独列出；None 用指针比较。
+    let p = obj.as_ptr();
+    unsafe {
+        (pyo3::ffi::PyLong_CheckExact(p) != 0)
+            || (pyo3::ffi::PyBool_Check(p) != 0)
+            || (pyo3::ffi::PyFloat_CheckExact(p) != 0)
+            || (pyo3::ffi::PyUnicode_CheckExact(p) != 0)
+            || (pyo3::ffi::PyBytes_CheckExact(p) != 0)
+            || p == pyo3::ffi::Py_None()
+    }
 }
 
 /// 已归一化对象必须是精确 dict（否则为内部不变量破坏）。

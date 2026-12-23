@@ -31,7 +31,9 @@ use crate::error::ConstructError;
 use crate::nodes::Node;
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
-use crate::value_gate::{dict_lookup, lookup_key, normalize_int_or_none, repr_user};
+use crate::value_gate::{
+    dict_lookup, is_exact_lookup_key, lookup_key, normalize_int_or_none, repr_user,
+};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyType};
 
@@ -113,16 +115,21 @@ impl Construct for EnumNode {
         let obj = self.inner.parse(py, stream, ctx, path)?;
         let obj_bound = obj.bind(py);
         // 查找键归一化（精确内置直接；否则 normalize(EnumValue)），再 C 级查精确表。
-        let key = lookup_key(py, obj_bound, path).map_err(|e| {
-            e.or_else(|e| ConstructError::Mapping {
-                message: format!(
-                    "parsing failed, decmapping lookup raised: {}",
-                    e.mismatch_reason()
-                ),
-                path: path.to_string(),
-            })
-        })?;
-        let label_opt = dict_lookup(py, &self.decmapping, key.bind(py))?;
+        // 热路径：精确内置键直接查表，省去 clone/unbind 与 NormalizeError 大枚举移动。
+        let label_opt = if is_exact_lookup_key(obj_bound) {
+            dict_lookup(py, &self.decmapping, obj_bound)?
+        } else {
+            let key = lookup_key(py, obj_bound, path).map_err(|e| {
+                e.or_else(|e| ConstructError::Mapping {
+                    message: format!(
+                        "parsing failed, decmapping lookup raised: {}",
+                        e.mismatch_reason()
+                    ),
+                    path: path.to_string(),
+                })
+            })?;
+            dict_lookup(py, &self.decmapping, key.bind(py))?
+        };
         match label_opt {
             Some(label) => Ok(label),
             None => {
