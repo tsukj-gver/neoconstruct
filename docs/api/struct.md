@@ -49,9 +49,39 @@ class Msg(StructMixin):
 
 1. **必须使用 `@dataclass`**；字段必须是带类型注解的类体赋值，值为本库的 `field()` / `rfield()` / `wfield()` 返回值。仅写注解、仅写赋值或写普通类属性均不构成二进制字段。缺少 `@dataclass` 时类定义仍成功，但首次 `parse`/`build` 以带原因的 `CompilationError` 拒绝，且类没有生成的 `__init__`/`repr`/`eq`；作为嵌套字段时在外层编译期拒绝。
 2. 字段顺序是 Python 类体注解的声明顺序；`StructMixin` 只收集**本类自身**类体中的声明，不收集基类字段（继承业务结构类会被拒绝，见下文）。
-3. 字段类型注解只供 Python 类型检查/`dataclass` 使用，**不会**在运行时按注解做验证或转换。例如 `payload: bytes` 配 `Bytes(n)` 才决定字节格式。
+3. 字段类型注解只供 Python 类型检查/`dataclass` 使用，**不会**在运行时按注解做验证或转换，也不会在类定义期被检查（`InitVar` 除外）。例如 `payload: bytes` 配 `Bytes(n)` 才决定字节格式；`x: str = field(Int8ub)` 不会因注解被拒，`parse` 仍返回 `int`。建议写法见下文[字段注解写什么](#annotations)；接受范围见 [input-types.md](input-types.md)。
 4. schema 在 `StructMixin.__init_subclass__` 中编译，发生在 `@dataclass` 装饰器执行之前；编译失败会让类定义本身失败（`CompilationError` 等）。
 5. 每个类只编译一次。`_construct_compiled` 是内部的 `CompiledSchema` 对象，不应由用户访问或修改。公开的 `CompiledSchema` 类型不能被直接实例化（`TypeError: No constructor defined`）。
+
+<a id="annotations"></a>
+### 字段注解写什么
+
+注解只服务于静态类型检查与 `@dataclass` 的字段识别；运行期接受范围完全由构造器与值契约决定（[input-types.md](input-types.md)）。建议按下表写，使注解与 `parse` 输出/`build` 输入的实际类型一致：
+
+| 字段的子构造器 | 建议注解 | 说明 |
+|---|---|---|
+| `Int*`/`BitsInteger`/`VarInt`/`ZigZag`/`Byte`/`BytesInteger` | `int` | `bool` 值可 build（→0/1），但 parse 输出是 `int` |
+| `Float*` | `float` | 精确 `int` 可 build，parse 输出 `float` |
+| `Bytes`/`GreedyBytes`/`NullStripped`/`NullTerminated` | `bytes` | bytes-like 可 build，parse 输出精确 `bytes` |
+| `RawCopy(subcon)` | `dict` | build 必须是含 `data` 或 `value` 的 `dict`（bytes-like 直接传入 → `GenericConstructError`）；parse 输出 `dict`（`data`/`value`/`offset1`/`offset2`/`length`） |
+| 字符串族 `CString`/`PaddedString`/`PascalString`/`GreedyString` | `str` | — |
+| `Array`/`GreedyRange`/`Sequence`/`PrefixedArray` | `list` | 可迭代可 build，parse 输出 `list` |
+| `FlagsEnum` | `dict` | parse 输出 `dict[str, bool]` |
+| `Enum` | `str \| int` 或 `Any` | parse 命中 label 返回 `str` 子类、未命中返回 `int` 子类，**不是 Enum 成员**；写 Enum 类名在类型上不正确 |
+| `Mapping`/`Switch`/`Select`/`Union`/`If`/`IfThenElse`/`Peek`/`NamedTuple`/`Hex`/`HexDump` | `Any`（或 `object`） | 输出类型随分支/映射变化，没有单一 Python 类型 |
+| `Const`/`Default`/`Rebuild`/`Computed`/`Tell` | 与其输出值类型一致（通常 `int`） | 值由节点计算或补值；`Const`/`Default` 的非 `None` 实例值会参与比较/编码 |
+| `Padding`/`Pass`/`Terminated`/`Probe`/`Check`/`StopIf`/`Index`/`Element` | `None` 或 `Any` | parse 输出 `None` |
+| `Adapter` 子类 | 回调的领域类型（如 `HexAdapter(Int8ub)` → `str`） | 值由 `_encode`/`_decode` 解释，注解完全由用户定义 |
+| 嵌套 `StructMixin` 子类 | 该类名 | — |
+| `AlignedStruct`/`Timestamp` 宏生成字段 | `Any` | 宏固定写入 `Any` |
+
+三条常见误区：
+
+1. **注解不是契约**：`x: str = field(Int8ub)` 在类定义、`parse`、`build` 三处都不会因注解报错；`parse` 返回 `int`，静态检查器可能标红但运行期不拦。
+2. **`default=None` 不等于可选**：`x: int | None = field(Int8ub, default=None)` 可编译，但 `None` 不是整数字段的合法值，`build` 时报 `FieldValueMissingError`。需要“可省且自动补值”用 `Default(Int8ub, 0)`/`Const`/`Rebuild`，或让 `Select`/`If` 的另一分支为 `Pass`。
+3. **`Enum` 字段的 parse 输出不是 Enum 成员**：`e: Kind = field(Enum(Int8ub, Kind))` 的注解在类型上是错的；`parse` 得到 `'a'`（`str` 子类）或 `1`（`int` 子类），`isinstance(v, Kind)` 为假。
+
+需要运行期精确类型检查时，在无参 `__post_init__`（parse 后调用）或 `Adapter._encode` 中自行断言；库不提供按注解的运行期校验，也没有为此的警告机制。
 
 ### 普通（非二进制）dataclass 字段
 

@@ -146,3 +146,10 @@ parse 直接填充实例，随后**无参**调用 `__post_init__()`；`@dataclas
 - **`Bytes`/`BytesInteger` 是 Python 工厂函数**：`type(Bytes(4)) is BytesDescriptor`，但 `Bytes is BytesDescriptor` 不再成立；调用方式、返回描述符行为与 `__all__` 导出名不变。
 - **越界**：`Int64sb` 等固定宽度整数的超范围值报 `FormatFieldError`（不截断/不 clamp）。
 - 元类级动态属性（元类 `__getattr__`）对协议探测的影响不在支持范围。公共词汇与规则的规范来源见[接口契约设计](../design/interface-contract.md)。
+
+**常见误区**（均为当前行为，不是缺陷；封闭接受范围见 [input-types.md](input-types.md)）：
+
+- **注解不校验**：`x: str = field(Int8ub)` 可编译、可 parse/build，`parse` 返回 `int`；`Enum` 字段写 Enum 类名注解在类型上不正确（parse 输出是 `str`/`int` 子类）。建议写法见 [struct.md](struct.md#annotations)。
+- **`None` 不是可选值**：`field(Int8ub, default=None)` 可编译，但 `build` 时 `None` 报 `FieldValueMissingError`（缺值，不是 Mismatch）；`default=None` 只影响 `__init__` 签名。
+- **`Const` 与 `Bytes` 的 bytes-like 差异**：`Bytes` 字段 build 接受 `bytearray`/`memoryview`/`__bytes__` 对象；`Const(b"\x01", …)` 的 build 比较要求精确内置，`bytearray`/`memoryview` → `ConstError`（int 侧接受 `int` 子类/`IntEnum`/`__index__`，float 侧只接受精确 `float`，归一化后比较）。
+- **`Enum` build 的未知整数直通**：只有未知 label 报 `MappingError`，未知整数按 raw 编码；`Mapping` 对两者都报 `MappingError`。

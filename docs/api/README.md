@@ -17,11 +17,12 @@
 | [errors.md](errors.md) | 异常层次、触发场景、`path` / `message` / `str()`，以及 `CancelParsing` / `ExplicitError` |
 | [macros.md](macros.md) | `AlignedStruct`、`Timestamp`、`HashAlgo` 与用户 Adapter 扩展点 |
 | [compatibility.md](compatibility.md) | 支持/不支持矩阵、对应错误、测试证据和验收基线 |
+| [input-types.md](input-types.md) | 输入类型的封闭接受范围：按构造器族的 exact/conv/opaque/Mismatch 矩阵（运行期值与声明期参数）、表外拒绝、`None` 语义 |
 | [known-issues.md](known-issues.md) | **⚠️ 已知问题（非承诺）**：当前确认的错误透传、异常/Context、VM 等行为偏差；已修复项（声明协议、常量参数、内部类型单源、GC 回收）以 ✅ 标注并附测试证据 |
 
 ### 阅读路径
 
-- **首次使用**：先读本文的[最小示例](#minimal-example)，再读 [struct.md](struct.md) 的声明与默认值规则；查询具体构造器时参考 [descriptors.md](descriptors.md)。
+- **首次使用**：先读本文的[最小示例](#minimal-example)，再读 [struct.md](struct.md) 的声明与默认值规则；查询具体构造器时参考 [descriptors.md](descriptors.md)；关心“什么值能传、什么会被拒”时读 [input-types.md](input-types.md)。
 - **从 construct 2.x 迁移**：先查阅 [compatibility.md](compatibility.md) 的“不支持/不同”表，再核对 [expressions.md](expressions.md) 与 [errors.md](errors.md)。
 - **排查错误**：按异常类查 [errors.md](errors.md)，按 `path` 定位字段/数组下标；不应依赖完整错误文案逐字不变。
 - **维护者/评审**：将 [compatibility.md](compatibility.md) 的矩阵作为验收清单；每条契约都对应测试文件或最小实测。
@@ -64,7 +65,7 @@ assert parsed.start == 0
 当前导出分成以下几类：
 
 1. **声明与结构**：`StructMixin`、`BitStructMixin`、`field`、`rfield`、`wfield`、`Tell`、`Computed`。
-2. **构造器工厂与单例**：`Bytes`、`GreedyBytes`、数值/字符串/位域/数组/流/条件/映射等函数或预定义对象；int/bytes/集合型参数在构造时归一化，不支持的类型在构造器抛 `TypeError`。
+2. **构造器工厂与单例**：`Bytes`、`GreedyBytes`、数值/字符串/位域/数组/流/条件/映射等函数或预定义对象；int/bytes/集合型参数在构造时归一化，不支持的类型在构造器抛 `TypeError`（封闭接受范围见 [input-types.md](input-types.md)）。
 3. **描述符类型**：名称通常以 `Descriptor` 结尾，与同名工厂配对；多数可直接构造，但推荐使用工厂函数；它们仍不能单独 `.parse()` / `.build()`。
 4. **用户 Adapter 扩展点**：`Adapter`、`SymmetricAdapter`、`Validator`、`AdapterDescriptor`。
 5. **宏与辅助类型**：`AlignedStruct`、`Timestamp`、`HashAlgo`。
@@ -94,6 +95,7 @@ assert parsed.start == 0
 - **README 的示例**和本文示例使用 `@dataclass class X(StructMixin)` 形式；`@dataclass` 必须在 `StructMixin` 之后应用，不能省略。
 - **错误文案**用于定位；契约保证的是异常类和 `path` 的基本形态，不是完整的英文/中文措辞。`str(e)` 的格式见 [errors.md](errors.md)。
 - 字段值中的 `None` 与“未提供值”在字段初始化层面可能同义；表达式叶子不接受 `None` / `False`。具体见 [struct.md](struct.md#value-resolution) 的解析/构建表，不应按 dataclass 的常规直觉推断。
+- 字段注解不参与运行期校验或转换；写法建议见 [struct.md](struct.md#annotations)。
 
 ## 文档与测试的关系
 
