@@ -208,7 +208,7 @@ fn bench_all_context_ops() {
         // ------------------------------------------------------------------
         println!("[7] 对比：PyDict hash 查找路径（旧 get_int_by_name 等效）");
         {
-            let ctx = Context::new_root(py).expect("root");
+            let mut ctx = Context::new_root(py).expect("root");
             let key = PyString::new_bound(py, "count").unbind();
             let value = 42i64.into_py(py);
             ctx.set_field("count", value.bind(py)).expect("set");

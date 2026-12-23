@@ -40,6 +40,17 @@ pub type FrameNames = Arc<[Py<PyString>]>;
 /// `expr_values_overflow` 动态槽位，不再截断（旧实现静默丢弃超出的字段）。
 const MAX_INLINE_FIELDS: usize = 16;
 
+/// 局部作用域 / sink 的身份 id（sink 固定为 0；LocalScope 进入时从 `next_scope_id` 取）。
+pub type ScopeId = u64;
+
+/// 一层包装器局部作用域（[`Context::push_locals`]）：`id` 事务去重用，dict 为 owned。
+pub struct LocalScopeEntry {
+    pub(crate) id: ScopeId,
+    pub(crate) dict: Py<PyDict>,
+}
+
+const SINK_SCOPE_ID: ScopeId = 0;
+
 /// 解析/构建上下文。Rust 内部持有 Python dict 引用（按需创建）。
 ///
 /// 字段值存入 `PyDict`（C API `PyDict_SetItem`），同时按编译期字段索引
@@ -149,7 +160,14 @@ pub struct Context<'py> {
     ///
     /// 局部名永不占槽位；`get_field` 先查 locals（内层优先）再查 sink。以 owned
     /// `Py<PyDict>` 持有（build 入口的 `py` 与 `&mut Context<'py>` 生命周期不可统一）。
-    locals: Vec<Py<PyDict>>,
+    locals: Vec<LocalScopeEntry>,
+
+    /// 活跃事务的撤销日志（BL-04b §3.1：`run_transaction` 入口 take/install）。
+    /// `None` = 无事务；所有 mutation 以 `if let Some(log) = &mut self.undo` 记录。
+    undo: Option<UndoLog>,
+
+    /// 下一个局部作用域 id（单调递增；`LocalScopeEntry.id < scope_floor` 判定事务前已存在）。
+    next_scope_id: ScopeId,
 }
 
 // Context 持有 owned `Py<PyAny>` 槽位与 `Bound<PyDict>`；所有引用计数操作在 GIL
@@ -174,6 +192,8 @@ impl<'py> Context<'py> {
             _index: None,
             names: None,
             locals: Vec::new(),
+            undo: None,
+            next_scope_id: 1,
         })
     }
 
@@ -196,6 +216,8 @@ impl<'py> Context<'py> {
             _index: None,
             names: None,
             locals: Vec::new(),
+            undo: None,
+            next_scope_id: 1,
         }
     }
 
@@ -218,6 +240,8 @@ impl<'py> Context<'py> {
             _index: parent._index,
             names: None,
             locals: Vec::new(),
+            undo: None,
+            next_scope_id: 1,
         })
     }
 
@@ -281,6 +305,8 @@ impl<'py> Context<'py> {
             _index: parent._index,
             names: None,
             locals: Vec::new(),
+            undo: None,
+            next_scope_id: 1,
         }
     }
 
@@ -291,6 +317,10 @@ impl<'py> Context<'py> {
     /// 开始一个 frame：owned 槽位（`names.len()` 个）为唯一权威，`sink` 为单向投影
     /// （parse：实例 `__dict__`；build：scratch dict）。
     pub fn begin_frame(&mut self, names: FrameNames, sink: Bound<'py, PyDict>) {
+        debug_assert!(
+            self.undo.is_none(),
+            "begin_frame inside a transaction (§3.1)"
+        );
         let n = names.len();
         self.fields = Some(sink);
         self.names = Some(names);
@@ -301,6 +331,10 @@ impl<'py> Context<'py> {
     /// 开始**无投影 sink** 的 frame（build 侧仅 Adapter 等消费者、无表达式：没有任何
     /// 按名 dict 读取者，sink 只会是纯开销）。槽位为唯一权威；`set_field_at*` 只写槽位。
     pub fn begin_frame_sinkless(&mut self, names: FrameNames) {
+        debug_assert!(
+            self.undo.is_none(),
+            "begin_frame_sinkless inside a transaction (§3.1)"
+        );
         let n = names.len();
         self.fields = None;
         self.names = Some(names);
@@ -335,7 +369,13 @@ impl<'py> Context<'py> {
     ///
     /// 返回的 guard `Deref`/`DerefMut` 到本 `Context`；Drop 时弹出局部 dict。
     pub fn push_locals(&mut self, py: Python<'_>) -> PyResult<LocalScope<'py, '_>> {
-        self.locals.push(PyDict::new_bound(py).unbind());
+        let id = self.next_scope_id;
+        self.next_scope_id += 1;
+        debug_assert!(id != SINK_SCOPE_ID, "scope id 0 is reserved for the sink");
+        self.locals.push(LocalScopeEntry {
+            id,
+            dict: PyDict::new_bound(py).unbind(),
+        });
         Ok(LocalScope {
             ctx: self,
             _py: std::marker::PhantomData,
@@ -349,7 +389,13 @@ impl<'py> Context<'py> {
         value: &Bound<'_, PyAny>,
     ) -> PyResult<()> {
         match self.locals.last() {
-            Some(dict) => dict.bind(name.py()).set_item(name, value),
+            Some(scope) => {
+                let py = name.py();
+                if let Some(log) = &mut self.undo {
+                    log.record_dict(scope.id, scope.dict.bind(py), name, py);
+                }
+                scope.dict.bind(py).set_item(name, value)
+            }
             None => Err(pyo3::exceptions::PyRuntimeError::new_err(
                 "set_local without a local scope",
             )),
@@ -371,6 +417,8 @@ impl<'py> Context<'py> {
             _index: parent._index,
             names: None,
             locals: Vec::new(),
+            undo: None,
+            next_scope_id: 1,
         }
     }
 
@@ -403,8 +451,8 @@ impl<'py> Context<'py> {
                 }
             }
         }
-        for dict in &self.locals {
-            for (k, v) in dict.bind(py).iter() {
+        for scope in &self.locals {
+            for (k, v) in scope.dict.bind(py).iter() {
                 let _ = d.set_item(k, v);
             }
         }
@@ -540,7 +588,13 @@ impl<'py> Context<'py> {
         // expr_values_len == 0 → no-op），再单向投影到 sink（若有）。
         // 继承表达式环境的子 context（旧语义兼容）：槽位是外层快照，本层只写 dict。
         if !self.inherit_expr {
+            self.record_slot_for_undo(idx);
             self.write_expr_slot_bound(idx, value);
+        }
+        if self.undo.is_some() {
+            if let Some(fields) = self.fields.clone() {
+                self.record_sink_for_undo(&fields, name, py);
+            }
         }
         if let Some(fields) = &self.fields {
             fields.set_item(name.bind(py), value)?;
@@ -580,7 +634,13 @@ impl<'py> Context<'py> {
     ) -> PyResult<()> {
         // BL-04a：槽位唯一权威先写，再单向投影（KnownHash 跳过 hash 重算）。
         if !self.inherit_expr {
+            self.record_slot_for_undo(idx);
             self.write_expr_slot_bound(idx, value);
+        }
+        if self.undo.is_some() {
+            if let Some(fields) = self.fields.clone() {
+                self.record_sink_for_undo(&fields, name, py);
+            }
         }
         if let Some(fields) = &self.fields {
             crate::instance::set_item_knownhash(py, fields, name.bind(py), value, hash)?;
@@ -609,6 +669,7 @@ impl<'py> Context<'py> {
     #[inline]
     pub fn set_expr_value_only(&mut self, idx: usize, value: &Bound<'_, PyAny>) {
         // idx >= expr_values_len：write_expr_slot_bound 防御性忽略（不 panic）。
+        self.record_slot_for_undo(idx);
         self.write_expr_slot_bound(idx, value);
     }
 
@@ -623,6 +684,7 @@ impl<'py> Context<'py> {
     #[inline]
     pub fn set_expr_value_py(&mut self, idx: usize, value: &Py<PyAny>, py: Python<'_>) {
         if idx < self.expr_values_len {
+            self.record_slot_for_undo(idx);
             self.write_expr_slot_owned(idx, value.clone_ref(py));
         }
         // idx >= expr_values_len：防御性忽略（不 panic）。
@@ -636,6 +698,11 @@ impl<'py> Context<'py> {
     pub(crate) fn take_expr_value(&mut self, idx: usize) -> Option<Py<PyAny>> {
         if idx >= self.expr_values_len {
             return None;
+        }
+        // take 本身是 mutation（槽位变 None）：事务内首次记录旧值（§3.2）。
+        // record 已 take 出旧值（日志持一份、返回给调用方一份），不得二次 take。
+        if let Some(old) = self.take_record_slot(idx) {
+            return old;
         }
         if idx < MAX_INLINE_FIELDS {
             self.expr_values_buf[idx].take()
@@ -672,9 +739,15 @@ impl<'py> Context<'py> {
     /// 需要表达式看到新值时必须用 [`Context::set_field_at`]。
     ///
     /// 占位 context（`fields = None`）上为无操作。
-    pub fn set_field(&self, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    pub fn set_field(&mut self, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
         match &self.fields {
-            Some(fields) => fields.set_item(name, value),
+            Some(fields) => {
+                let key = PyString::new_bound(value.py(), name);
+                if let Some(log) = &mut self.undo {
+                    log.record_dict(SINK_SCOPE_ID, fields, &key, value.py());
+                }
+                fields.set_item(name, value)
+            }
             None => Ok(()),
         }
     }
@@ -690,8 +763,8 @@ impl<'py> Context<'py> {
         if !self.locals.is_empty() || (self.fields.is_none() && self.names.is_some()) {
             // SAFETY: get_field 仅在持 GIL 的节点 parse/build 路径调用（同 tp_traverse 约定）。
             let py = unsafe { Python::assume_gil_acquired() };
-            for dict in self.locals.iter().rev() {
-                if let Some(v) = dict.bind(py).get_item(name)? {
+            for scope in self.locals.iter().rev() {
+                if let Some(v) = scope.dict.bind(py).get_item(name)? {
                     return Ok(Some(v));
                 }
             }
@@ -921,6 +994,283 @@ impl<'py> Context<'py> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// BL-04b：事务与撤销日志（设计 §3）
+// ---------------------------------------------------------------------------
+
+/// 事务提交策略（设计 §3.1）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TxPolicy {
+    /// Select：Ok → commit；`Err(StopField)` → commit 后传播（D3）；其它 Err → rollback 后传播（D2）。
+    CommitOnOk,
+    /// GreedyRange 迭代：Ok → commit；任何 Err（含 StopField）→ rollback。
+    CommitOnOkRollbackAll,
+    /// Peek：无论 Ok/Err 都 rollback（D4）；StopField 同样 rollback 后传播。
+    AlwaysRollback,
+}
+
+/// [`Context::run_transaction`] 的结果。
+pub struct TxResult<R> {
+    pub value: Result<R, ConstructError>,
+    pub committed: bool,
+}
+
+/// 去重键：槽位索引或 `(scope_id, key)`（key 以对象地址为身份：interned PyString 同名同对象）。
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum UndoKey {
+    Slot(usize),
+    Dict(ScopeId, usize),
+}
+
+enum UndoEntry {
+    /// 槽位旧值（`take` 出的 owned 值，不增引用）。
+    Slot { idx: usize, old: Option<Py<PyAny>> },
+    /// dict 键旧值：`dict` 为 owned clone（scope 已 Drop 时回放按 scope_id 是否活跃跳过）。
+    Dict {
+        scope_id: ScopeId,
+        dict: Py<PyDict>,
+        key: Py<PyString>,
+        old: Option<Py<PyAny>>,
+    },
+}
+
+/// 撤销日志（§3.2）：惰性分配——`new` 零堆分配，首次记录才分配 `entries`。
+struct UndoLog {
+    entries: Vec<UndoEntry>,
+    seen_inline: u64,
+    seen_ext: std::collections::BTreeSet<UndoKey>,
+    saved_index: Option<usize>,
+    /// 事务 begin 时的 `next_scope_id`：id ≥ 此值的 scope 诞生于事务内，其写入不记录。
+    scope_floor: ScopeId,
+}
+
+impl UndoLog {
+    #[inline]
+    fn new(scope_floor: ScopeId, saved_index: Option<usize>) -> Self {
+        Self {
+            entries: Vec::new(),
+            seen_inline: 0,
+            seen_ext: std::collections::BTreeSet::new(),
+            saved_index,
+            scope_floor,
+        }
+    }
+
+    #[inline]
+    fn mark_seen(&mut self, key: UndoKey) -> bool {
+        // 返回 true = 首次（需要记录）。
+        match key {
+            UndoKey::Slot(i) if i < 64 => {
+                let bit = 1u64 << i;
+                if self.seen_inline & bit != 0 {
+                    return false;
+                }
+                self.seen_inline |= bit;
+                true
+            }
+            other => self.seen_ext.insert(other),
+        }
+    }
+
+    /// 返回 true = 首次记录（已入日志）；false = 该 idx 已记录（`old` 被丢弃）。
+    #[inline]
+    fn record_slot(&mut self, idx: usize, old: Option<Py<PyAny>>) -> bool {
+        if self.mark_seen(UndoKey::Slot(idx)) {
+            self.entries.push(UndoEntry::Slot { idx, old });
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 记录 dict 键旧值；事务内诞生的 scope 不记录（§3.2 `scope_floor`）。
+    #[inline]
+    fn record_dict(
+        &mut self,
+        scope_id: ScopeId,
+        dict: &Bound<'_, PyDict>,
+        key: &Bound<'_, PyString>,
+        py: Python<'_>,
+    ) {
+        // sink（scope 0）永不受 scope_floor 过滤；局部 scope 仅事务前已存在的才记录。
+        if scope_id != SINK_SCOPE_ID && scope_id >= self.scope_floor {
+            return;
+        }
+        if !self.mark_seen(UndoKey::Dict(scope_id, key.as_ptr() as usize)) {
+            return;
+        }
+        let old: Option<Py<PyAny>> = match dict.get_item(key) {
+            Ok(Some(v)) => Some(v.unbind()),
+            _ => None,
+        };
+        self.entries.push(UndoEntry::Dict {
+            scope_id,
+            dict: dict.clone().unbind(),
+            key: key.to_owned().unbind(),
+            old,
+        });
+        let _ = py;
+    }
+
+    /// 内层 commit 合并进外层（§3.1）：按时间顺序追加外层尚未记录的 key（保留最早旧值）。
+    fn merge_into(self, outer: &mut UndoLog) {
+        for entry in self.entries {
+            let key = match &entry {
+                UndoEntry::Slot { idx, .. } => UndoKey::Slot(*idx),
+                UndoEntry::Dict { scope_id, key, .. } => {
+                    UndoKey::Dict(*scope_id, key.as_ptr() as usize)
+                }
+            };
+            if outer.mark_seen(key) {
+                outer.entries.push(entry);
+            }
+        }
+    }
+
+    /// 逆序回放。sink（scope 0）直接作用于 owned dict；局部 scope 仅当仍在活动栈中才回放。
+    fn rollback(self, ctx: &mut Context<'_>, py: Python<'_>) {
+        debug_assert!(ctx.undo.is_none());
+        for entry in self.entries.into_iter().rev() {
+            match entry {
+                UndoEntry::Slot { idx, old } => ctx.put_expr_value(idx, old),
+                UndoEntry::Dict {
+                    scope_id,
+                    dict,
+                    key,
+                    old,
+                } => {
+                    let dict_b = dict.bind(py);
+                    let active = if scope_id == SINK_SCOPE_ID {
+                        ctx.fields
+                            .as_ref()
+                            .map(|f| f.as_ptr() == dict_b.as_ptr())
+                            .unwrap_or(false)
+                    } else {
+                        ctx.locals
+                            .iter()
+                            .any(|s| s.id == scope_id && s.dict.as_ptr() == dict_b.as_ptr())
+                    };
+                    if !active {
+                        continue;
+                    }
+                    let key_b = key.bind(py);
+                    match old {
+                        Some(v) => {
+                            let _ = dict_b.set_item(key_b, v.bind(py));
+                        }
+                        None => {
+                            let _ = dict_b.del_item(key_b);
+                        }
+                    }
+                }
+            }
+        }
+        ctx._index = self.saved_index;
+    }
+}
+
+impl<'py> Context<'py> {
+    /// 事务内首次记录槽位旧值并 `take` 出槽位（不增引用）。
+    ///
+    /// 返回 `Some(old)` = 已记录且槽位已清空（调用方**不得**再 take）；`None` = 无事务 /
+    /// 越界 / 该 idx 已记录（槽位保持原值）。
+    #[inline]
+    fn take_record_slot(&mut self, idx: usize) -> Option<Option<Py<PyAny>>> {
+        let log = self.undo.as_mut()?;
+        if idx >= self.expr_values_len {
+            return None;
+        }
+        let old = if idx < MAX_INLINE_FIELDS {
+            self.expr_values_buf[idx].take()
+        } else {
+            self.expr_values_overflow
+                .get_mut(idx - MAX_INLINE_FIELDS)
+                .and_then(Option::take)
+        };
+        // SAFETY: 调用方（节点 parse/build）恒持 GIL；仅用于 clone_ref。
+        let py = unsafe { Python::assume_gil_acquired() };
+        if log.record_slot(idx, old.as_ref().map(|v| v.clone_ref(py))) {
+            Some(old)
+        } else {
+            // 已记录：放回槽位，调用方按常规路径处理。
+            self.put_expr_value(idx, old);
+            None
+        }
+    }
+
+    /// 写路径用：事务内记录旧值（槽位清空，随后由写入填充）；旧值归日志所有。
+    #[inline]
+    fn record_slot_for_undo(&mut self, idx: usize) {
+        drop(self.take_record_slot(idx));
+    }
+
+    #[inline]
+    fn record_sink_for_undo(
+        &mut self,
+        fields: &Bound<'py, PyDict>,
+        name: &Py<PyString>,
+        py: Python<'_>,
+    ) {
+        if let Some(log) = &mut self.undo {
+            log.record_dict(SINK_SCOPE_ID, fields, name.bind(py), py);
+        }
+    }
+
+    /// 事务单一入口（§3.1）：take 外层日志（parked）→ 安装新日志 → `f(self)` → 按策略
+    /// commit（内层日志 merge 进 parked）/ rollback（回放内层日志，parked 原样恢复）。
+    ///
+    /// placeholder / 无 frame：日志恒空，commit/rollback 均 no-op（成本 = 一次 take + 分支）。
+    /// `StopField` 判定显式先于 category（D3）。
+    pub fn run_transaction<R>(
+        &mut self,
+        py: Python<'_>,
+        policy: TxPolicy,
+        f: impl FnOnce(&mut Context<'py>) -> Result<R, ConstructError>,
+    ) -> TxResult<R> {
+        // 无 frame、无局部作用域、无外层日志的 context：任何 mutation 都无处可记
+        // （placeholder 的 set_field_at*/set_expr_value* 为 no-op；set_local 需要 locals；
+        // 嵌套 Struct 用独立 Context）→ 走零开销快路径，只在需要时恢复 `_index`。
+        if !self.has_frame()
+            && self.fields.is_none()
+            && self.locals.is_empty()
+            && self.undo.is_none()
+        {
+            let saved_index = self._index;
+            let value = f(self);
+            let committed = match &value {
+                Ok(_) => !matches!(policy, TxPolicy::AlwaysRollback),
+                Err(ConstructError::StopField { .. }) => matches!(policy, TxPolicy::CommitOnOk),
+                Err(_) => false,
+            };
+            if !committed {
+                self._index = saved_index;
+            }
+            return TxResult { value, committed };
+        }
+        let parked = self.undo.take();
+        self.undo = Some(UndoLog::new(self.next_scope_id, self._index));
+        let value = f(self);
+        let log = self.undo.take().expect("transaction log installed");
+        let committed = match &value {
+            Ok(_) => !matches!(policy, TxPolicy::AlwaysRollback),
+            Err(ConstructError::StopField { .. }) => {
+                matches!(policy, TxPolicy::CommitOnOk)
+            }
+            Err(_) => false,
+        };
+        if committed {
+            if let Some(mut outer) = parked {
+                log.merge_into(&mut outer);
+                self.undo = Some(outer);
+            }
+        } else {
+            log.rollback(self, py);
+            self.undo = parked;
+        }
+        TxResult { value, committed }
+    }
+}
+
 /// 包装器局部作用域 guard（[`Context::push_locals`]）：Deref 到宿主 `Context`，
 /// Drop 弹出最内层局部 dict。
 pub struct LocalScope<'py, 'a> {
@@ -1015,7 +1365,7 @@ mod tests {
     #[test]
     fn placeholder_set_field_is_noop() {
         with_python(|py| {
-            let ctx = Context::placeholder(py);
+            let mut ctx = Context::placeholder(py);
             let value = py.eval_bound("42", None, None).expect("eval 42");
             // set_field 在占位 context 上为无操作，不报错。
             ctx.set_field("count", &value).expect("set_field noop");
@@ -1144,7 +1494,7 @@ mod tests {
     #[test]
     fn set_field_stores_value() {
         with_python(|py| {
-            let ctx = Context::new_root(py).expect("root");
+            let mut ctx = Context::new_root(py).expect("root");
             let value = py.eval_bound("42", None, None).expect("eval 42");
             ctx.set_field("count", &value).expect("set_field");
             assert_eq!(ctx.fields().expect("fields").len(), 1);
@@ -1154,7 +1504,7 @@ mod tests {
     #[test]
     fn get_field_returns_stored_value() {
         with_python(|py| {
-            let ctx = Context::new_root(py).expect("root");
+            let mut ctx = Context::new_root(py).expect("root");
             let value = py.eval_bound("7", None, None).expect("eval 7");
             ctx.set_field("answer", &value).expect("set");
             let retrieved = ctx.get_field("answer").expect("get");
@@ -1176,7 +1526,7 @@ mod tests {
     #[test]
     fn set_field_overrides_existing() {
         with_python(|py| {
-            let ctx = Context::new_root(py).expect("root");
+            let mut ctx = Context::new_root(py).expect("root");
             let v1 = py.eval_bound("1", None, None).expect("eval 1");
             ctx.set_field("x", &v1).expect("set v1");
             let v2 = py.eval_bound("2", None, None).expect("eval 2");
@@ -1191,7 +1541,7 @@ mod tests {
     #[test]
     fn multiple_fields_stored_independently() {
         with_python(|py| {
-            let ctx = Context::new_root(py).expect("root");
+            let mut ctx = Context::new_root(py).expect("root");
             let a = py.eval_bound("10", None, None).expect("eval");
             let b = py.eval_bound("20", None, None).expect("eval");
             let c = py.eval_bound("30", None, None).expect("eval");
@@ -1219,7 +1569,7 @@ mod tests {
     #[test]
     fn child_context_is_independent_from_parent() {
         with_python(|py| {
-            let root = Context::new_root(py).expect("root");
+            let mut root = Context::new_root(py).expect("root");
             let v_root = py.eval_bound("100", None, None).expect("eval");
             root.set_field("parent_only", &v_root).expect("set");
 
@@ -1251,7 +1601,7 @@ mod tests {
     #[test]
     fn set_field_with_unicode_name() {
         with_python(|py| {
-            let ctx = Context::new_root(py).expect("root");
+            let mut ctx = Context::new_root(py).expect("root");
             let value = py.eval_bound("1", None, None).expect("eval");
             ctx.set_field("字段", &value).expect("set unicode");
             assert_eq!(ctx.fields().expect("fields").len(), 1);
@@ -1264,7 +1614,7 @@ mod tests {
     #[test]
     fn set_field_with_empty_name() {
         with_python(|py| {
-            let ctx = Context::new_root(py).expect("root");
+            let mut ctx = Context::new_root(py).expect("root");
             let value = py.eval_bound("0", None, None).expect("eval");
             ctx.set_field("", &value).expect("set empty");
             assert!(ctx.get_field("").expect("get").is_some());
@@ -1970,6 +2320,430 @@ mod tests {
             // 清空槽位：返回的引用是独立 owned 引用，仍可安全读取。
             ctx.init_expr_values(0);
             assert_eq!(field.bind(py).extract::<i64>().expect("extract"), 123);
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// BL-04b：UndoLog / run_transaction（设计 §3.2 覆盖表；T7b/T7c/T9b/T9c/T10/T10b/T24）
+// ---------------------------------------------------------------------------
+#[cfg(test)]
+mod transaction_tests {
+    use super::*;
+    fn with_python<R>(f: impl FnOnce(Python<'_>) -> R) -> R {
+        pyo3::prepare_freethreaded_python();
+        Python::with_gil(f)
+    }
+
+    #[allow(dead_code)]
+    fn _unused(_: &FrameNames) {}
+
+    fn names(py: Python<'_>, n: usize) -> FrameNames {
+        (0..n)
+            .map(|i| PyString::new_bound(py, &format!("f{i}")).unbind())
+            .collect::<Vec<_>>()
+            .into()
+    }
+
+    fn val(py: Python<'_>, v: i64) -> Py<PyAny> {
+        v.into_py(py)
+    }
+
+    fn slot(ctx: &Context<'_>, i: usize) -> Option<i64> {
+        // SAFETY: 测试在 with_gil 内调用。
+        ctx.get_int_at(i, unsafe { Python::assume_gil_acquired() })
+            .ok()
+    }
+
+    fn frame(py: Python<'_>, n: usize) -> Context<'_> {
+        let mut ctx = Context::placeholder(py);
+        ctx.begin_frame_sinkless(names(py, n));
+        ctx
+    }
+
+    #[test]
+    fn placeholder_transaction_is_noop_and_fast_path() {
+        with_python(|py| {
+            let mut ctx = Context::placeholder(py);
+            let tx = ctx.run_transaction(py, TxPolicy::CommitOnOk, |_| Ok::<u8, _>(1));
+            assert!(tx.committed && matches!(&tx.value, Ok(1)));
+            let tx = ctx.run_transaction(
+                py,
+                TxPolicy::AlwaysRollback,
+                |_| -> Result<u8, ConstructError> {
+                    Err(ConstructError::Stream {
+                        message: "x".into(),
+                        path: "root".into(),
+                    })
+                },
+            );
+            assert!(!tx.committed && tx.value.is_err());
+            assert!(ctx.undo.is_none());
+        });
+    }
+
+    #[test]
+    fn slot_rollback_restores_old_and_none() {
+        with_python(|py| {
+            let mut ctx = frame(py, 4);
+            let k0 = PyString::new_bound(py, "f0").unbind();
+            ctx.set_field_at(0, &k0, val(py, 7).bind(py), py)
+                .map_err(crate::error::invariant)
+                .unwrap();
+            let tx = ctx.run_transaction(py, TxPolicy::CommitOnOk, |ctx| {
+                ctx.set_field_at(0, &k0, val(py, 99).bind(py), py)
+                    .map_err(crate::error::invariant)?;
+                ctx.set_field_at(1, &k0, val(py, 1).bind(py), py)
+                    .map_err(crate::error::invariant)?;
+                ctx.set_field_at(0, &k0, val(py, 100).bind(py), py)
+                    .map_err(crate::error::invariant)?; // 同 key 二次：去重
+                Err::<(), _>(ConstructError::Stream {
+                    message: "x".into(),
+                    path: "root".into(),
+                })
+            });
+            assert!(!tx.committed);
+            assert_eq!(slot(&ctx, 0), Some(7));
+            assert_eq!(slot(&ctx, 1), None);
+        });
+    }
+
+    #[test]
+    fn commit_keeps_writes_and_merges_into_outer() {
+        with_python(|py| {
+            let mut ctx = frame(py, 2);
+            let k0 = PyString::new_bound(py, "f0").unbind();
+            ctx.set_field_at(0, &k0, val(py, 1).bind(py), py)
+                .map_err(crate::error::invariant)
+                .unwrap();
+            // 外层事务 → 内层 commit → 外层后续失败 → 回滚到最早旧值（T9b）。
+            let tx = ctx.run_transaction(py, TxPolicy::CommitOnOk, |ctx| {
+                ctx.set_field_at(0, &k0, val(py, 2).bind(py), py)
+                    .map_err(crate::error::invariant)?;
+                let inner = ctx.run_transaction(py, TxPolicy::CommitOnOk, |ctx| {
+                    ctx.set_field_at(0, &k0, val(py, 3).bind(py), py)
+                        .map_err(crate::error::invariant)?;
+                    Ok(())
+                });
+                assert!(inner.committed);
+                assert_eq!(slot(ctx, 0), Some(3));
+                Err::<(), _>(ConstructError::Stream {
+                    message: "x".into(),
+                    path: "root".into(),
+                })
+            });
+            assert!(!tx.committed);
+            assert_eq!(slot(&ctx, 0), Some(1));
+        });
+    }
+
+    #[test]
+    fn three_level_nested_same_slot_rolls_back_to_outermost() {
+        with_python(|py| {
+            let mut ctx = frame(py, 1);
+            let k0 = PyString::new_bound(py, "f0").unbind();
+            ctx.set_field_at(0, &k0, val(py, 1).bind(py), py)
+                .map_err(crate::error::invariant)
+                .unwrap();
+            let tx = ctx.run_transaction(py, TxPolicy::CommitOnOk, |ctx| {
+                ctx.set_field_at(0, &k0, val(py, 2).bind(py), py)
+                    .map_err(crate::error::invariant)?;
+                let mid = ctx.run_transaction(py, TxPolicy::CommitOnOk, |ctx| {
+                    ctx.set_field_at(0, &k0, val(py, 3).bind(py), py)
+                        .map_err(crate::error::invariant)?;
+                    let inner = ctx.run_transaction(py, TxPolicy::CommitOnOk, |ctx| {
+                        ctx.set_field_at(0, &k0, val(py, 4).bind(py), py)
+                            .map_err(crate::error::invariant)?;
+                        Ok(())
+                    });
+                    assert!(inner.committed);
+                    Ok(())
+                });
+                assert!(mid.committed);
+                assert_eq!(slot(ctx, 0), Some(4));
+                Err::<(), _>(ConstructError::Stream {
+                    message: "x".into(),
+                    path: "root".into(),
+                })
+            });
+            assert!(!tx.committed);
+            assert_eq!(slot(&ctx, 0), Some(1));
+        });
+    }
+
+    #[test]
+    fn overflow_slots_roll_back_t10_t10b() {
+        with_python(|py| {
+            let mut ctx = frame(py, 70);
+            let keys: Vec<Py<PyString>> = (0..70)
+                .map(|i| PyString::new_bound(py, &format!("f{i}")).unbind())
+                .collect();
+            for &i in &[17usize, 65] {
+                ctx.set_field_at(i, &keys[i], val(py, 1).bind(py), py)
+                    .map_err(crate::error::invariant)
+                    .unwrap();
+            }
+            let tx = ctx.run_transaction(py, TxPolicy::CommitOnOk, |ctx| {
+                for &i in &[17usize, 65] {
+                    ctx.set_field_at(i, &keys[i], val(py, 9).bind(py), py)
+                        .map_err(crate::error::invariant)?;
+                }
+                Err::<(), _>(ConstructError::Stream {
+                    message: "x".into(),
+                    path: "root".into(),
+                })
+            });
+            assert!(!tx.committed);
+            assert_eq!(slot(&ctx, 17), Some(1));
+            assert_eq!(slot(&ctx, 65), Some(1)); // 位图外 → BTreeSet 路径
+        });
+    }
+
+    #[test]
+    fn take_put_expr_value_recorded() {
+        with_python(|py| {
+            let mut ctx = frame(py, 2);
+            let v = val(py, 5);
+            ctx.set_expr_value_py(0, &v, py);
+            let tx = ctx.run_transaction(py, TxPolicy::CommitOnOk, |ctx| {
+                let old = ctx.take_expr_value(0);
+                ctx.put_expr_value(0, Some(val(py, 6)));
+                let _ = old;
+                ctx.set_expr_value_only(1, val(py, 7).bind(py));
+                Err::<(), _>(ConstructError::Stream {
+                    message: "x".into(),
+                    path: "root".into(),
+                })
+            });
+            assert!(!tx.committed);
+            assert_eq!(slot(&ctx, 0), Some(5));
+            assert_eq!(slot(&ctx, 1), None);
+        });
+    }
+
+    #[test]
+    fn preexisting_scope_recorded_once_in_tx_scopes_not_recorded_t7b_t7c() {
+        with_python(|py| {
+            let a = PyString::new_bound(py, "a").unbind();
+            let b = PyString::new_bound(py, "b").unbind();
+            // T7b：事务前已存在且活跃的 S0（直接压栈，避免 guard 借用冲突）。
+            let mut ctx = frame(py, 1);
+            ctx.locals.push(LocalScopeEntry {
+                id: 7,
+                dict: PyDict::new_bound(py).unbind(),
+            });
+            ctx.next_scope_id = 8;
+            ctx.set_local(a.bind(py), val(py, 1).bind(py)).unwrap(); // S0["a"] = old
+            let tx = ctx.run_transaction(py, TxPolicy::AlwaysRollback, |ctx| {
+                ctx.set_local(a.bind(py), val(py, 4).bind(py)).unwrap(); // S0 首次记录（old）
+                {
+                    let mut s1 = ctx.push_locals(py).unwrap(); // 事务内新生（id 8 ≥ floor）
+                    s1.set_local(b.bind(py), val(py, 2).bind(py)).unwrap();
+                }
+                {
+                    let mut s2 = ctx.push_locals(py).unwrap(); // 同 level 的 S2（id 9）
+                    s2.set_local(b.bind(py), val(py, 3).bind(py)).unwrap();
+                }
+                ctx.set_local(a.bind(py), val(py, 5).bind(py)).unwrap(); // 同 key 去重
+                Ok(())
+            });
+            assert!(!tx.committed);
+            let got = ctx
+                .get_field("a")
+                .unwrap()
+                .unwrap()
+                .extract::<i64>()
+                .unwrap();
+            assert_eq!(got, 1); // 恢复为最早旧值
+            assert!(ctx.get_field("b").unwrap().is_none()); // S1/S2 已随 guard 释放
+            assert_eq!(ctx.locals.len(), 1); // S0 仍在
+            ctx.locals.pop();
+        });
+    }
+
+    #[test]
+    fn tx_only_new_scopes_zero_entries_t7c() {
+        with_python(|py| {
+            let a = PyString::new_bound(py, "a").unbind();
+            let mut ctx = frame(py, 1);
+            let tx = ctx.run_transaction(py, TxPolicy::AlwaysRollback, |ctx| {
+                let mut s1 = ctx.push_locals(py).unwrap();
+                s1.set_local(a.bind(py), val(py, 2).bind(py)).unwrap();
+                drop(s1);
+                Ok(())
+            });
+            assert!(!tx.committed);
+            assert!(ctx.locals.is_empty());
+            assert!(ctx.get_field("a").unwrap().is_none());
+        });
+    }
+
+    #[test]
+    fn index_restored_on_rollback_t24() {
+        with_python(|py| {
+            let mut ctx = frame(py, 1);
+            ctx.set_index(3);
+            let tx = ctx.run_transaction(py, TxPolicy::CommitOnOk, |ctx| {
+                ctx.set_index(9);
+                Err::<(), _>(ConstructError::Stream {
+                    message: "x".into(),
+                    path: "root".into(),
+                })
+            });
+            assert!(!tx.committed);
+            assert_eq!(ctx.index(), Some(3));
+            let tx = ctx.run_transaction(py, TxPolicy::CommitOnOk, |ctx| {
+                ctx.set_index(11);
+                Ok(())
+            });
+            assert!(tx.committed);
+            assert_eq!(ctx.index(), Some(11));
+        });
+    }
+
+    #[test]
+    fn stopfield_policy_matrix() {
+        with_python(|py| {
+            let stop = || ConstructError::StopField {
+                path: "root".into(),
+            };
+            for (policy, expect_commit) in [
+                (TxPolicy::CommitOnOk, true),
+                (TxPolicy::CommitOnOkRollbackAll, false),
+                (TxPolicy::AlwaysRollback, false),
+            ] {
+                let mut ctx = frame(py, 1);
+                let k0 = PyString::new_bound(py, "f0").unbind();
+                let tx = ctx.run_transaction(py, policy, |ctx| {
+                    ctx.set_field_at(0, &k0, val(py, 1).bind(py), py)
+                        .map_err(crate::error::invariant)?;
+                    Err::<(), _>(stop())
+                });
+                assert_eq!(tx.committed, expect_commit);
+                assert_eq!(slot(&ctx, 0), if expect_commit { Some(1) } else { None });
+            }
+            // AlwaysRollback：Ok 也回滚（D4）。
+            let mut ctx = frame(py, 1);
+            let k0 = PyString::new_bound(py, "f0").unbind();
+            let tx = ctx.run_transaction(py, TxPolicy::AlwaysRollback, |ctx| {
+                ctx.set_field_at(0, &k0, val(py, 1).bind(py), py)
+                    .map_err(crate::error::invariant)?;
+                Ok(())
+            });
+            assert!(!tx.committed);
+            assert_eq!(slot(&ctx, 0), None);
+        });
+    }
+
+    #[test]
+    fn take_expr_value_in_transaction_returns_old_and_commit_keeps_new() {
+        with_python(|py| {
+            let mut ctx = frame(py, 2);
+            ctx.set_expr_value_py(0, &val(py, 5), py);
+            let tx = ctx.run_transaction(py, TxPolicy::CommitOnOk, |ctx| {
+                let old = ctx.take_expr_value(0);
+                assert_eq!(
+                    old.as_ref().and_then(|v| v.bind(py).extract::<i64>().ok()),
+                    Some(5)
+                );
+                ctx.put_expr_value(0, Some(val(py, 6)));
+                assert_eq!(slot(ctx, 0), Some(6));
+                Ok(())
+            });
+            assert!(tx.committed);
+            assert_eq!(slot(&ctx, 0), Some(6)); // 提交后槽位为新值（不再丢失）
+        });
+    }
+
+    #[test]
+    fn take_expr_value_in_transaction_rollback_restores_old() {
+        with_python(|py| {
+            let mut ctx = frame(py, 2);
+            ctx.set_expr_value_py(0, &val(py, 5), py);
+            let tx = ctx.run_transaction(py, TxPolicy::CommitOnOk, |ctx| {
+                let _old = ctx.take_expr_value(0);
+                ctx.put_expr_value(0, Some(val(py, 6)));
+                Err::<(), _>(ConstructError::Stream {
+                    message: "x".into(),
+                    path: "root".into(),
+                })
+            });
+            assert!(!tx.committed);
+            assert_eq!(slot(&ctx, 0), Some(5));
+        });
+    }
+
+    #[test]
+    fn sink_writes_roll_back_with_begin_frame_sink() {
+        with_python(|py| {
+            // 带 sink 的 frame：set_field_at / set_field 的 sink 写入必须进日志并回滚。
+            let sink = PyDict::new_bound(py);
+            let mut ctx = Context::placeholder(py);
+            ctx.begin_frame(names(py, 2), sink.clone());
+            let k0 = PyString::new_bound(py, "f0").unbind();
+            ctx.set_field_at(0, &k0, val(py, 1).bind(py), py).unwrap();
+            assert_eq!(
+                sink.get_item("f0")
+                    .unwrap()
+                    .unwrap()
+                    .extract::<i64>()
+                    .unwrap(),
+                1
+            );
+            let tx = ctx.run_transaction(py, TxPolicy::AlwaysRollback, |ctx| {
+                ctx.set_field_at(0, &k0, val(py, 9).bind(py), py)
+                    .map_err(crate::error::invariant)?;
+                ctx.set_field("f1", val(py, 8).bind(py))
+                    .map_err(crate::error::invariant)?;
+                Ok(())
+            });
+            assert!(!tx.committed);
+            assert_eq!(slot(&ctx, 0), Some(1));
+            assert_eq!(
+                sink.get_item("f0")
+                    .unwrap()
+                    .unwrap()
+                    .extract::<i64>()
+                    .unwrap(),
+                1
+            );
+            assert!(sink.get_item("f1").unwrap().is_none()); // 事务前不存在的键被删除
+        });
+    }
+
+    #[test]
+    fn new_root_without_frame_rolls_back_sink_writes() {
+        with_python(|py| {
+            // Context::new_root：fields=Some 但未 begin_frame（expr_values_len=0）→ 不得走快路径。
+            let mut ctx = Context::new_root(py).unwrap();
+            ctx.set_field("a", val(py, 1).bind(py)).unwrap();
+            let tx = ctx.run_transaction(py, TxPolicy::AlwaysRollback, |ctx| {
+                ctx.set_field("a", val(py, 2).bind(py))
+                    .map_err(crate::error::invariant)?;
+                ctx.set_field("b", val(py, 3).bind(py))
+                    .map_err(crate::error::invariant)?;
+                Ok(())
+            });
+            assert!(!tx.committed);
+            let f = ctx.fields().unwrap();
+            assert_eq!(
+                f.get_item("a").unwrap().unwrap().extract::<i64>().unwrap(),
+                1
+            );
+            assert!(f.get_item("b").unwrap().is_none());
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "inside a transaction")]
+    #[cfg(debug_assertions)]
+    fn begin_frame_inside_transaction_is_forbidden() {
+        with_python(|py| {
+            let mut ctx = Context::placeholder(py);
+            let _ = ctx.run_transaction(py, TxPolicy::CommitOnOk, |ctx| {
+                ctx.begin_frame_sinkless(names(py, 1));
+                Ok::<(), _>(())
+            });
         });
     }
 }

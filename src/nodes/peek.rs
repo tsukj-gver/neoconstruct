@@ -18,6 +18,7 @@
 
 use crate::call_user::ErrorCategory;
 use crate::context::Context;
+use crate::context::TxPolicy;
 use crate::error::ConstructError;
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
@@ -79,14 +80,22 @@ impl Construct for PeekNode {
         path: &mut Path,
     ) -> Result<Py<PyAny>, ConstructError> {
         let fallback = stream.tell();
-        let result = self.inner.parse(py, stream, ctx, path);
+        // BL-04b：Peek 无副作用——context 事务 AlwaysRollback（D4：成功也回滚；StopField 回滚后传播）。
+        let tx = ctx.run_transaction(py, TxPolicy::AlwaysRollback, |ctx| {
+            self.inner.parse(py, stream, ctx, path)
+        });
         // 无论成功/失败，最终都 seek 回 fallback（对齐 Python finally）
         let seek_outcome = stream.seek(fallback, path);
-        match result {
+        match tx.value {
             Ok(value) => {
                 // seek 自身失败转 Err（优先于已成功的 parse 结果）
                 seek_outcome?;
                 Ok(value)
+            }
+            // StopField：哨兵不是“候选不匹配”，不吞；回滚后原样传播（T13b）。
+            Err(e) if matches!(e, ConstructError::StopField { .. }) => {
+                seek_outcome?;
+                Err(e)
             }
             Err(e) => {
                 // seek 失败优先上报（即使原错误被吞）

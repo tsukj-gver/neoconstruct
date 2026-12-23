@@ -35,6 +35,7 @@
 
 use crate::call_user::ErrorCategory;
 use crate::context::Context;
+use crate::context::TxPolicy;
 use crate::error::ConstructError;
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
@@ -134,15 +135,25 @@ impl Construct for SelectNode {
     ) -> Result<Py<PyAny>, ConstructError> {
         for sub in &self.subcons {
             let fallback = stream.tell();
-            match sub.parse(py, stream, ctx, path) {
+            // BL-04b：候选 = 事务（CommitOnOk）。Ok → commit；StopField → commit 后传播（D3，
+            // 显式先于 category：StopField 属 DataMismatch）；DataMismatch → seek + rollback 继续；
+            // 其它 → seek + rollback 后传播（D2）。
+            let tx = ctx.run_transaction(py, TxPolicy::CommitOnOk, |ctx| {
+                sub.parse(py, stream, ctx, path)
+            });
+            match tx.value {
                 Ok(obj) => return Ok(obj),
+                Err(e) if matches!(e, ConstructError::StopField { .. }) => return Err(e),
                 Err(e) if e.category() == ErrorCategory::DataMismatch => {
                     // 唯一可重试类别：seek 回 fallback，继续尝试下一个；候选错误丢弃。
                     // seek 失败也忽略（与 Python except Exception 一致）。
                     let _ = stream.seek(fallback, path);
                 }
                 // Program / Control / Host / User：不吞不重试，原样传播。
-                Err(e) => return Err(e),
+                Err(e) => {
+                    let _ = stream.seek(fallback, path);
+                    return Err(e);
+                }
             }
         }
         Err(select_error("no subconstruct matched".to_string(), path))
@@ -157,14 +168,18 @@ impl Construct for SelectNode {
         path: &mut Path,
     ) -> Result<(), ConstructError> {
         for sub in &self.subcons {
-            // 在临时 BuildStream 上尝试（与 PrefixedArray build 同模式）。
+            // 在临时 BuildStream 上尝试（与 PrefixedArray build 同模式）；候选 = 事务（BL-04b）。
             let mut temp_stream = BuildStream::new();
-            match sub.build(py, obj, &mut temp_stream, ctx, path) {
+            let tx = ctx.run_transaction(py, TxPolicy::CommitOnOk, |ctx| {
+                sub.build(py, obj, &mut temp_stream, ctx, path)
+            });
+            match tx.value {
                 Ok(()) => {
                     // 成功：把 temp 字节写到主 stream。
                     stream.write(temp_stream.as_bytes());
                     return Ok(());
                 }
+                Err(e) if matches!(e, ConstructError::StopField { .. }) => return Err(e),
                 Err(e) if e.category() == ErrorCategory::DataMismatch => {
                     // 唯一可重试类别：丢弃 temp 与候选错误，继续尝试。
                 }

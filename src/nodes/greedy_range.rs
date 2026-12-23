@@ -31,6 +31,7 @@
 use super::{PyTraverseError, PyVisit};
 use crate::call_user::ErrorCategory;
 use crate::context::Context;
+use crate::context::TxPolicy;
 use crate::error::ConstructError;
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
@@ -143,7 +144,12 @@ impl super::Construct for GreedyRangeNode {
             ctx.set_index(i);
             // lazy path：成功路径不调 path.push_index/pop。
             //
-            match self.inner.parse(py, stream, ctx, path) {
+            // BL-04b：每迭代 = 事务（CommitOnOkRollbackAll）：Ok → commit；任何 Err（含
+            // StopField）→ 回滚本迭代（终止迭代不算成功元素）。
+            let tx = ctx.run_transaction(py, TxPolicy::CommitOnOkRollbackAll, |ctx| {
+                self.inner.parse(py, stream, ctx, path)
+            });
+            match tx.value {
                 Ok(elem) => {
                     if !self.discard {
                         elems.push(elem);
@@ -204,9 +210,12 @@ impl super::Construct for GreedyRangeNode {
 
         for (i, elem) in items.into_iter().enumerate() {
             ctx.set_index(i);
-            // lazy path：成功路径不调 path.push_index/pop。
+            // lazy path：成功路径不调 path.push_index/pop。每迭代 = 事务（BL-04b）。
             let elem_bound = elem.bind(py);
-            match self.inner.build(py, elem_bound, stream, ctx, path) {
+            let tx = ctx.run_transaction(py, TxPolicy::CommitOnOkRollbackAll, |ctx| {
+                self.inner.build(py, elem_bound, stream, ctx, path)
+            });
+            match tx.value {
                 Ok(()) => {}
                 Err(ConstructError::StopField { .. }) => {
                     // StopIf 触发：停止后续元素构建（对齐 Python L2627-2628）。
