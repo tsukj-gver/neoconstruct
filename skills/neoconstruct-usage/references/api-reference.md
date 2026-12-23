@@ -4,7 +4,7 @@
 
 本文按当前仓库的公开 API 整理。用户入口是 `@dataclass` 的 `StructMixin` 子类：`Cls.parse(data)` / `instance.build()`。**多数描述符对象本身没有 `.parse()`/`.build()`**（`Adapter` 只在其 subcon 自身有这两个方法时可独立调用）；请把它们放进 Struct 字段，不要照搬 Python construct 的独立描述符调用。
 
-> **⚠️ 当前已知问题（非承诺）**：表达式在 `Enum`/`FlagsEnum`/`Mapping`/`OneOf`/`NoneOf`/`NamedTuple` 的 inner 丢失、Context 快照与不回滚、VM 32 槽仅在运行期报错等见仓库 [docs/api/known-issues.md](../../../docs/api/known-issues.md)（已修复项以 ✅ 标注）。这份速查以常规可用路径为主，遇到边界先核对那里。
+> **⚠️ 当前已知问题（非承诺）**：表达式在 `Enum`/`FlagsEnum`/`Mapping`/`OneOf`/`NoneOf`/`NamedTuple` 的 inner 丢失、VM 32 槽仅在运行期报错等见仓库 [docs/api/known-issues.md](../../../docs/api/known-issues.md)（已修复项以 ✅ 标注）。这份速查以常规可用路径为主，遇到边界先核对那里。
 
 ## 1. 声明结构：字段模式与值语义
 
@@ -57,7 +57,7 @@ class P(StructMixin):
 - 嵌套 `StructMixin` 子类有独立上下文：不能在子类字段表达式里引用外层字段，也不能在外层写 `Computed(child.field)`。变通：把字段提升到同层、在外层做可表达的计算，或 parse 后再用 Python 属性访问（跨层重建标识符等）。
 - 常规表达式消费者可以嵌套在 `Prefixed` / `PrefixedArray` / `Bitwise` / `Hex` / `Sequence` / `Union` 分支 / `FocusedSeq` 内；`Select` 只有单个同名消费者时可用，`Select(Bytes(a), Bytes(b))` 因两个 `length` 冲突而编译失败。**⚠️ `Enum` / `FlagsEnum` / `Mapping` / `OneOf` / `NoneOf` / `NamedTuple` 的 inner 当前会丢失表达式程序**（`Enum(Bytes(n))` 会报误导性的“no expression program”）。`Union(parsefrom=...)` 只接受 `None`/非负 int/命名 str，不接受表达式。详见 [docs/api/known-issues.md](../../../docs/api/known-issues.md#expr-forwarding)。
 - **⚠️ 深度限制**：表达式 VM 固定 32 槽且只在运行期检查；很深的嵌套表达式可能类创建成功、首次求值才 `GenericConstructError`。
-- **⚠️ Context 不是可写字段视图**：Adapter 可能收到 `None`、parse 时的实例 `__dict__` 或 build 时的独立 dict；回调里改 `context["x"]` 不会更新后续表达式读取的快照；`Select` 失败候选的 context 修改不回滚。包装器子上下文里 `Probe(into=...)` / `Checksum(bytesfunc=...)` 按名看不到外层字段，但表达式槽位可以。详见 [docs/api/known-issues.md](../../../docs/api/known-issues.md#context)。
+- **Context 是只读快照**：Adapter 在所有路径收到同一形态的只读 `MappingProxyType`（`neoconstruct.ContextView`，从不为 `None`）；`context["x"] = ...` 抛 `TypeError`（不要用它传状态）。`Select`/`Peek`/`GreedyRange` 候选失败会回滚 Context 副作用。`Probe(into=...)` / `Checksum(bytesfunc=...)` 的字段名在编译期解析：缺失、歧义、前向、WO → `CompilationError`；嵌套 Struct 字段不能跨层按名引用。详见 [docs/api/known-issues.md](../../../docs/api/known-issues.md#context)。
 - 接受字段表达式的参数通常拒绝 Python lambda/callable：`Switch` key、`If`/`IfThenElse` 条件、`RepeatUntil` 终止式、`ProcessXor` pad 等。需要任意 Python 逻辑时使用 `Adapter`、`Validator` 或（Checksum 的）Python `hashfunc`；它们会走 Python 回调。
 - `Switch` 的 key 可以直接是 `x + 1` 这样的表达式；`Computed` 预计算仍可复用结果或提高可读性，但不再是复杂 key 的硬性要求。
 - `field(..., context=...)` 的 context 注入当前会被编译期明确拒绝，不属于可用的跨层机制。
@@ -151,7 +151,7 @@ class P(StructMixin):
 | `RawCopy(subcon)` | parse 返回记录原始字节的 dict（包含 `data`）；不要当普通 bytes 字段用。 |
 | `Subconstruct(subcon)` | 纯转发包装。 |
 | `Hex(subcon)` / `HexDump(subcon)` | 解析结果的 Hex / HexDump 显示包装（分别面向数值/字节等，具体显示类型见当前实现）。 |
-| `Probe(into=None, lookahead=None)` | 调试探针：向 stdout 打印 path/context（这是文档化行为）；`into` 是字段名（不是 callable），`lookahead=n` 额外打印后 n 字节；不消费流。**在包装器子上下文中，按名看不到外层字段**（打印 missing），表达式槽位却可读外层。 |
+| `Probe(into=None, lookahead=None)` | 调试探针：向 stdout 打印 path/context（这是文档化行为）；`into` 是字段名（不是 callable），`lookahead=n` 额外打印后 n 字节；不消费流。`into` 字段名在编译期解析（可引用宿主前序字段与当前包装器局部字段；缺失/歧义/前向/WO → `CompilationError`）；不带 `into` 时打印只读上下文快照。 |
 | `Pass` | singleton；不写字节、parse 结果 None（数组/条件中的空分支）。 |
 | `Terminated` | singleton；断言当前流已到 EOF，否则 `TerminatedError`。 |
 | `Tell()` | 当前流位置；用 `rfield(Tell())` 记录。 |
@@ -174,7 +174,7 @@ class P(StructMixin):
 | `If(condfunc, subcon)` | macro：`IfThenElse(condfunc, subcon, Pass)`；条件假时字段值为 None。 |
 | `IfThenElse(condfunc, thensubcon, elsesubcon)` | 双分支；`condfunc` 可为常量 bool 或前序字段表达式。 |
 | `Switch(keyfunc, cases, default=None)` | 多分支；`keyfunc` 可为 int/bool 常量或前序字段表达式，**不接受 callable**。`cases` 是 `{int: subcon}`。`default=None` 表示内部用 `Pass`；可显式传 `default=GreedyBytes` 等。未命中的 Pass 分支 parse 得 None、不消费字节，放在 `Prefixed` 等子流内时要确保剩余字节可处理。 |
-| `Select(*subcons)` | 按顺序尝试，首个成功者胜出；全部候选以 DataMismatch 失败时抛只含 base message（`no subconstruct matched`）与 `path` 的 `SelectError`（默认不保留候选链，无 `candidates` 属性）。`ExplicitError`/`CancelParsing`（含子类）、普通异常、程序错误、BaseException 都透传，不被当作候选失败吞掉。失败候选不回滚 context。多个不同同名表达式参数会编译失败（如 `Select(Bytes(a), Bytes(b))`）。 |
+| `Select(*subcons)` | 按顺序尝试，首个成功者胜出；全部候选以 DataMismatch 失败时抛只含 base message（`no subconstruct matched`）与 `path` 的 `SelectError`（默认不保留候选链，无 `candidates` 属性）。`ExplicitError`/`CancelParsing`（含子类）、普通异常、程序错误、BaseException 都透传，不被当作候选失败吞掉。失败候选回滚流与 Context 副作用。多个不同同名表达式参数会编译失败（如 `Select(Bytes(a), Bytes(b))`）。 |
 | `FocusedSeq(parsebuildfrom, *subcons)` | 聚焦字段序列：parse 返回焦点字段值（不是整个 dict/对象），build 接受单个焦点值。焦点字段用 `Renamed("焦点名", subcon)`；非焦点字段 build 时不带值（常用 `Pass` 占位）。`parsebuildfrom` 必须是 str，不接受 lambda。 |
 
 ### 流、长度前缀与地址
@@ -203,7 +203,7 @@ StreamRange 的起止必须在该 checksum 字段构建之前已写入流；位�
 | `ProcessXor(padfunc, subcon)` | 读取 inner 字节后 XOR（对合，parse/build 同变换）；`padfunc` 可为 int、bytes 或前序字段表达式，不接受 callable。bytes pad 会循环使用。 |
 | `ProcessRotateLeft(amount, group, subcon)` | 按 `amount` 位、`group` 字节组旋转；`amount` 可为表达式；group/amount 非法或长度不对齐时 `RotationError`。 |
 | `Timestamp(subcon, unit, epoch)` | 时间戳宏。`unit` 是每 tick 秒数（如 `1.0` 秒、`0.001` 毫秒）或 `"msdos"`；`epoch` 是年份 int、Arrow 实例或 `"msdos"`。需要可选依赖 `arrow`（`pip install 'neoconstruct[timestamp]'`）。**⚠️ msdos 模式当前只可 parse，build 会报 `FieldValueMissingError`**，未见自动化覆盖。 |
-| `Adapter(subcon)` | 用户继承并实现 `_decode(self, obj, context, path)` / `_encode(...)`；嵌入字段时走 Python 回调，适合任意自定义转换。独立 `adapter.parse/build` 要求 subcon 自身有 `.parse`/`.build`，原子描述符请放进 Struct 使用。**两条路径语义不同**：嵌入时 context 可能为 `None`/实例 dict/独立 dict，普通异常被包成 `GenericConstructError`（`__cause__` 为原异常，`call_site` 为 `adapter_decode`/`adapter_encode`）；`ExplicitError`/`CancelParsing`（含子类）保控制流语义，KBI/SystemExit 原样传播。 |
+| `Adapter(subcon)` | 用户继承并实现 `_decode(self, obj, context, path)` / `_encode(...)`；嵌入字段时走 Python 回调，适合任意自定义转换。独立 `adapter.parse/build` 要求 subcon 自身有 `.parse`/`.build`，原子描述符请放进 Struct 使用。**两条路径语义不同**：嵌入时 context 为只读 `MappingProxyType` 快照（写入抛 `TypeError`），普通异常被包成 `GenericConstructError`（`__cause__` 为原异常，`call_site` 为 `adapter_decode`/`adapter_encode`）；`ExplicitError`/`CancelParsing`（含子类）保控制流语义，KBI/SystemExit 原样传播。 |
 | `SymmetricAdapter(subcon)` | 只实现 `_decode`，`_encode` 复用同一变换（用于对合/对称转换）。 |
 | `Validator(subcon)` | 继承 `SymmetricAdapter`，实现 `_validate(...)->bool`；返回假时 `_decode` 直接抛 `ValidationError`，但**嵌入 Struct 字段时该异常会被回调边界包成 `GenericConstructError`**（捕获时可用 `ConstructError` 基类）。要纯表达式校验用 `Check`。 |
 

@@ -114,7 +114,7 @@ ConstructError(message="", path=None)
 - 三个容错节点只把 **DataMismatch**（数据/类型不匹配，含输入类型不支持的 Mismatch）当作候选失败：`Select` 回退并尝试下一候选，`Peek` 返回 `None`，`GreedyRange` 回退并正常结束。
 - Program/Control/Host/User 类错误不作为候选失败，直接传播。
 - `Select` 全部候选以 DataMismatch 失败时抛 `SelectError`：`SelectError` 只保证 base `message`（parse `no subconstruct matched`；build `no subconstruct matched: <obj>`）、`path` 与 DataMismatch 类别；**默认不保留候选链，没有 `candidates` 属性**。
-- 失败候选对 context 的修改不回滚（仍是已知限制，见 [known-issues.md](known-issues.md#context)）。
+- 候选失败（含 Control/Host/User/Program 传播前）回滚本候选的流位置与 Context 副作用；Adapter 回调写只读 `context` 抛 `TypeError`（User 类，`call_site` 为该回调站点）。见 [known-issues.md](known-issues.md#context)。
 
 ### `StopFieldError` 与 `StopIf`
 

@@ -121,7 +121,7 @@ assert Packet(value="0x10").build() == b"\x10"
 | `SymmetricAdapter` | 只实现 `_decode` | `_encode` 直接调用同一个 `_decode`；仅适用于变换对正反向都成立的场景 |
 | `Validator` | 实现 `_validate(self, obj, context, path) -> bool` | 继承 `SymmetricAdapter`；`_decode` 调用 `_validate`，返回假时抛 `ValidationError`，返回 `obj`；build 也走同一个校验。未实现时 `NotImplementedError`。**嵌入 Struct 字段时**，回调边界会把 `ValidationError` 包装成 `GenericConstructError`（实测；消息内仍保留原始 ValidationError/原因）；直接调用 `_decode` 才直接得到 `ValidationError` |
 
-- `context` 不是固定的“字段字典”：当前嵌入 Struct 时可能是 **`None`**（无表达式程序）、parse 时是实例的 **`__dict__` 本身**、build 时是**独立 dict**；独立调用时是 `dict(kw)`。表达式读 owned 快照：在回调中修改 `context["x"]` 不会更新后续表达式；`Select` 失败候选的修改不会回滚。详见 [known-issues.md](known-issues.md#context)。
+- `context` 是只读 `MappingProxyType` 快照（`neoconstruct.ContextView`）：嵌入 Struct 时所有路径形态一致且不为 `None`；独立调用时是 `dict(kw)`。在回调中写入 `context["x"]` 抛 `TypeError`（经回调边界分类为 User）；表达式读 owned 槽位，不受回调影响。详见 [known-issues.md](known-issues.md#context)。
 - `path` 是错误追踪路径字符串（独立 `Adapter.parse` 为 `"<root>"`）。
 - `Adapter.__init__` 只要求 `subcon` 非 `None`（否则 `TypeError`）；不保证它是合法描述符，实际错误延迟到类编译或运行期。
 - 普通 `Adapter` 子类可直接作为 `field(MyAdapter(Int8ub))` 的 `subcon`；**无需**修改 `__name__` 或继承 `AdapterDescriptor`（旧源码注释中“按 type name 识别”的说法不代表当前行为，测试中的自定义 Adapter 已验证可用）。

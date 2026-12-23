@@ -18,6 +18,7 @@
 | `wfield` | `wfield(subcon, *, default=<省略>, context=None)` | 字段描述符（WO） | parse 消费但不存入实例/不进入表达式 context；表达式不能引用 | [模式](struct.md#modes) |
 | `Tell` | `Tell()` | `TellDescriptor`；parse → 当前位置 int | 通常 `rfield(Tell())`；build 不写字节 | [结构与字段](struct.md#value-resolution) |
 | `Computed` | `Computed(expr)` | `ComputedDescriptor`；parse → 求值 int | 只接受整数表达式/整数，不接受 callable；build 不写字节；可作 RO | [表达式](expressions.md#model) |
+| `ContextView` | `type(context)`；`types.MappingProxyType` 的公开别名 | Adapter 回调收到的只读上下文快照类型 | 四路径形态一致、从不为 `None`；写入抛 `TypeError`（User）；不是稳定可写接口 | [上下文](expressions.md#context) |
 | `CompiledSchema` | 编译产物类型，不能直接调用构造 | `_construct_compiled` 的内部类型 | **高级/实验**；无公共构造函数；用户不应直接使用 `_parse_raw`/`_build_raw`（仅持有 schema 而类已回收时抛 `UnresolvedReferenceError`） | [结构与字段](struct.md#declaration) |
 
 <a id="numbers"></a>
@@ -91,7 +92,7 @@
 | 名称 | 签名 / 形态 | 返回 / 取值 | 关键约束 | 详述 |
 |---|---|---|---|---|
 | `Subconstruct` / `SubconstructDescriptor` | `Subconstruct(subcon)` / `SubconstructDescriptor(subcon)` | 描述符；parse → 内部结果 | 纯透传包装；无转换 | [包装器](descriptors.md#value-control) |
-| `Peek` / `PeekDescriptor` | `Peek(subcon)` / `PeekDescriptor(subcon)` | 描述符；parse → 子结果或 `None` | 恢复流位置；DataMismatch 失败返回 `None`；Explicit/Cancel（含子类）、User/Program/Host 类透传；build 无字节 | [包装器](descriptors.md#value-control) |
+| `Peek` / `PeekDescriptor` | `Peek(subcon)` / `PeekDescriptor(subcon)` | 描述符；parse → 子结果或 `None` | 恢复流位置与 Context 副作用（成功亦回滚）；DataMismatch 失败返回 `None`；不吞 `StopField`；Explicit/Cancel（含子类）、User/Program/Host 类透传；build 无字节 | [包装器](descriptors.md#value-control) |
 | `RawCopy` / `RawCopyDescriptor` | `RawCopy(subcon)` / `RawCopyDescriptor(subcon)` | 描述符；parse → `{"data","value","offset1","offset2","length"}` | build 接受含 `data`（优先）或 `value` 的 dict；都没有 → `GenericConstructError`；不回填 dict | [包装器](descriptors.md#value-control) |
 | `Rebuild` / `RebuildDescriptor` | `Rebuild(subcon, func)` / `RebuildDescriptor(subcon, func)` | 描述符；parse → 内部结果 | build 忽略实例值并重算 `func`；只接受整数表达式/常量，不接受 callable | [包装器](descriptors.md#value-control) |
 | `Pass` / `PassDescriptor` | 单例 `Pass`；可构造类 `PassDescriptor()` | 描述符；parse → `None` | **单例不可调用**；build 不写字节 | [包装器](descriptors.md#value-control) |
@@ -99,7 +100,7 @@
 | `Default` / `DefaultDescriptor` | `Default(subcon, value)` / `DefaultDescriptor(subcon, value)` | 描述符；parse → 内部结果 | build 在值 `None` 时求值；`value` 必须是整数常量或表达式，不接受 bytes/str/callable | [包装器](descriptors.md#value-control) |
 | `Check` / `CheckDescriptor` | `Check(func)` / `CheckDescriptor(func)` | 描述符；parse → `None` | 零字节；整数表达式为 0 → `CheckError`；不接受 callable；bool 常量不是表达式；推荐 `rfield` | [包装器](descriptors.md#value-control) |
 | `Terminated` / `TerminatedDescriptor` | 单例 `Terminated`；可构造类 `TerminatedDescriptor()` | 描述符；parse → `None` | **单例不可调用**；有剩余字节 → `TerminatedError`；build 不写字节 | [包装器](descriptors.md#value-control) |
-| `Probe` / `ProbeDescriptor` | `Probe(into=None, lookahead=None)` / `ProbeDescriptor(...)` | 描述符；parse → `None` | 打印调试信息，不移动流；`into` 只接受字段名字符串或 `None`，不支持 callable；通常 `rfield` | [包装器](descriptors.md#value-control) |
+| `Probe` / `ProbeDescriptor` | `Probe(into=None, lookahead=None)` / `ProbeDescriptor(...)` | 描述符；parse → `None` | 打印调试信息，不移动流；`into` 只接受字段名字符串或 `None`（编译期解析：缺失/歧义/前向/WO → `CompilationError`），不支持 callable；无 `into` 时打印只读上下文快照；通常 `rfield` | [包装器](descriptors.md#value-control) |
 | `Aligned` / `AlignedDescriptor` | `Aligned(modulus, subcon, pattern=b"\x00")` / `AlignedDescriptor(...)` | 描述符；parse → 内部结果 | modulus 为 int/表达式、>=2；pattern 必须 1-byte bytes；parse 不校验填充值；build 写 pattern | [包装器](descriptors.md#value-control) |
 
 <a id="display"></a>
@@ -109,7 +110,7 @@
 |---|---|---|---|---|
 | `Hex` / `HexDescriptor` | `Hex(subcon)` / `HexDescriptor(subcon)` | 描述符；parse → 显示子类 | int/bytes/dict 的显示包装；build 透明转发；显示类不导出 | [显示包装](descriptors.md#display) |
 | `HexDump` / `HexDumpDescriptor` | `HexDump(subcon)` / `HexDumpDescriptor(subcon)` | 描述符；parse → 显示子类（仅 bytes/dict） | int 不包装直接透传；build 透明转发 | [显示包装](descriptors.md#display) |
-| `Checksum` / `ChecksumDescriptor` | `Checksum(checksumfield, hashfunc, bytesfunc=None, start=None, end=None)` 及类型形式 | 描述符；parse → 校验字段值 | `bytesfunc` 与 `start+end` 严格二选一；`hashfunc` 为 `HashAlgo` 或 callable；`bytesfunc` 接受值为 bytes-like（归一化为精确 bytes）的字段名，`RawCopy` 的 dict 不是 bytes 源；不匹配 → `ChecksumError` | [校验和](descriptors.md#checksum) |
+| `Checksum` / `ChecksumDescriptor` | `Checksum(checksumfield, hashfunc, bytesfunc=None, start=None, end=None)` 及类型形式 | 描述符；parse → 校验字段值 | `bytesfunc` 与 `start+end` 严格二选一；`hashfunc` 为 `HashAlgo` 或 callable；`bytesfunc` 是字段名字符串（编译期解析，缺失/歧义 → `CompilationError`），字段值须为 bytes-like（归一化为精确 bytes），`RawCopy` 的 dict 不是 bytes 源；不匹配 → `ChecksumError` | [校验和](descriptors.md#checksum) |
 | `HashAlgo` | `HashAlgo.MD5/SHA1/SHA256/SHA512/CRC32/ADLER32` | 枚举成员 | 只用于 `Checksum.hashfunc`；CRC32/ADLER32 为 4 字节 big-endian | [HashAlgo](macros.md#hashalgo) |
 
 <a id="mapping"></a>
@@ -142,7 +143,7 @@
 | `If` | `If(condfunc, subcon)` | 返回 `IfThenElseDescriptor(cond, subcon, Pass)` | 宏；cond 为 bool 常量或整数表达式；不接受 callable；无 `IfDescriptor` 类型 | [条件](descriptors.md#conditional) |
 | `IfThenElse` / `IfThenElseDescriptor` | `IfThenElse(condfunc, thensubcon, elsesubcon)`；类型同名构造 | 描述符；parse → 所选分支结果 | 条件只接受 bool 常量/整数表达式；另一分支不消费 | [条件](descriptors.md#conditional) |
 | `Switch` / `SwitchDescriptor` | `Switch(keyfunc, cases, default=None)` / `SwitchDescriptor(keyfunc, cases, default=None)` | 描述符；parse → 所选分支结果 | key 为 int/bool 常量或整数表达式；callable 在类型构造时 `CompilationError`；`cases` 为 dict；`default=None` 变 `Pass` | [条件](descriptors.md#conditional) |
-| `Select` / `SelectDescriptor` | `Select(*subcons)`；类型版 `SelectDescriptor(subcons)`（列表参数） | 描述符；parse → 首个成功候选结果 | DataMismatch 失败回退；全部候选 DataMismatch → `SelectError`（base message/path/类别，无候选链）；Explicit/Cancel（含子类）、User/Program/Host 类透传；失败候选不回滚 context | [条件](descriptors.md#conditional) |
+| `Select` / `SelectDescriptor` | `Select(*subcons)`；类型版 `SelectDescriptor(subcons)`（列表参数） | 描述符；parse → 首个成功候选结果 | DataMismatch 失败回退；全部候选 DataMismatch → `SelectError`（base message/path/类别，无候选链）；Explicit/Cancel（含子类）、User/Program/Host 类透传；失败候选回滚流与 Context 副作用 | [条件](descriptors.md#conditional) |
 | `FocusedSeq` / `FocusedSeqDescriptor` | `FocusedSeq(parsebuildfrom, *subcons)`；类型版 `FocusedSeqDescriptor(parsebuildfrom, subcons)` | 描述符；parse → 焦点字段单值 | `parsebuildfrom` 必须是匹配的 `Renamed` 名字（str）；build 只取焦点值，其余字段收到 `None` 后按自身语义处理 | [条件](descriptors.md#conditional) |
 | `Renamed` | `Renamed(name, subcon)` | 命名包装器 | 供 Union/Sequence/FocusedSeq 标记命名；不是通用 Adapter | [条件](descriptors.md#conditional) |
 

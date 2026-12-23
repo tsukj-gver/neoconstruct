@@ -274,7 +274,7 @@ Aligned(modulus, subcon, pattern=b"\x00")# AlignedDescriptor(...)
 - **`Default(subcon, value)`**：parse 转发；build 收到 `None` 时求值 `value`，否则使用实例值。`value` 必须是整数常量或引用前序字段的整数表达式；不支持 bytes/str 等任意 Python 默认值或 callable。
 - **`Check(func)`**：零字节校验节点。parse 和 build 都求值整数表达式；0 为假 → `CheckError`，非零通过。`func` 不是 callable 的布尔回调；例如 `Check(1)` 可通过，`Check(True)` 会因表达式 bool 不受支持而无法编译。推荐用 `rfield(Check(...))`。
 - **`Terminated`**：无参单例。parse 断言当前流已到 EOF，仍有剩余字节 → `TerminatedError`；空流通过。build 不写字节。放在结构末尾用 `rfield(Terminated)`。
-- **`Probe(into=None, lookahead=None)`**：调试探针。parse/build 时向 stdout 打印带 `Probe, path is ...` 的横幅、上下文（`into` 为字段名时只显示该字段；不存在该字段会打印 `<field ... missing>`）以及 `lookahead` 指定的后续字节 hex；不消费/不推进流。`into` 只接受字段名字符串或 `None`，`lookahead` 只接受整数或 `None`；不支持 `Probe(lambda ctx: ...)`。通常写作 `rfield(Probe())`。**stdout 输出是文档化用途，不是缺陷**；但在 `Sequence` 等包装器内时，按名查找看不到外层字段（打印 missing），而表达式可继承外层槽位，见 [known-issues.md](known-issues.md#context)。
+- **`Probe(into=None, lookahead=None)`**：调试探针。parse/build 时向 stdout 打印带 `Probe, path is ...` 的横幅、上下文（`into` 为字段名时只显示该字段；字段名在编译期解析，缺失/歧义/前向/WO 报 `CompilationError`）以及 `lookahead` 指定的后续字节 hex；不消费/不推进流。`into` 只接受字段名字符串或 `None`，`lookahead` 只接受整数或 `None`；不支持 `Probe(lambda ctx: ...)`。通常写作 `rfield(Probe())`；不带 `into` 时打印当前只读上下文快照。**stdout 输出是文档化用途，不是缺陷**。按名可见性：宿主 Struct 前序字段 + 当前包装器（`Sequence`/`Union`/`FocusedSeq`）局部字段；宿主与局部同名或多层局部同名 → 歧义 `CompilationError`；嵌套 `StructMixin` 字段不可按名跨层引用。见 [known-issues.md](known-issues.md#context)。
 
 ### 对齐
 
@@ -313,7 +313,7 @@ ChecksumDescriptor(checksumfield, hashfunc, bytesfunc=None, start=None, end=None
 
 parse：先解析 `checksumfield`，再计算源数据的摘要，不相等 → `ChecksumError`；相等则返回已解析的校验字段值。build：重新计算摘要并写 `checksumfield`，**忽略实例中提供的校验字段值**（即使给了错误值也会重算；测试锁定）。parse/build 的摘要源必须是 bytes-like 字段值（`bytes`/`bytearray`/`memoryview`/`__bytes__`/`__buffer__` 对象，归一化为精确 `bytes`；ContextBytes 模式下 `RawCopy` 的 `dict` 值不算 bytes）。
 
-`bytesfunc` 按名查询当前 context：在 `Sequence` / `Union` / `FocusedSeq` 等子上下文中，它看不到外层 Struct 的字段名（会得到 `ChecksumError: bytes field '...' missing in context`），即使子层表达式能经继承槽位读取该外层字段。见 [known-issues.md](known-issues.md#context)。
+`bytesfunc` 是字段名字符串（不是 callable），在编译期解析：可引用宿主 Struct 的前序字段与当前包装器的局部字段；缺失/歧义/前向/WO → `CompilationError`；嵌套 `StructMixin` 字段不可跨层引用。运行期只校验该字段值为 bytes-like。见 [known-issues.md](known-issues.md#context)。
 
 <a id="mapping"></a>
 ## 9. 映射、枚举与集合校验
@@ -388,7 +388,7 @@ Renamed(name, subcon)
 - 条件（`condfunc` / `keyfunc`）：可以是 `True`/`False` 常量（对 `IfThenElse` 与 `StopIf`；`Switch` 也接受 bool/int）或引用前序字段的整数表达式。**不接受 Python callable**；`SwitchDescriptor` 在构造时就拒绝 callable，其他写入类编译时失败。字段表达式内仍不允许 bool 常量（应使用 0/1）；整个条件参数是特例。
 - `If` 是宏，不是单独的节点类型，返回 `IfThenElseDescriptor`；没有公开的 `IfDescriptor`。选择真/假分支时，另一个分支不消费任何字节。
 - `Switch(keyfunc, cases, default=None)`：`cases` 的键在构造时归一化为精确 `int`（`int` 子类/`IntEnum`/`__index__` 对象可用；不支持的类型 → 构造器 `TypeError`）；`cases` 是 `{int: subcon}`；未命中用 `default`；`default=None` 会转成 `Pass`（不是 Python `None` 值）。不应传入 callable 作为 key；`Switch` 的 `keyfunc` 支持单字段引用和算术表达式（实测 `typ + 1`）。`cases` 缺失/非 dict 会报错。
-- **`Select(*subcons)`**：按顺序尝试候选；第一个成功者返回，每次以 DataMismatch 失败时回退流位置。全部候选以 DataMismatch 失败 → `SelectError`（只含 base message/`path`/类别，默认不保留候选链，无 `candidates` 属性）。`ExplicitError`/`CancelParsing`（含子类）、普通用户异常（User）、程序错误（Program）与 `KeyboardInterrupt`/`SystemExit`（Host）不是候选失败，立即向上传播。失败候选对 context 的修改不会回滚。build 在临时缓冲上逐一尝试，成功后才提交到主流；全部失败 → `SelectError`（`no subconstruct matched: <obj>`）。空 `Select()` 在 parse/build 时 `SelectError`。见 [known-issues.md](known-issues.md#exceptions)。
+- **`Select(*subcons)`**：按顺序尝试候选；第一个成功者返回，每次以 DataMismatch 失败时回退流位置。全部候选以 DataMismatch 失败 → `SelectError`（只含 base message/`path`/类别，默认不保留候选链，无 `candidates` 属性）。`ExplicitError`/`CancelParsing`（含子类）、普通用户异常（User）、程序错误（Program）与 `KeyboardInterrupt`/`SystemExit`（Host）不是候选失败，立即向上传播（传播前回滚本候选的 Context 副作用）。以 DataMismatch 失败的候选回滚流位置与 Context 副作用后再试下一候选。build 在临时缓冲上逐一尝试，成功后才提交到主流；全部失败 → `SelectError`（`no subconstruct matched: <obj>`）。空 `Select()` 在 parse/build 时 `SelectError`。见 [known-issues.md](known-issues.md#exceptions)。
 - `FocusedSeq(parsebuildfrom, *subcons)`：解析结果只返回焦点字段的值（不是整个序列/类实例）；build 也只接收一个焦点值，其余元素收到的输入为 `None`，必须由它们自己的节点语义处理（`Pass`/`Padding`/常量值节点可写，普通值节点会报错）。`parsebuildfrom` 必须是字符串并匹配一个用 `Renamed("name", subcon)` 声明的名字；否则在构造/编译时失败。`FocusedSeqDescriptor` 的类型版接收 `subcons` 列表；工厂版接收可变参数。
 - `Renamed(name, subcon)`：为 `Union` / `Sequence` / `FocusedSeq` 中的子构造器命名（通常通过字典关键字参数或别名参数使用）；不是通用字段 Adapter 或值转换器。
 - **表达式上下文**：这些条件/容器内部的表达式可读取宿主结构的前序字段，`Sequence` / `Union` / `FocusedSeq` 的子上下文也会继承外层表达式槽位（当前实现与测试锁定）；不应将整个条件容器视为对跨嵌套 `StructMixin` 字段的访问。详见 [expressions.md](expressions.md#context)。

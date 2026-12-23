@@ -8,7 +8,7 @@
 - **表达式并非在任意包装器中透传**：`Prefixed`、`PrefixedArray`、`Bitwise`、`Hex`、`Sequence`、`Union` 分支、`FocusedSeq` 等常见包装器可以读取同层前序字段；但 **⚠️ `Enum` / `FlagsEnum` / `Mapping` / `OneOf` / `NoneOf` / `NamedTuple` 的 inner 当前会丢弃表达式程序**（`Enum(Bytes(n))` 等会被误报为没有表达式程序）。`Union(parsefrom=...)` 只接受 `None` / 非负整数 / 命名字符串，不接受表达式。
 - **同名表达式参数**：同一个字段树中多个同名但不同 ops 的参数会在类编译时报 `CompilationError`，例如 `Select(Bytes(a), Bytes(b))` 的两份 `length` 会冲突；单消费者（如 `Select(Bytes(a), Byte)`）可用。需要多个不同长度时拆成多个字段。
 - **⚠️ VM 深度**：表达式 VM 固定 32 槽且只在运行期检查；深嵌套表达式（如右结合 40 层）可编译成功，首次求值才报 `GenericConstructError`（`max_stack ... exceeds VM_STACK_SLOTS 32`），不是 `CompilationError`。
-- **⚠️ Context 是快照，不是可写字段视图**：Adapter 回调可能收到 `None`（无表达式 Struct）、parse 时实例的 `__dict__`、或 build 时独立 dict。回调里改 `context["x"]` 不会更新后续表达式读取的 owned 槽位（与 Python construct 不同），还可能让实例字段与实际按旧值消费的表达式相矛盾；`Select` 失败候选对 context 的修改不回滚；包装器子上下文里 `Probe(into=...)` / `Checksum(bytesfunc=...)` 按名看不到外层字段，而表达式槽位可以。详见 [known-issues.md](api/known-issues.md#context)。
+- **Context 是只读快照，不可写**：Adapter 回调收到的 `context` 在所有路径（无/有表达式、parse/build）都是同一种只读 `MappingProxyType` 快照（公开别名 `ContextView`；从不为 `None`），内容为当前已可见字段的权威值；写入 `context[...]` 抛 `TypeError`（经回调边界分类为 User）。这是与 Python construct 的有意差异：回调不能通过 context 影响表达式或实例；`Select`/`Peek`/`GreedyRange` 候选失败会回滚 Context 副作用。按名引用（`Probe(into=...)`/`Checksum(bytesfunc=...)`）在编译期解析：缺失/歧义/前向/WO → `CompilationError`，嵌套 `StructMixin` 字段不可跨层引用；`GreedyRange` 迭代内的 `Index()` 表达式当前不可用。详见 [known-issues.md](api/known-issues.md#context)。
 - **常量长度/计数字段必填，字段引用字段可省**：`Bytes(2)`、`Array(2, X)` 等静态长度/计数不生成表达式程序，字段是必需 positional；`Bytes(count)` 等字段引用字段为 keyword-only、默认 `None`，缺值到 build 才报 `FieldValueMissingError`。`Const`/`Default`/`Rebuild`/`Computed`/`Padding` 等值提供字段的隐式初值不统一为 `None`：常量折叠出值的字段（如 `Default(Byte, 1)`）直接带该常量，表达式值字段为 `None` 并在 build 求值，具体见 [struct.md](api/struct.md#value-resolution)。
 
 ## 异常、控制流与调试
@@ -30,7 +30,7 @@
 
 ## Adapter、宏与类型细节
 
-- **Adapter 独立调用与嵌入字段语义不同**：独立 `Adapter.parse/build` 只适用于自身带 `.parse/.build` 的 `subcon`（另一个 Adapter 或 Struct 类），会原样转发 `**kw`，普通 Python 异常直接传播；嵌入字段走 native 回调路径，context 有三种形态、普通异常被包装、Validator 失败也可能被包装。详表见 [known-issues.md](api/known-issues.md#interfaces)。目标设计中的 [DEC-12](architecture.md) 将独立描述符 `parse`/`build` 划出支持面，只保留 `StructMixin` 入口与嵌入式 Adapter 回调；当前双路径是过渡行为，不是长期承诺。
+- **Adapter 独立调用与嵌入字段语义不同**：独立 `Adapter.parse/build` 只适用于自身带 `.parse/.build` 的 `subcon`（另一个 Adapter 或 Struct 类），会原样转发 `**kw`，普通 Python 异常直接传播；嵌入字段走 native 回调路径，context 为只读 `MappingProxyType` 快照、普通异常被包装、Validator 失败也可能被包装。详表见 [known-issues.md](api/known-issues.md#interfaces)。目标设计中的 [DEC-12](architecture.md) 将独立描述符 `parse`/`build` 划出支持面，只保留 `StructMixin` 入口与嵌入式 Adapter 回调；当前双路径是过渡行为，不是长期承诺。
 - **`FlagsEnum(*merge)`** 当前只展开 `dict`；传入 `IntEnum` 类不会报错但不会得到 flags，请用 `**flags` 或 dict。
 - **`EnumInteger` / `EnumIntegerString`** 是内部类型（`_internals` 单一定义、`_descriptors` 重导出，同一类对象；不在 `__all__` 中导出）；不应导入内部类型或对它们做 `isinstance` 判断；按公开的字符串/整数比较行为使用。
 - **⚠️ `Timestamp(..., "msdos", "msdos")`** 的 parse 可用，但 build 当前报 `FieldValueMissingError`（如 `root.ts.year`）；该模式没有自动化测试。其他 `Timestamp` 限制与 `arrow` 可选依赖见 [macros.md](api/macros.md#timestamp)。

@@ -2,7 +2,7 @@
 
 [项目首页](../../README.md) · [功能](../features.md) · [已知限制](../limitations.md) · [性能](../performance.md) · [API 索引](README.md)
 
-本文的“表达式”指**由字段引用构造的整数运算树**，不是 Python `lambda`、`eval` 或可调用函数。它用于 `Bytes(n)`、`Array(n, ...)`、`Computed(a + b)`、`If(x > 0, ...)`、`Switch(k, ...)` 等参数。实现将其编译为有符号 64 位整数栈机指令，在解析/构建过程中求值。**当前已确认的表达式透传、32 槽上限、Context 快照等偏差见 [known-issues.md](known-issues.md)。**
+本文的“表达式”指**由字段引用构造的整数运算树**，不是 Python `lambda`、`eval` 或可调用函数。它用于 `Bytes(n)`、`Array(n, ...)`、`Computed(a + b)`、`If(x > 0, ...)`、`Switch(k, ...)` 等参数。实现将其编译为有符号 64 位整数栈机指令，在解析/构建过程中求值。**当前已确认的表达式透传、32 槽上限等偏差见 [known-issues.md](known-issues.md)；Context 为单一权威的只读快照，候选失败事务回滚。**
 
 <a id="model"></a>
 ## 1. 表达式的构成
@@ -101,7 +101,7 @@ Python 侧按宿主字段把嵌套子构造器的表达式参数扁平收集到�
 
 - `field(Inner)` 的**嵌套 `StructMixin` 类**有自己独立的编译上下文。`Inner` 内部的表达式只能看到 `Inner` 自己的前序字段，不能看到外层字段；外层也不能直接引用 `Inner` 的字段。
 - `Union(parsefrom=...)` 不支持表达式（见下）；`Union` 分支里的 `Bytes(n)` 则可以作为普通消费者读取外层 `n`（当前测试固化）。
-- 表达式经继承的**槽位**读取外层字段，不代表所有按名读取的接口都能看到外层字段：在 `Sequence` 等子上下文里，`Probe(into="外层字段")` 会报 `<field ... missing>`，`Checksum(bytesfunc="外层字段")` 会报 `bytes field ... missing in context`。见 [known-issues.md](known-issues.md#context)。
+- 包装器内的按名引用（`Probe(into=...)`、`Checksum(bytesfunc=...)`）在编译期解析，可读取宿主 Struct 的前序字段与当前包装器的局部字段；缺失/歧义/前向/WO 在编译期报 `CompilationError`。见 [known-issues.md](known-issues.md#context)。
 - 不应使用字符串或闭包捕获跨层字段作为绕过手段；没有受支持的 context 注入 API。
 
 ### 明确不支持的表达式入口
@@ -122,15 +122,10 @@ class Bad(StructMixin):
 - **build**：按字段顺序解析/补全当前字段的有效值，再写入 context 供后面的消费者使用。`Const` 会补常量、`Default` 会求默认、`Rebuild` 会求重算值、`Computed` 会计算；`Padding` 等无值节点写 `None`，条件根把值（可能为 `None`）交给所选分支。因此“`None` 表示缺省”不意味着表达式会读到旧值或 0。
 - **当前字段自身**不在上下文里；引用自身会被前序检查拒绝。
 - **循环**：`Index()` 读取当前迭代下标；`RepeatUntil` 的 `Element` 字段按当前元素临时更新。支持并验证的写法是声明为 `rfield(Index())` / `rfield(Element())` 的字段，且必须在消费者之前声明；编译器当前检查描述符类型与前序位置，不把 RO 模式作为额外拒绝条件，但不应依赖非规范模式。`RepeatUntil` 终止表达式第一个字段引用必须是 Element 字段。
-- **Adapter 收到的 context 有三种形态**（当前实现，不是稳定可写接口）：
-  - 无表达式程序的 Struct：`None`（parse/build 都可能）；
-  - 有表达式程序的 Struct，parse：正在构造的实例 `__dict__` 本身；
-  - 有表达式程序的 Struct，build：独立 `dict`（不是实例 `__dict__`）。
-  独立调用 `Adapter.parse/build` 时为 `dict(kw)`。不应假定 `context` 总是 dict 或总是可修改。
-- **快照语义**：表达式（`GetInt`）读 owned 槽位；Adapter 回调直接修改 `context["x"]=99` 不会更新这些槽位，因此后续 `Bytes(x)`/`Switch(x, ...)`/`Computed(x+1)` 仍读旧值。这与 Python `construct` 的共享 dict 行为不同；当 parse 的 context 即实例 `__dict__` 时，还会出现“实例 x=99，但表达式按旧 x 计算长度/分支”的自相矛盾对象。不应依赖“修改 context 即可影响表达式”，见 [known-issues.md](known-issues.md#context)。
-- **Select 失败不回滚 context**：候选失败只回退流位置，候选回调对 context/实例 dict 的修改会留下；见 [known-issues.md](known-issues.md#context)。
+- **Adapter 收到的 context 是只读快照**：Adapter 回调收到的 `context` 在所有路径（无/有表达式、parse/build）都是同一种只读 `MappingProxyType` 快照（公开别名 `ContextView`；从不为 `None`），内容为当前已可见字段的权威值；写入 `context[...]` 抛 `TypeError`（经回调边界分类为 User）；独立调用 `Adapter.parse/build` 时为 `dict(kw)`。表达式读 owned 槽位，与快照内容一致；不存在“修改 context 影响表达式”的途径。见 [known-issues.md](known-issues.md#context)。
+- **候选事务**：`Select`/`Peek`/`GreedyRange` 的候选/迭代失败时回滚流位置与该候选的 Context 副作用（DataMismatch 重试、其它类别传播前也回滚；`Peek` 成功亦回滚）。
+- **按名引用编译期解析**：`Probe(into=...)`、`Checksum(bytesfunc=...)` 的字段名在**编译期**解析为宿主字段槽位（`ResolvedRef::Frame`）或包装器局部字段（`ResolvedRef::Local`）；`Switch` 的键是表达式程序（`SwitchKey::IntExpr`/`ConstInt`），不走按名解析：可见性为宿主 Struct 的前序字段加 `Sequence`/`Union`/`FocusedSeq` 等当前包装器的局部字段；名字缺失、宿主与局部同名（或多层局部同名）产生歧义、引用前向字段或 WO 字段 → `CompilationError`；嵌套 `StructMixin` 的字段不能按名跨层引用（StructRef 隔离）。见 [known-issues.md](known-issues.md#context)。
 - **失败候选、回调和 `__post_init__` 不是公开 context 写 API**：`__post_init__` 中直接修改实例属性是可行的，但 parse 已使用的表达式槽位不会重新计算；跨层需要的数据应显式声明为字段或 parse 后重算。
-- **子上下文按名读取有限**：`Probe(into=...)`、`Checksum(bytesfunc=...)` 等按名字查当前 dict，看不到外层字段；表达式则能经继承槽位读取外层字段。见 [known-issues.md](known-issues.md#context)。
 
 <a id="errors"></a>
 ## 6. 求值错误与异常
@@ -162,4 +157,4 @@ class Bad(StructMixin):
 | ≥18 字段、Sequence/Union/FocusedSeq 继承外层表达式 | [test_expression_context_limits.py](../../tests/unit/test_expression_context_limits.py) |
 | 溢出、除零、移位边界、负长度 | [test_expression_arithmetic.py](../../tests/unit/test_expression_arithmetic.py) |
 | 条件/校验/重建/默认值及嵌套包装器 | [test_value_semantics_matrix.py](../../tests/integration/test_value_semantics_matrix.py)、[test_field_value_regressions.py](../../tests/integration/test_field_value_regressions.py) |
-| 当前已知偏差（六类 wrapper 丢表达式、32 槽只运行期报错、Context 快照） | [known-issues.md](known-issues.md#expr-forwarding)（当前多数无专门回归测试，以独立探针/源码为准） |
+| 当前已知偏差（六类 wrapper 丢表达式、32 槽只运行期报错） | [known-issues.md](known-issues.md#expr-forwarding)（当前多数无专门回归测试，以独立探针/源码为准） |

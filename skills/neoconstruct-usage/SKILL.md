@@ -11,7 +11,7 @@ description: 使用 neoconstruct 的 @dataclass 声明式 API 定义、解析和
 - 已有 `@dataclass` 结构描述，想使用 `StructMixin`、`field()`、字节/位域/变长构造器。
 - 排查 `CompilationError`、`StreamError`、`ChecksumError` 或 build 字节不符。
 
-本技能讲**用户 API**。性能数据与开发流程以仓库的 [README](../../README.md)、[功能说明](../../docs/features.md)、[已知限制](../../docs/limitations.md) 为准；它们与本文冲突时以当前代码和这些文档为准。**已确认的当前缺陷/限制（异常子类与 BaseException、Context 快照、表达式透传缺口、VM 深度等）集中在 [docs/api/known-issues.md](../../docs/api/known-issues.md)，使用前先扫一眼。**
+本技能讲**用户 API**。性能数据与开发流程以仓库的 [README](../../README.md)、[功能说明](../../docs/features.md)、[已知限制](../../docs/limitations.md) 为准；它们与本文冲突时以当前代码和这些文档为准。**已确认的当前缺陷/限制（表达式透传缺口、VM 深度等；异常子类与 Context 只读快照/事务回滚已修复）集中在 [docs/api/known-issues.md](../../docs/api/known-issues.md)，使用前先扫一眼。**
 
 ## 安装与版本
 
@@ -55,7 +55,7 @@ assert Header.parse(b"\xCA\xFE\x01ABCD") == h  # parse 结果与源对象相等
 ## 核心概念
 
 - **字段引用**：`Bytes(n)`、`Array(count, ...)`、`Switch(kind, ...)` 中的 `n`/`count`/`kind` 直接写字段名。支持 `+ - * // %`、位运算 `& | ^ << >>`、一元 `- ~`、比较 `== != < <= > >=`；不支持 `/`、`and`/`or`、浮点常量。值按整数求值。
-- **作用域**：不引用后声明的字段，也不跨层读取子 Struct 字段（如 `can_id.eff`）；`field(..., context=...)` 会在类定义阶段被拒绝。嵌套子类先定义再被父类引用；跨层派生在 `.parse()` 后用 Python 属性运算，或把字段提升到同层。**Adapter 的 `context` 不是可写字段视图**：它可能是 `None`、实例 `__dict__` 或独立 dict；改 dict 不更新表达式槽位快照，`Select` 失败候选的修改不回滚，包装器子上下文按名读取看不到外层字段。
+- **作用域**：不引用后声明的字段，也不跨层读取子 Struct 字段（如 `can_id.eff`）；`field(..., context=...)` 会在类定义阶段被拒绝。嵌套子类先定义再被父类引用；跨层派生在 `.parse()` 后用 Python 属性运算，或把字段提升到同层。**Adapter 的 `context` 是只读快照**（`MappingProxyType`，所有路径一致、从不为 `None`；写入抛 `TypeError`）；`Select`/`Peek` 候选失败会回滚；`Probe(into=...)`/`Checksum(bytesfunc=...)` 的字段名在编译期解析（缺失/歧义 → `CompilationError`，嵌套 Struct 字段不可跨层引用）。
 - **包装器内的表达式**：`Switch`/`If`/`IfThenElse`/`Computed`/`Bytes(len)`/`Array(count)` 等可以放在 `Prefixed`、`PrefixedArray`、`Bitwise`、`Hex`、`Sequence`、`Union` 分支、`FocusedSeq` 以及单消费者的 `Select` 内；`Switch` 的 key 可直接写 `x + 1`。**⚠️ 六个例外**：`Enum`/`FlagsEnum`/`Mapping`/`OneOf`/`NoneOf`/`NamedTuple` 的 inner 当前丢失表达式程序（`Enum(Bytes(n))` 会报误导性错误）；`Union(parsefrom=表达式)` 不支持；`Select(Bytes(a), Bytes(b))` 同名参数冲突；很深表达式超过 VM 32 槽要到运行期才报错。详见 [pitfalls.md](references/pitfalls.md)。
 - **位域**：`BitStructMixin` 的字段总 bit 数必须是 8 的倍数；`Padding(n)` 在 bit 域以 bit 计数。位含义随上下文变化时，保留原始整数字节并在 parse 后用对应 BitStruct 解码。
 - **长度前缀**：`Bytes(n)` 是字节数；`Array(n, ...)` 是元素数；`PrefixedArray(countfield, ...)` 的 `countfield` 是元素数；`Prefixed(lengthfield, ...)` 的 `lengthfield` 是子流字节数，`includelength=True` 时长度包含 `lengthfield` 自身。
@@ -96,7 +96,7 @@ assert Header.parse(b"\xCA\xFE\x01ABCD") == h  # parse 结果与源对象相等
 4. **长度和终止语义别混**：`Prefixed` 的 length 是**字节**数（`includelength=True` 含长度字段自身），`PrefixedArray` 的 count 是**元素**数；`RepeatUntil` 的哨兵必须在元素上满足，否则 parse 抛 `StreamError`。位域总位数不是 8 的倍数会在 parse/build 报错；不足时用 `Padding(n)` 按 bit 补齐。
 5. **`Const` 的参数顺序是 `(value, subcon)`**，如 `Const(0x01, Int8ub)`；bytes 值可省略 subcon（自动推断 `Bytes(len(value))`），int 值必须显式给 subcon。更多症状与替代方案见 [pitfalls.md](references/pitfalls.md)。
 
-**当前已知问题（非承诺）**：表达式在六个映射/枚举/命名元组包装器中丢失；Context 快照与失败不回滚；VM 32 槽只在运行期检查。错误边界已修复：`ExplicitError`/`CancelParsing` 子类保真、KBI/SystemExit 原样传播、普通异常带 `__cause__`/`call_site`、`Select` 只重试 DataMismatch（`SelectError` 默认只含 base message/path，无候选链）；输入值在构造器/运行期归一化（不支持 → 构造器 `TypeError`）。已修复项见 known-issues 的 ✅ 标注。详见 [docs/api/known-issues.md](../../docs/api/known-issues.md)。
+**当前已知问题（非承诺）**：表达式在六个映射/枚举/命名元组包装器中丢失；VM 32 槽只在运行期检查。Context 已改为单一权威：Adapter 收到只读 `MappingProxyType` 快照（写入 `TypeError`），`Select`/`Peek`/`GreedyRange` 候选失败回滚，`Probe(into=...)`/`Checksum(bytesfunc=...)` 字段名编译期解析（缺失/歧义 → `CompilationError`）。错误边界已修复：`ExplicitError`/`CancelParsing` 子类保真、KBI/SystemExit 原样传播、普通异常带 `__cause__`/`call_site`、`Select` 只重试 DataMismatch（`SelectError` 默认只含 base message/path，无候选链）；输入值在构造器/运行期归一化（不支持 → 构造器 `TypeError`）。已修复项见 known-issues 的 ✅ 标注。详见 [docs/api/known-issues.md](../../docs/api/known-issues.md)。
 
 ## 维护提示
 

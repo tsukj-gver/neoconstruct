@@ -230,6 +230,7 @@ class Msg(StructMixin):
 | 继承/`dataclasses.field` 误用拒绝 | [test_compile_rejections.py](../../tests/unit/test_compile_rejections.py) |
 | 缺少 `@dataclass`、`InitVar`、带必需参数 `__post_init__`、`slots=True` 的拒绝 | [test_declaration_protocol.py](../../tests/unit/test_declaration_protocol.py) |
 | 常量长度/计数必填、字段引用 Optional、spec 表达式型参数保留站点 | [test_constant_int_params.py](../../tests/integration/test_constant_int_params.py) |
+| Context 只读快照/候选事务回滚/编译期按名解析 | [test_context_view.py](../../tests/unit/test_context_view.py)、[test_context_transactions.py](../../tests/unit/test_context_transactions.py)、[test_context_by_name_resolution.py](../../tests/unit/test_context_by_name_resolution.py) |
 | 预定义值节点、默认值优先级、有效值进入 context | [test_value_semantics_matrix.py](../../tests/integration/test_value_semantics_matrix.py) |
 | 表达式只有前序字段、不能引用 WO | [test_compile_errors.py](../../tests/unit/test_compile_errors.py)、[test_bytes_expr.py](../../tests/unit/test_bytes_expr.py) |
 | `parse`/`build` 错误路径、恢复不变量 | [test_error_path_quality.py](../../tests/errors/test_error_path_quality.py)、[test_error_recovery_invariants.py](../../tests/errors/test_error_recovery_invariants.py) |

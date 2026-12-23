@@ -27,7 +27,7 @@
 <a id="arch-a1"></a>
 ### A.1 已落地基线
 
-- **owned 表达式槽位**：`Context` 的表达式槽位为 `Option<Py<PyAny>>`（前 16 个内联，超出放溢出 `Vec`，不再截断）；`set_expr_value_raw`/`expr_value_ptr` 等借用指针 setter 已删除。`RepeatUntil` 的 Index/Element 使用 owned 写入；`inject_fields`/`take_fields`/`init_expr_values` 清空旧槽。`Sequence`/`Union`/`FocusedSeq` 已通过 `new_child_inherit_expr` 的 `clone_ref` 继承外层表达式环境。
+- **owned 表达式槽位**：`Context` 的表达式槽位为 `Option<Py<PyAny>>`（前 16 个内联，超出放溢出 `Vec`，不再截断）；`set_expr_value_raw`/`expr_value_ptr` 等借用指针 setter 已删除。`RepeatUntil` 的 Index/Element 使用 owned 写入；`inject_fields`/`take_fields`/`init_expr_values` 清空旧槽。生产包装器（`Sequence`/`Union`/`FocusedSeq`）通过 `new_child` 共享宿主 frame 并叠加局部命名（locals），不复制父槽位；旧的整份复制路径 `new_child_inherit_expr`/`inherit_expr` 仅保留为兼容 API 与单元测试，无生产调用点（历史基线）。
 - `Node::has_expressions` 已去掉通配并覆盖 `Bytes(Expr)`/`Computed` 等变体（但仍为手写汇总，见 A.2）。
 - `__post_init__`/Adapter 回调错误已按 DEC-06/09 统一分类（isinstance 子类、BaseException 直通、cause/`call_site`，见 A.5 AR-05 当前状态）。
 - `Union::build` 已去掉重复查找的 `expect`；`_descriptors` 与 `_conditional` 的循环导入已通过移动 `Renamed` 解除。
@@ -38,16 +38,16 @@
 
 | 编号 | 当前实现 | 与正文的差距/目标 |
 |------|----------|-------------------|
-| G-ARCH-01 | owned 槽位已落地；但 `Sequence`/`Union`/`FocusedSeq` 仍整份复制父槽位并用 `inherit_expr` 抑制写入；`RepeatUntil` 把 Index/Element 写进字段槽位；无 `EvalView`（`src/context.rs`、`src/nodes/repeat_until.rs`、`src/nodes/sequence.rs` 等） | 目标为显式 `ExprEnv` 父链 + 循环虚拟槽位；`EvalView` 可选；不得回退 owned 基线（见[表达式实现证据](#expr-evidence)） |
-| G-ARCH-02 | 编译产物/节点/用户类形成 GC 不可见强环：`CompiledSchema` 与 `StructNode` 均强持 `cls`，`StructRefNode` 强缓存对端 schema，Adapter 节点持 bound method；PyO3 类型未实现 `__traverse__`/`__clear__`。`gc.is_tracked(schema)==False`；动态类 weakref 经 `gc.collect()` 仍存活；宏生成的类/含 Adapter 的类亦泄漏（A.5 AR-01、A.6）。**历史快照：已验收的最小 GC 生命周期修复已修复类回收（见 AR-01 当前状态）；长期 ExecutionPlan/SchemaResolver 仍开放** | DEC-05：计划不持类、句柄弱引用/入口令牌、`SchemaResolver` 弱缓存，必要时 GC 协议；GC weakref 门禁（DEC-17） |
+| G-ARCH-01 | owned 槽位已落地；`Sequence`/`Union`/`FocusedSeq` 已改为共享宿主 frame + locals（不再复制父槽位，旧 `inherit_expr` 路径仅为兼容 API/测试）；仍存在：`RepeatUntil` 把 Index/Element 写进字段槽位而非显式循环虚拟槽位；无显式 `ExprEnv` 父链类型与 `EvalView`（`src/context.rs`、`src/nodes/repeat_until.rs`） | 目标为显式 `ExprEnv` 父链 + 循环虚拟槽位；`EvalView` 可选；不得回退 owned 基线（见[表达式实现证据](#expr-evidence)） |
+| G-ARCH-02 | **历史基线（已修复，见 A.5 AR-01 当前状态）**：原实现 `CompiledSchema`/`StructNode` 强持 `cls`、`StructRefNode` 强缓存对端 schema、Adapter 节点持 bound method，PyO3 类型未实现 `__traverse__`，`gc.is_tracked(schema)==False`，动态类/宏生成类/含 Adapter 的类泄漏。**当前**：节点/计划只持 `WeakClass`，计划实现 GC 遍历协议（`gc.is_tracked(schema)==True`），动态/嵌套/自互引用/Adapter 类与任意对象回指环均可回收（`tests/unit/test_gc_class_reclamation.py`）；未实现 `__clear__`（保护共享计划）；长期 `ExecutionPlan`/`SchemaResolver` 仍开放 | DEC-05：计划不持类、句柄弱引用/入口令牌、`SchemaResolver` 弱缓存，必要时 GC 协议；GC weakref 门禁（DEC-17） |
 | G-ARCH-03 | 元数据镜像：`ValueKind::classify` 有 `_ =>` 兜底；`Node::has_expressions` 为手写全变体 `match` + 节点级方法；`compile_schema` 用两条来源（`expr_programs` 与树扫描）OR 合成 `has_expressions`；`try_eval_simple_cmp` 复制 VM 语义；`InitDefault` 以 0/1/2 魔数跨 FFI；错误类指针数组手写（结构测量见 A.4） | DEC-07：节点元数据/`PlanSummary`/`ValuePolicy` 派生，单一 op 表，语义性通配消失 |
 | G-ARCH-04 | 描述符→节点按 Python 简单类名字符串/duck typing 分派（另有少量 Rust pyclass `extract` 分支）；表达式参数为扁平键 + 全局槽位名，部分包装器透传 `&[]` 丢失已收集表达式；`_expr_params`、`_EXPR_SLOT_NAMES`、Python/Rust 两份 opcode 表并存（A.5 AR-02/03） | DEC-03/04：`ConstructorId`/`ConstructorSpec` 注册表、显式 `ExprSite`/子槽位、按族拆分与单一 op 表（见[描述符实现证据](#descriptors-evidence)） |
 | G-ARCH-05 | （历史快照，错误边界重设计已修复，见 A.5 AR-05/06）原实现仅少数回调点显式调用 `classify_user_pyerr`，且按精确类对象指针；`Checksum` hashfunc、`NamedTuple` factory、`EnumInteger`、`Hex*`、`getattr` 等直接 `map_err`；用户子类被吞/包装，`KeyboardInterrupt` 被吞或包装为 Generic，`__cause__` 丢失；`Select`/`Peek` 把非 Explicit 全部当候选失败、无候选链（A.5 AR-05/06） | DEC-06/09：统一 `call_user` + isinstance/子类 + BaseException 直通 + cause；错误分类学与 `Select`/`Peek` 容错策略 |
 | G-ARCH-06 | 类型前向引用/lazy：公开语法没有前向引用入口，`compile_schema` 生产路径不产生 `UnresolvedReference`，lazy 桩只在 monkeypatch 测试可达；扩展缺失时并非半可用，而是在深栈以普通 `ConstructError` 失败（不是可操作的 `ImportError`），多处 `try/except ImportError` 是无效策略，`__all__` 无校验（A.5 AR-04、A.6） | 前向引用按 DEC-11 先决策（不支持则删除桩/测试，支持则先定义语法与单管线 AC）；扩展按 DEC-08 fail-fast；不得把 lazy 当既定目标 |
-| G-ARCH-07 | 无独立不可变 `ExecutionPlan`/`SchemaResolver`/统一 Resolver：`StructRefNode` 运行期读 `cls._construct_compiled` 并 `OnceLock` 强缓存；目标类型的语义环 `schema → Node → StructRef → CompiledSchema`；`Context` 以 `inject_fields` 借用实例 dict（`src/schema.rs`、`src/nodes/struct_ref.rs`、`src/context.rs`、`src/nodes/struct_node.rs`）；`_mixin.py` 同文件承载 L1/L2a/L4 等 | DEC-05/10 + 第 5–6 章：计划/解析器/运行时分层；Context 在边界同步实例 dict；语义环消除；按变化轴拆分 |
-| G-ARCH-08 | 表达式能力：`ExprOp` 仅 i64 栈 + `GetInt`；字符串 key 走 `SwitchKey::FieldRef(FieldName)`、`Probe.into` 走字段名，无 `GetField`；VM 栈槽上限只在运行期检查（深层合法表达式可编译、parse 才失败）；常量整数参数被编为 `Const` 程序；包装器子 Context 中按名读取看不到外层字段；`Select` 失败候选不回滚 Context（A.5 AR-03/09/10/12/16） | DEC-04/09/10/13 + [表达式实现证据](#expr-evidence) |
+| G-ARCH-07 | 无独立 `ExecutionPlan`/`SchemaResolver` 类型（执行树根仍由 `CompiledSchema.root: Arc<Node>` 持有）；`StructRefNode` 运行期读 `cls._construct_compiled`，首次解析后以 `OnceLock<Weak<Node>>` 弱缓存对方执行树根（历史基线为强缓存，已修复：不成为强根，schema 回收后回退类属性解析）；`Context`（StructNode）通过 `begin_frame`/`set_field_at` 把实例 dict 作为**单向投影 sink** 直接写入（权威在 owned 槽位；历史基线为 `inject_fields`/`take_fields` 借用实例 dict 作第二权威，已修复；旧 helper 仅保留为兼容 API 与单元测试，无生产调用点）；按名引用编译期解析、Adapter context 为只读快照（已修复）；`_mixin.py` 同文件承载 L1/L2a/L4 等 | DEC-05/10 + 第 5–6 章：计划/解析器/运行时分层；Context 在边界同步实例 dict；语义环消除；按变化轴拆分 |
+| G-ARCH-08 | 表达式能力：`ExprOp` 仅 i64 栈 + `GetInt`，无 `GetField` 对象站点；`Probe.into`/`Checksum.bytesfunc` 已在编译期解析为 `ResolvedRef::Frame(idx)`/`Local(name)`（历史基线为运行期按字段名查找，AR-10 已修复）；`Switch` 键为 `SwitchKey::IntExpr`/`ConstInt` 表达式程序（`FieldRef` 变体仅防御性保留、未暴露）；VM 栈槽上限只在运行期检查（深层合法表达式可编译、parse 才失败，AR-12 未修复）；常量参数已为静态路径（AR-16 已修复） | DEC-04/09/10/13 + [表达式实现证据](#expr-evidence) |
 | G-ARCH-09 | 声明/接口/身份不一致：`sizeof` 无 GIL、嵌套 `StructRef` 恒 Err、无公共 API；异常 `args` 有两条构造路径（低优先一致性债）；PyO3/非 abi3 无专门决策（A.5 AR-14/19）。**历史快照：缺 `@dataclass`/`InitVar`/带参 `__post_init__`（AR-13）与 `EnumInteger*` 双定义（AR-15）已修复** | DEC-14（声明校验）、DEC-15（sizeof/GIL）、DEC-07（单一定义）、DEC-16（ABI/PyO3）；见[描述符实现证据](#descriptors-evidence)与[所有权实现证据](#ownership-evidence) |
-| G-ARCH-10 | 质量治理：CI 无性能/GC/异常穿透门禁；测试中已有 GC weakref 类回收回归（`tests/unit/test_gc_class_reclamation.py`），但仍无 `ExplicitError` 子类/`KeyboardInterrupt`/`SystemExit` 用例；线程/重入未验证；parity 已知语义分歧无统一登记（A.5 AR-18） | DEC-17：各类门禁可执行且阻断回退；QA-01/02/03/05/06 的验证方式与 AC-ARCH-03/04/07/08/09；线程/重入纳入自动门禁 |
+| G-ARCH-10 | 质量治理：当前已有 GC weakref 类回收回归（`tests/unit/test_gc_class_reclamation.py`）与异常穿透参数化用例（`ExplicitError`/`CancelParsing` 子类、`KeyboardInterrupt`/`SystemExit`、普通异常 `__cause__`/`call_site`，`tests/errors/test_error_boundary_taxonomy.py`）；`gates.yml` 已有 boundary-gate 与 P0 回归 job。**仍开放**：性能回归阻断门禁、具名异常边界 gate step、线程/重入未验证、parity 已知语义分歧无统一登记（A.5 AR-18） | DEC-17：各类门禁可执行且阻断回退；QA-01/02/03/05/06 的验证方式与 AC-ARCH-03/04/07/08/09；线程/重入纳入自动门禁 |
 
 <a id="arch-a3"></a>
 ### A.3 迁移阶段与出口标准
@@ -82,9 +82,9 @@
 | AR-05 | **回调边界与异常语义（历史基线）**：原实现仅少数调用点按精确类指针分类；子类被吞/包装、`KeyboardInterrupt` 被吞或包装、`__cause__` 为 None | 高 | DEC-06/09；FR-OWN-08/09/13/16；AC-ARCH-04/11、AC-OWN-05/06/13/15 | **已修复（错误边界重设计）**：所有显式回调经 `call_user`、非精确值经归一化门（`_normalize`）；Explicit/Cancel 按 isinstance 子类保真、BaseException 直通、User 类带 `__cause__`/`call_site`/`path`；`CallSite` 收敛为 10 个显式站点 + `value_normalize`；`tests/errors/test_error_boundary_taxonomy.py`、`tests/errors/test_boundary_value_gate_regressions.py`、`tests/errors/test_normalize_contract.py` |
 | AR-06 | **`Select`/`Peek` 吞非候选错误（历史基线）**：原实现除精确 Explicit 外一律回退 | 高 | DEC-09；FR-OWN-09/13；AC-OWN-06/13 | **已修复**：唯一 `ErrorCategory` 分类表；Select/Peek/GreedyRange 只重试 DataMismatch，其他类别传播；`SelectError` 按产品决定只含 base message/path/类别、无 `candidates` 属性；`tests/errors/test_error_boundary_taxonomy.py`、`tests/errors/test_select_error_contract.py` |
 | AR-07 | **元数据镜像与双表**：`ValueKind::classify` 通配兜底、`has_expressions` 手写全变体 `match` + 节点级方法 + 两路 OR 合成、opcode 两份字符串表、`try_eval_simple_cmp` 复制 VM 语义、`InitDefault` 0/1/2 魔数、错误类指针数组；有漏项导致运行期失败的缺陷类 | 中高 | DEC-07；FR-EXPR-11；FR-DESC-06；AC-EXPR-08；AC-DESC-06/10 | — |
-| AR-08 | **Context 双权威 + Adapter context 三形态**：字段 dict 与 owned 槽位可合法分叉；只读原子字段时 Adapter context 为 `None`，含表达式时 parse 为实例 `__dict__`、build 为独立 dict；后序 Adapter 写 `a=99` 时 `inst.a==99` 而 `Bytes(a)` 仍读旧槽位；与上游 construct 写穿语义不同 | 中高 | DEC-10；FR-OWN-03/14；AC-OWN-03/12、AC-ARCH-10 | — |
-| AR-09 | **`Select` 失败只回滚流，不回滚 Context**：失败候选改写的 dict/槽位保留，随后表达式/字段读取得到“parse 成功但实例与表达式值不一致”的对象（`x=99` vs 槽位/尾部长度 7 的探针） | 高 | DEC-10；FR-OWN-14；AC-OWN-11、AC-ARCH-10 | — |
-| AR-10 | **包装器子 Context 按名读取看不到外层字段**：同一结构表达式 `Bytes(x)` 能在子 Context 读外层字段，`Probe(into="x")`/`Checksum(bytesfunc=...)` 的按名读取却报 missing（`get_field` 不沿父环境） | 中 | DEC-10；FR-EXPR-14；AC-EXPR-13、AC-ARCH-10 | — |
+| AR-08 | **Context 双权威 + Adapter context 三形态（历史基线）**：原实现字段 dict 与 owned 槽位可分叉，Adapter context 为 `None`/实例 `__dict__`/独立 dict 三形态 | 中高 | DEC-10；FR-OWN-03/14；AC-OWN-03/12、AC-ARCH-10 | **已修复**：owned 槽位唯一权威、实例/可见映射单向投影；Adapter context 四路径统一为只读 `MappingProxyType` 快照（`ContextView`），写入 `TypeError` 经 call_user 分类 User；`tests/unit/test_context_view.py` |
+| AR-09 | **`Select` 失败只回滚流，不回滚 Context（历史基线）**：原实现失败候选改写的 dict/槽位保留，出现实例与表达式值不一致的对象 | 高 | DEC-10；FR-OWN-14；AC-OWN-11、AC-ARCH-10 | **已修复**：Select/Peek/GreedyRange 候选事务（UndoLog 覆盖槽位/sink/locals/index，嵌套事务合并）：DataMismatch 重试回滚、其它类别传播前回滚、Peek 成功亦回滚、StopField 语义明确；`tests/unit/test_context_transactions.py` |
+| AR-10 | **包装器子 Context 按名读取看不到外层字段（历史基线）**：原实现 `Probe(into="x")`/`Checksum(bytesfunc=...)` 在子 Context 报 missing | 中 | DEC-10；FR-EXPR-14；AC-EXPR-13、AC-ARCH-10 | **已修复**：按名引用编译期解析为 Frame(idx)/Local(name)；宿主+局部可见、缺失/歧义/前向/WO → `CompilationError`、StructRef 隔离；`tests/unit/test_context_by_name_resolution.py` |
 | AR-11 | **R6 仅部分隔离（历史基线）**：原实现节点直接对用户对象 `extract`/`getattr`/`call1`，协议散落在 L6 | 中高 | DEC-06/17/18；目标 L7；FR-OWN-08/16；A.6.4 清单 | **已修复（数据面值契约）**：L5b/L6 只对精确内置对象执行协议 API，非精确值经 L7 归一化门；无 `From<PyErr>` 隐式折叠；静态边界门 `scripts/check_boundary.py` 0 violations（2 条 allowlist）；`tests/errors/test_boundary_value_gate_regressions.py`。unsafe/私有 ABI/运行期 import 的集中（R6 其余部分）仍按 A.6.4 清单跟踪 |
 | AR-12 | **VM 32 槽上限只在运行期检查**：40 层嵌套表达式可编译，parse 才抛 Generic `max_stack 41 exceeds VM_STACK_SLOTS 32`；31 层正常；无编译期拒绝 | 中 | DEC-04；FR-EXPR-15；AC-EXPR-14 | — |
 | AR-13 | **声明协议缺口（历史基线）**：原实现缺少 `@dataclass` 仍可静默编译/parse/build；`InitVar` + 带参 `__post_init__` 只在 parse 时 TypeError；无编译期校验 | 中 | DEC-14；FR-DESC-14；AC-DESC-14 | **已修复（声明协议校验）**：缺 `@dataclass` 在首次 parse/build 以带原因 `CompilationError` 拒绝（嵌套类在外层编译期）；`InitVar`（含字符串注解）、带必需参数的 `__post_init__`（含 staticmethod/classmethod）、`slots=True` 在类定义期拒绝；`tests/unit/test_declaration_protocol.py` |
@@ -127,14 +127,14 @@ _hashalgo ──► 标准库 enum
 lib.rs ──► compile, schema, descriptors, nodes::format_field, error（模块注册/初始化）
 compile/mod.rs ──► 几乎全部 nodes::*；schema::CompiledSchema；error, expr, stream
 schema.rs ──► context, error, nodes::{Construct, Node, struct_node::InitDefault}, path, stream
-nodes/struct_ref.rs ──► schema::CompiledSchema（运行时由 cls._construct_compiled 取得并 OnceLock 强缓存）
+nodes/struct_ref.rs ──► schema::CompiledSchema（运行时由 cls._construct_compiled 取得；执行树根以 OnceLock<Weak<Node>> 弱缓存，历史基线为强缓存）
 nodes/* ──► context, error, expr, instance, path, stream；多数节点还直接 use pyo3 / 调用 CPython
 ```
 
 相对目标层的违规/耦合边：
-- **语义/类型环**：`schema.rs`（`CompiledSchema` 持 `Node`）→ `nodes`（`StructNode` 持类、`StructRefNode` 持 `Py<PyType>`）→ `struct_ref.rs`（缓存 `Py<CompiledSchema>`）→ 回到 `schema.rs`。Rust 同 crate 可互相引用，故不是编译错，但破坏“计划/解析器/运行时”分层；目标用 `ExecutionPlan`（不持类）+ `SchemaResolver` 打破。
+- **语义/类型环**（当前）：`schema.rs`（`CompiledSchema` 持 `Arc<Node>` 执行树根，类为 `WeakClass`）→ `nodes`（`StructNode`/`StructRefNode` 仅持 `WeakClass`；`struct_ref.rs` 以 `OnceLock<Weak<Node>>` 弱缓存对端执行树根）→ 回到 `schema.rs`。Rust 同 crate 可互相引用，故不是编译错，仍是模块环并破坏“计划/解析器/运行时”分层；目标用 `ExecutionPlan`（不持类）+ `SchemaResolver` 打破。历史基线：`StructNode` 强持 `cls`、`StructRefNode` 强持 `Py<PyType>` 并缓存 `Py<CompiledSchema>`。
 - **编译入口与 builder 混居**：`src/compile/mod.rs` 同时是 L5a 的 `compile_schema` 入口与 L5b 全部族 builder；按 `type(desc).__name__` 分派并读取描述符属性。
-- **`StructRefNode` 反向依赖类生命周期**：运行期读 `_construct_compiled` 并强缓存 schema；没有独立 Resolver，导致 GC 环与模块环。
+- **`StructRefNode` 反向依赖类生命周期**（当前）：运行期仍读 `cls._construct_compiled`（类经 `WeakClass` 弱引用），首次解析后只弱缓存对端执行树根 `OnceLock<Weak<Node>>`（schema 回收后回退类属性解析）；没有独立 `Resolver` 类型，模块环仍在，但不再形成 GC 强环。历史基线为强缓存 schema 并导致 GC 环。
 - **节点直连 CPython/用户代码**：多数节点绕过目标 L7，直接 `call1`/`getattr`/`setattr`/创建 `PyLong`/`PyFloat`、读取 `__dict__` 或调用 Python 函数；L7 只是“应有职责+部分模块”，不是真实隔离层。
 
 <a id="arch-a6-3"></a>
@@ -146,7 +146,7 @@ nodes/* ──► context, error, expr, instance, path, stream；多数节点还
 | D-03/D-04：L5b 不依赖 Python 用户类；L5a/L5b 入口分离 | `src/compile/mod.rs` 入口+builder 同文件；`CompiledSchema`/`StructNode`/`StructRef` 环 | DEC-03/05；拆分 `compile/`，ExecutionPlan+Resolver |
 | D-05：L6 不依赖 CPython/Python 用户代码（经 L7） | 多数节点直接 PyO3/CPython/Python 调用；Private ABI 访问 | A.6.4 清单逐步集中到 L7；`call_user` 统一端口 |
 | D-06：L7 不反向依赖节点/VM/编译 | 目前功能散落在节点与 `schema.rs`/`error.rs`/`instance.rs`；`instance.rs`/`error.rs` 只覆盖部分 | 迁移阶段 A 建立 `call_user`/错误分类表；A.6.4 证据 |
-| D-09/D-10：计划只读、Context 权威、候选回滚 | 有表达式时 Adapter context 是活 `__dict__`；Select 不回滚 Context；`inject_fields` 借用实例 dict | DEC-10；Context/Adapter 契约与回滚测试 |
+| D-09/D-10：计划只读、Context 权威、候选回滚 | 历史基线：Adapter context 曾是活 `__dict__`、Select 不回滚 Context；当前已修复（AR-08/09/10） | DEC-10；Context/Adapter 契约与回滚测试 |
 
 <a id="arch-a6-4"></a>
 #### A.6.4 CPython 互操作/隔离现状（R6 证据清单）
@@ -166,11 +166,11 @@ nodes/* ──► context, error, expr, instance, path, stream；多数节点还
 | GC/weakref | 历史：动态 `StructMixin` 类经两次 `gc.collect()` 仍存活，`AlignedStruct`/含 Adapter 泄漏。当前：动态/嵌套/自互引用/Adapter/任意对象回指环均可回收，`gc.is_tracked(schema)==True`；仅持 schema 时 `_parse_raw` 抛 `UnresolvedReferenceError`（`tests/unit/test_gc_class_reclamation.py`） | AR-01；AC-ARCH-03 |
 | 嵌套表达式 40 层 | 编译成功；parse 抛 Generic：`expression max_stack 41 exceeds VM_STACK_SLOTS 32`；31 层正常 | AR-12；AC-EXPR-14 |
 | 回调异常 | 历史：`ExplicitError` 子类在 Select 被吞、`KeyboardInterrupt` 被吞/包装、`__cause__ is None`。当前：子类保真、BaseException 直通、User 类带 cause/`call_site`（`tests/errors/test_error_boundary_taxonomy.py`） | AR-05；AC-OWN-05/06 |
-| Context 形态 | 仅原子字段时 Adapter context parse/build 均为 `None`；含表达式时 parse 为实例 `__dict__`、build 为独立 dict；后序 Adapter 写 `a=99` 后 `inst.a==99`，`Bytes(a)` 仍读槽位 2 | AR-08；AC-OWN-03/12 |
-| Select 回滚 | 失败候选把 `x` 改成 99 后，parse 仍成功，实例的 `x==99` 而槽位/后续 `Bytes(x)` 使用 7（仍未修复） | AR-09；AC-OWN-11 |
+| Context 形态 | 历史：三形态（`None`/实例 `__dict__`/独立 dict）且写穿分叉。当前：四路径均为只读 `MappingProxyType` 快照，写 → `TypeError`（User），与槽位一致（`tests/unit/test_context_view.py`） | AR-08；AC-OWN-03/12 |
+| Select 回滚 | 历史：失败候选改写保留、实例与槽位分叉。当前：候选失败回滚流与 Context 副作用，Control/Host/User/Program 传播前亦回滚，Peek 成功亦回滚（`tests/unit/test_context_transactions.py`） | AR-09；AC-OWN-11 |
 | 容错分类/SelectError 契约 | 历史：`Select`/`Peek` 吞非 Explicit 错误。当前：只重试 DataMismatch，其他类别传播；`SelectError` 只含 base message（parse `no subconstruct matched`）/path/类别，无 `candidates` 属性，空 `Select` 仍报错（`tests/errors/test_select_error_contract.py`） | AR-06；AC-OWN-06/13 |
 | 值契约/边界门 | 历史：节点直接 `extract` 用户对象、`From<PyErr>` 隐式折叠、`Bytes(2)` 字段参数对象可触发协议。当前：`Bytes(object())` 构造器 `TypeError`、`__index__` 抛 KBI 原样穿出构造器、非精确字段值经 `_normalize`（`call_site="value_normalize"`）；`scripts/check_boundary.py` 0 violations / 2 allowlisted | AR-11；AC-ARCH-11、AC-IFC-01–07 |
-| 外层字段按名读取 | 表达式 `Bytes(x)` 能读外层字段；包装器子 context 的 `Probe(into="x")`/按名读取报 missing | AR-10；AC-EXPR-13 |
+| 外层字段按名读取 | 历史：`Probe(into="x")` 在子 context 报 missing。当前：编译期解析宿主/局部字段，缺失/歧义/前向/WO → `CompilationError`（`tests/unit/test_context_by_name_resolution.py`） | AR-10；AC-EXPR-13 |
 | 常量参数 | 历史：`Bytes(2)` 字段为 `kw_only=True, default=None`，整 Struct 走表达式路径。当前：`Bytes(2)`/`Array(2,X)`/`BitsInteger(8)` 为 Required、无表达式路径；`Bytes(count)` 为 Optional；`Default(Byte, 1)` 默认 `1`、`If(1, …)`/`Checksum(start/end)` 默认 `None`；`Bytes(-1)` 运行期 `FieldLengthError`，`Bytes(2**100)` 编译期 `CompilationError`（`tests/integration/test_constant_int_params.py`） | AR-16；AC-EXPR-12 |
 | 声明协议 | 历史：缺 `@dataclass` 仍可编译/parse/build，`InitVar` + 带参 `__post_init__(scale)` 在 parse 抛 TypeError。当前：缺 `@dataclass` 在首次 parse/build 报带原因 `CompilationError`（嵌套在外层编译期）；`InitVar`/带必需参数 `__post_init__`/`slots=True` 在类定义期报 `CompilationError`（`tests/unit/test_declaration_protocol.py`） | AR-13；AC-DESC-14 |
 | `sizeof` | `StructRef` 的 sizeof Err；嵌套 `static_size` 无（需预分配）；无公共用户 `sizeof` | AR-14；DEC-15 |
@@ -188,7 +188,8 @@ nodes/* ──► context, error, expr, instance, path, stream；多数节点还
 - owned 槽位与内联/溢出存储（前 16 内联、超出 overflow；字段数不截断）；`GetInt` 从 owned 槽位取值；`set_expr_value_raw`/`expr_value_ptr` 等裸指针 setter 已删除。
 - `RepeatUntil` 的 Index/Element 已使用 owned 槽位保活；>256 下标、`discard=True`、Adapter 改写 dict 后读槽位快照等场景已有回归测试。
 - `Node::has_expressions` 已去掉通配并覆盖 `Bytes(Expr)`/`Computed` 等；`Sequence`/`Union`/`FocusedSeq` 已能读取外层字段。
-- 显式 `ExprEnv`/`ExprSite`/站点 ID、包装器透传策略、`GetField`、循环虚拟槽位、`EvalView`、VM 资源上限的编译期校验、常量参数为静态路径、按名读取与表达式同可见性、Context 只读投影/回滚 **尚未落地**，仍属目标设计。
+- **已落地**（见 A.5 AR-09/10/16 当前状态）：常量参数为静态路径、按名引用编译期解析（与表达式同可见性）、Context 槽位单一权威/只读投影/候选事务回滚。
+- **仍属目标设计**：显式 `ExprEnv`/`ExprSite` 类型与站点 ID、包装器透传策略元数据、`GetField` 对象站点、`RepeatUntil` 的显式循环虚拟槽位、`EvalView`、VM 资源上限的编译期校验。
 
 ### B.2 与规范正文的差距
 
@@ -196,12 +197,12 @@ nodes/* ──► context, error, expr, instance, path, stream；多数节点还
 |------|--------------------|----------------|
 | AST 来源 | `_ExprMixin`/`_FieldDescriptor`/`_ExprRef` 运算符重载产生 Python 树；`_compile_expr_tree`/`_emit_expr_ops` 后序遍历成 tuple 列表（`_mixin.py`） | FR-EXPR-01/05；保留 AST 层，但站点由 L3 metadata 声明，不再递归猜属性 |
 | 程序与站点 | 程序是纯 `ExprOp` 列表；`expr_programs` 为扁平 `{field_index: {param_name: [ops]}}`；同名参数冲突靠 `_merge_expr_param` 报错（`_mixin.py`）。Rust 侧 `Enum/FlagsEnum/Mapping/OneOf/NoneOf/NamedTuple` 的 inner 编译传 `&[]`，Python 已收集的表达式被丢弃且报“no expression program”；`Select(Bytes(a), Bytes(b))` 因同名 `length` 编译失败 | FR-EXPR-03/14；每站点一份程序，带 env/site；包装器按 spec 透传，不丢表达式/不误归因 |
-| 作用域与 Context | Struct 槽位为字段索引；`Sequence`/`Union`/`FocusedSeq` 通过 `new_child_inherit_expr` 复制父槽位并置 `inherit_expr`；`RepeatUntil` 把 Index/Element 写进字段槽位（`src/context.rs`、`src/nodes/repeat_until.rs`、`sequence.rs`、`union.rs`、`focused_seq.rs`）。Context 的 dict 与槽位是双事实源，Adapter context 有三种形态（见[架构层证据 A.5](#arch-a5) AR-08/09）；包装器子 Context 的 `Probe.into`/`Checksum` 按名读取看不到外层字段（AR-10） | FR-EXPR-04/09/07/08；显式 `ExprEnv` 父链（只读）+ 循环虚拟槽位；槽位权威/只读投影/回滚；按名与表达式同可见性 |
-| 操作集与资源 | `ExprOp` 为 i64 栈 + `GetInt(usize)`；字符串 key 走 `SwitchKey::FieldRef(FieldName)`、`Probe.into` 走字段名，无 `GetField`；VM 栈槽上限只在运行期检查（40 层嵌套可编译、parse 才失败；31 层正常）；常量整数参数被编为 `Const` 程序（见 B.4 测量） | FR-EXPR-06/07/13/15；`GetField` 对象站点；VM 上限编译期拒绝；常量不是 `ExprSite` |
-| 槽位所有权 | **已落地**：`Context` 槽位为 owned `Option<Py<PyAny>>`，内联 16 + overflow；`GetInt` 从 owned 槽位取对象；裸指针 setter 已删除 | FR-EXPR-08 的槽位部分已满足；不要退回 borrowed 槽位；投影/回滚仍是目标 |
+| 作用域与 Context（当前实现） | Struct 槽位为字段索引；`Sequence`/`Union`/`FocusedSeq` 通过 `new_child` 共享宿主 frame 并叠加局部命名 locals（不复制父槽位；旧 `new_child_inherit_expr`/`inherit_expr` 仅为兼容 API/测试）；`RepeatUntil` 把 Index/Element 写进字段槽位（`src/context.rs`、`src/nodes/repeat_until.rs`）。Context 槽位为唯一权威，实例 dict/局部命名为单向投影 sink，Adapter context 为只读 `MappingProxyType` 快照，候选事务经 `UndoLog` 回滚，`Probe.into`/`Checksum` 按名引用编译期解析为 `Frame(idx)`/`Local(name)`。历史基线（双事实源/三形态/不回滚/按名看不到外层）见[架构层证据 A.5](#arch-a5) AR-08/09/10，已修复 | FR-EXPR-04/09/07/08 中已满足：槽位权威/只读投影/回滚、按名与表达式同可见性；剩余目标：显式 `ExprEnv` 父链类型 + 循环虚拟槽位 |
+| 操作集与资源 | `ExprOp` 为 i64 栈 + `GetInt(usize)`，无 `GetField`；`Probe.into`/`Checksum` 按名引用编译期解析为 `ResolvedRef::Frame/Local`（历史基线为运行期按字段名查找，已修复）；`Switch` 键为 `SwitchKey::IntExpr`/`ConstInt` 表达式程序；VM 栈槽上限只在运行期检查（40 层嵌套可编译、parse 才失败；31 层正常）；常量整数参数已为静态路径（AR-16 已修复；历史测量见 B.4） | FR-EXPR-06/07/13/15；`GetField` 对象站点；VM 上限编译期拒绝；常量不是 `ExprSite` |
+| 槽位所有权 | **已落地**：`Context` 槽位为 owned `Option<Py<PyAny>>`，内联 16 + overflow；`GetInt` 从 owned 槽位取对象；裸指针 setter 已删除 | FR-EXPR-08 的槽位部分已满足；不要退回 borrowed 槽位；只读投影与候选回滚已落地 |
 | 元数据 | `Node::has_expressions` 是手写全变体 `match` + 节点级方法；`ValueKind::classify` 用 `_ =>` 兜底；`compile_schema` 按 `expr_programs` 与树扫描两路合成 `has_expressions`（结构测量见 B.4；`src/nodes/mod.rs`、`src/nodes/struct_node.rs`、`src/compile/mod.rs`） | FR-EXPR-11；构造期元数据/`PlanSummary`；`has_expressions` 派生；移除 `ValueKind` 通配与两路合成 |
 | 校验 | 同层前向/WO 引用/运算符支持检查在 Python（`_check_forward_reference`、`_check_wo_reference`、`_emit_expr_ops`）；程序解析与运行期槽位检查在 Rust | FR-EXPR-02/04/12；源码级校验归 L4，IR/栈/类型校验归 L5b；类型前向引用按 DEC-11 开放，不属于表达式同层引用 |
-| 原生对象路径 | `Switch` 与 `Probe` 的对象读取各有一套按名路径（`src/nodes/switch.rs`、`probe.rs`）；`Probe.into`/`Checksum` 按名读取不沿父环境 | FR-EXPR-07/14；统一为对象站点（`GetField`/等价声明式访问）；按名可见性统一 |
+| 原生对象路径（历史基线） | 原实现 `Probe`/`Checksum` 各有一套运行期按名路径且不沿父环境（`Switch` 键走表达式程序）；当前 `Probe.into`/`Checksum.bytesfunc` 已改为编译期解析 `Frame(idx)`/`Local(name)`（AR-10 已修复） | FR-EXPR-07/14；统一为对象站点（`GetField`/等价声明式访问）；按名可见性统一（已实现） |
 | 常量参数（已修复，常量整型参数静态化） | 历史基线：`Bytes(2)` 生成 `Const` 程序、字段 `kw_only/default=None`。当前：静态长度/计数不生成程序、字段 Required；`Bytes(count)` 仍站点；spec 表达式型参数（func/value/start/end/cond）上的常量保留 `Const` 站点（`tests/integration/test_constant_int_params.py`） | FR-EXPR-13；常量参数为静态路径、不产生站点、不改变默认值/表达式路径 |
 
 ### B.3 迁移步骤与出口标准
@@ -228,7 +229,7 @@ nodes/* ──► context, error, expr, instance, path, stream；多数节点还
 > 本附录不属于规范性要求；记录当前实现、差距、迁移步骤与验证/测量。实现变化时同步本附录。
 
 ### C.1 已落地基线
-- owned 表达式槽位（`Option<Py<PyAny>>`，内联 16 + overflow，不截断）；`set_expr_value_raw`/`expr_value_ptr` 等裸指针 setter 已删除；`RepeatUntil` 的 Index/Element 使用 owned 写入；`inject_fields`/`take_fields`/`init_expr_values` 清空旧槽；`Sequence`/`Union`/`FocusedSeq` 通过 `new_child_inherit_expr` 的 `clone_ref` 继承外层环境。
+- owned 表达式槽位（`Option<Py<PyAny>>`，内联 16 + overflow，不截断）；`set_expr_value_raw`/`expr_value_ptr` 等裸指针 setter 已删除；`RepeatUntil` 的 Index/Element 使用 owned 写入；`inject_fields`/`take_fields`/`init_expr_values` 清空旧槽；生产包装器（`Sequence`/`Union`/`FocusedSeq`）通过 `new_child` 共享宿主 frame + locals（不复制父槽位；`new_child_inherit_expr` 仅为兼容 API/测试）；实例 dict/局部命名为单向投影 sink，候选事务以 `UndoLog` 回滚，Adapter 可见映射为 `MappingProxyType` 快照。
 - `__post_init__`/Adapter 回调错误已统一分类（子类/BaseException/原因链，见 C.2、架构层证据 A.5 AR-05）；`Union::build` 已移除重复查找的 `expect`。
 - 详细测试基线见[测试策略](testing.md)与[验收标准](acceptance-criteria.md)。
 
@@ -236,13 +237,13 @@ nodes/* ──► context, error, expr, instance, path, stream；多数节点还
 
 | 差距 | 当前证据 | 目标 |
 |------|----------|------|
-| GC 不可见强环（历史基线） | 原实现 `CompiledSchema { root, cls: Py<PyType>, … }`；`StructNode` 另持 `cls`；`StructRefNode { cls, schema_cache: OnceLock<Py<CompiledSchema>> }`；用户类 `_construct_compiled` 强引用句柄；Adapter 节点持 bound method；无 `__traverse__`/`__clear__` 接入。**当前**：计划弱引用类并实现 `__traverse__`，类可回收；仅持 schema 时抛 `UnresolvedReferenceError`；无 `__clear__`（见 AR-01）。独立审视：`gc.is_tracked(schema)==False`，动态类 weakref 经多次 `gc.collect()` 仍存活，`AlignedStruct`/含 Adapter 的类同样泄漏（架构层证据 A.5 AR-01、架构层证据 A.6.5） | FR-OWN-05/06：计划不持类、句柄弱引用/入口类令牌、`SchemaResolver` 弱缓存；必要时 GC 协议；CI weakref 门禁（DEC-17） |
-| Context 双权威/实例耦合 | Context 的 `fields: Option<Bound<'py, PyDict>>`；StructNode parse 用 `inject_fields` 借用实例 dict；表达式 owned 槽位与 dict 可合法分叉；Adapter context 在无表达式/parse/build 三路径分别是 `None`、实例 `__dict__`、独立 dict；后序回调写 `a=99` 时实例为 99 而 `Bytes(a)` 仍读旧槽位；`Select` 失败候选不回滚 Context、实例与表达式值可不一致；包装器子 Context 的按名读取看不到外层字段（`src/context.rs`、`src/nodes/struct_node.rs`、`select.rs` 等；架构层证据 A.5 AR-08/09/10、架构层证据 A.6.5） | FR-OWN-02/03/14：owned 槽位权威、只读投影、Adapter context 单形态、候选回滚（槽位+流+投影）、按名与表达式同可见性（DEC-10） |
+| GC 不可见强环（历史基线） | 原实现 `CompiledSchema { root, cls: Py<PyType>, … }`；`StructNode` 另持 `cls`；`StructRefNode { cls, schema_cache: OnceLock<Py<CompiledSchema>> }`；用户类 `_construct_compiled` 强引用句柄；Adapter 节点持 bound method；无 `__traverse__`/`__clear__` 接入。**历史（独立审视失败基线）**：`gc.is_tracked(schema)==False`，动态类 weakref 经多次 `gc.collect()` 仍存活，`AlignedStruct`/含 Adapter 的类同样泄漏（架构层证据 A.5 AR-01、架构层证据 A.6.5）。**当前（已修复）**：计划以 `WeakClass` 弱引用类并实现 `__traverse__`，类可回收；仅持 schema 而类已回收时抛 `UnresolvedReferenceError`；无 `__clear__`（见 AR-01） | FR-OWN-05/06：计划不持类、句柄弱引用/入口类令牌、`SchemaResolver` 弱缓存；必要时 GC 协议；CI weakref 门禁（DEC-17） |
+| Context 双权威/实例耦合（历史基线，已修复） | 原实现 Context 的 `fields: Option<Bound<'py, PyDict>>`；StructNode parse 用 `inject_fields` 借用实例 dict；表达式 owned 槽位与 dict 可合法分叉；Adapter context 在无表达式/parse/build 三路径分别是 `None`、实例 `__dict__`、独立 dict；后序回调写 `a=99` 时实例为 99 而 `Bytes(a)` 仍读旧槽位；`Select` 失败候选不回滚 Context、实例与表达式值可不一致；包装器子 Context 的按名读取看不到外层字段（`src/context.rs`、`src/nodes/struct_node.rs`、`select.rs` 等；架构层证据 A.5 AR-08/09/10、架构层证据 A.6.5） | FR-OWN-02/03/14：owned 槽位权威、只读投影、Adapter context 单形态、候选回滚（槽位+流+投影）、按名与表达式同可见性（DEC-10） |
 | 错误分类只在部分回调点/按精确类（历史基线，已修复：统一 `call_user`/`normalize` 边界与分类表） | 原实现仅 `adapter_callback.rs` 与 `struct_node.rs` 的 `__post_init__` 调用 `classify_user_pyerr`，且按精确类对象指针比较；`checksum.rs`、`named_tuple.rs`、`enum_node.rs`、`hex.rs` 等直接 `map_err`；`From<PyErr>` 把非精确控制流异常降为 Generic。独立探针：`ExplicitError` 子类在 Select 被吞/在 `__post_init__` 被包；`KeyboardInterrupt` 被吞/包；普通异常 `__cause__ is None`；hashfunc 抛 `CancelParsing` 变成 `ChecksumError`；`Select`/`Peek` 把除精确 Explicit 外的所有错误（含 Program/Control/Host）当候选失败（架构层证据 A.5 AR-05/06） | FR-OWN-08/09/13：所有回调经 `call_user`；`isinstance` 子类、BaseException 直通、cause、错误分类学、只重试 DataMismatch、`SelectError` 默认 base message/path/类别（DEC-06/09） |
-| `Select` 回滚/Context 形态 | 候选失败只恢复流位置、不回滚本候选写入的 dict/槽位；探针出现实例 `x=99` 而槽位/尾部长度仍为 7 的成功对象；Adapter context 三形态与只读/写穿契约不一致 | FR-OWN-03/14：Context 单权威/投影、单向上下文回滚（DEC-10）；AC-OWN-11/12 |
-| EvalView 尚未实现 | owned 槽位已落地且安全；无 overlay 类型；`Sequence`/`Union`/`FocusedSeq` 仍整份复制父槽位（`new_child_inherit_expr`/`inherit_expr`） | FR-OWN-04：显式父环境 + 循环虚拟槽位；可选 overlay |
+| `Select` 回滚/Context 形态（历史基线，已修复） | 原实现候选失败只恢复流位置、不回滚 dict/槽位；Adapter context 三形态与只读/写穿契约不一致 | FR-OWN-03/14：Context 单权威/投影、单向上下文回滚（DEC-10）；AC-OWN-11/12 |
+| EvalView 尚未实现 | owned 槽位已落地且安全；无 overlay 类型；包装器已共享宿主 frame + locals（不复制父槽位） | FR-OWN-04：可选 overlay（显式父环境/循环虚拟槽位见表达式证据） |
 | 类型前向引用/lazy 与导入 | `compile_schema` 生产路径不产生 `UnresolvedReference`，公开语法没有前向引用入口；lazy 桩/`_retry_compile` 只用 `_cached_descriptors` 重跑并被 monkeypatch 测试；扩展缺失时在深栈以 `ConstructError` 失败（不是可操作 `ImportError`），`__init__.py`/`_mixin.py` 多处 `try/except ImportError` 实际未提供降级路径，`__all__` 未校验（架构层证据 A.5 AR-04/AR-11、架构层证据 A.6.5） | FR-OWN-11 扩展硬依赖/fail-fast；类型前向引用按 DEC-11 待决策（不把 lazy 当目标；不支持则删机制并修文档） |
-| 模块与缓存边 | `schema.rs` 暴露 `root()` 给 `struct_ref.rs`（模块环）；`StructRefNode` 运行期读 `cls._construct_compiled` 并强缓存 | FR-OWN-05/06：计划/解析器/运行时分层；解析通过 `SchemaResolver`，不通过用户类属性 |
+| 模块与缓存边（当前） | `schema.rs` 暴露 `root_arc()` 给 `struct_ref.rs`（模块环仍在）；`StructRefNode` 运行期读 `cls._construct_compiled`（类为 `WeakClass`）并以 `OnceLock<Weak<Node>>` 弱缓存执行树根（历史基线为强缓存 schema，已修复） | FR-OWN-05/06：计划/解析器/运行时分层；解析通过 `SchemaResolver`，不通过用户类属性 |
 | `sizeof`/质量门禁 | `Construct::sizeof` 无 Python 令牌，StructRef 恒 Err、无公共 API；历史：审视时 CI 无性能/GC/异常穿透门禁且无弱引用/子类/KBI 用例。当前：`gates.yml` 已有 boundary-gate 与 P0 回归（GC weakref、声明协议、EnumInteger 单源、常量参数），错误边界参数化测试（子类/KBI/cause）随全量 `python-tests` 运行；仍缺性能阻断门禁与具名异常边界 step；线程/重入未验证；parity 无分歧登记（架构层证据 A.5 AR-14/AR-18） | FR-OWN-15（DEC-15）；DEC-17 自动门禁与 QA/AC；当前缺口见架构层证据 A.4/A.5 |
 
 ### C.3 迁移步骤与出口标准
@@ -251,7 +252,7 @@ nodes/* ──► context, error, expr, instance, path, stream；多数节点还
 |------|------|----------|
 | A 安全与语义（进行中；owned 槽已落地） | owned 槽位保持；统一 `call_user` 并建立错误分类学（isinstance 子类、BaseException 直通、cause、Select/Peek 只重试 DataMismatch）；打破 GC 环并补弱引用门禁（GC 环已拆、弱引用回归已建；CI 门禁待建）；Context 单权威/只读投影/候选回滚；迁移所有回调点；消除用户数据触发的 `expect`/panic；按 DEC-17 建门禁 | GC weakref、参数化异常穿透、Context 回滚/一致性门禁通过并进入 CI；不变量测试通过；无性能明显回退；架构层证据 A.5/A.6 失败基线转绿 |
 | B 计划/类生命周期与接口 | `CompiledSchema`/`StructNode` 类所有权解耦（入口类令牌/弱引用）；Context 不再长期借用实例 dict；`SchemaResolver` 规划；`sizeof` 带 GIL 或 plan 级大小（DEC-15）；扩展导入 fail-fast；类型前向引用按 DEC-11 决策（不支持则删 lazy 机制，支持则先定义语法与单管线 AC） | 动态类弱引用可回收；嵌套解析正确；类型前向引用行为符合决策；`sizeof`/导入 AC 通过；热路径无类属性查询；旧路径删除 |
-| C 资源与性能深化 | 可选 `EvalView`（若基准支持）；`Arc<ExecutionPlan>` 共享；移除遗留 `OnceLock<Py<CompiledSchema>>` 型强缓存；按 DEC-17 建立稳定性能/GC 门禁 | 性能门槛通过；无 GC 泄漏；门禁阻断回归；不引入新的借用逃逸路径 |
+| C 资源与性能深化 | 可选 `EvalView`（若基准支持）；`Arc<ExecutionPlan>` 共享；`OnceLock<Py<CompiledSchema>>` 型强缓存已移除（当前为 `OnceLock<Weak<Node>>`）；按 DEC-17 建立稳定性能/GC 门禁 | 性能门槛通过；无 GC 泄漏；门禁阻断回归；不引入新的借用逃逸路径 |
 
 **主要风险**：owned 槽位/回滚的引用计数或复制成本（以正确性优先，仅当基准支持时做 `EvalView`，overlay 不得逃逸；候选回滚按失败路径成本设计）；`__clear__` 与共享计划的清理语义（优先拆环/弱引用；必须 GC 时明确边界并测试多持有者）；错误语义按 DEC-06/09 收敛会改变既有行为/上游差异，必须 API 评审与 parity 登记；类型前向引用在 DEC-11 决策前不得当承诺；fail-fast 导入是契约变化，需要 API/安装文档说明（见[验收标准](acceptance-criteria.md)）。
 

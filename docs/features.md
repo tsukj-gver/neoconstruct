@@ -2,7 +2,7 @@
 
 已实现 **100 多个构造器**，覆盖：
 
-> 这是一份功能清单，不等于任意构造器组合都可嵌套。当前确认的已知缺陷和限制（六类包装器丢失 inner 表达式、`Select(Bytes(a), Bytes(b))` 同名参数冲突、Context 快照、VM 32 槽只在运行期报错等）见[已知问题](api/known-issues.md)与[已知限制](limitations.md)。
+> 这是一份功能清单，不等于任意构造器组合都可嵌套。当前确认的已知缺陷和限制（六类包装器丢失 inner 表达式、`Select(Bytes(a), Bytes(b))` 同名参数冲突、VM 32 槽只在运行期报错等）见[已知问题](api/known-issues.md)与[已知限制](limitations.md)。
 
 - **Primitives**：`Int8ub`~`Int64sl` / `Float16b`~`Float64l` / `Byte`/`Short`/`Int`/`Long` 别名 / `Bytes` / `GreedyBytes` / `BytesInteger` / `VarInt` / `ZigZag`
 - **Strings**：`CString` / `GreedyString` / `PaddedString` / `PascalString` / `NullTerminated` / `NullStripped`

@@ -42,41 +42,18 @@ class P(StructMixin):
 测试：[test_error_boundary_taxonomy.py](../../tests/errors/test_error_boundary_taxonomy.py)、[test_boundary_value_gate_regressions.py](../../tests/errors/test_boundary_value_gate_regressions.py)、[test_normalize_contract.py](../../tests/errors/test_normalize_contract.py)。旧描述（精确类识别、KBI 被包装/吞、`__cause__` 为 `None`）已不再成立；默认 `SelectError` 不提供候选链（见 [test_select_error_contract.py](../../tests/errors/test_select_error_contract.py)）；有意变更已进入兼容性登记（见 [compatibility.md](compatibility.md)）。
 
 <a id="context"></a>
-## 3. Context：快照、三种形态与失败回滚
+## 3. Context：单一权威、只读快照与事务回滚（✅ 已修复）
 
-**⚠️ 已知问题（非承诺）**：Adapter/`__post_init__` 看到的 `context` 不是一个恒定的“字段字典”，表达式也不一定读取其显示的最新值。
+当前行为（规范见 DEC-10 与[所有权设计](../design/ownership-and-ffi.md)）：
 
-### 3.1 Adapter 修改 context 不更新表达式快照
+- **单一权威**：表达式槽位（`EnvFrame` owned 槽位）是编译消费者的唯一权威值；实例属性与 Adapter 可见映射都是它的单向投影，不会与槽位分叉。
+- **只读快照**：Adapter 回调收到的 `context` 在所有路径（无/有表达式、parse/build）都是同一种只读 `MappingProxyType` 快照（公开别名 `ContextView`；从不为 `None`），内容为当前已可见字段的权威值；写入 `context[...]` 抛 `TypeError`（经回调边界分类为 User）。`Probe()` 不带 `into` 时打印的也是该只读快照。这是与 Python construct 的有意差异（construct 传递可写共享 dict）；写 context 不再是影响表达式的途径。
+- **候选事务**：`Select`/`Peek`/`GreedyRange` 的每个候选/迭代是事务：以 DataMismatch 失败时回滚流位置与本候选的 Context 副作用后再重试/返回/终止；Control/Host/User/Program 类错误传播前同样回滚；`Peek` 成功时也回滚。`StopField` 穿过 `Select` 在提交后传播，`Peek` 不吞 `StopField`，`GreedyRange` 每迭代遇 `StopField`/DataMismatch 回滚后 seek 并结束。嵌套事务的撤销记录合并；无表达式 Struct 的占位上下文为 no-op。
+- **编译期按名解析**：`Probe(into=...)`、`Checksum(bytesfunc=...)` 的字段名在**编译期**解析为宿主字段槽位（`ResolvedRef::Frame`）或包装器局部字段（`ResolvedRef::Local`）；`Switch` 的键是表达式程序（`SwitchKey::IntExpr`/`ConstInt`），不走按名解析：可见性为宿主 Struct 的前序字段加 `Sequence`/`Union`/`FocusedSeq` 等当前包装器的局部字段；名字缺失、宿主与局部同名（或多层局部同名）产生歧义、引用前向字段或 WO 字段 → `CompilationError`；嵌套 `StructMixin` 的字段不能按名跨层引用（StructRef 隔离）。`Checksum(bytesfunc=...)` 仍只是字段名字符串（不是 callable），其值须为 bytes-like。
 
-当 Adapter 的 `_decode` / `_encode` 原地修改 `context["x"] = 99` 时：
+有意行为变化：`Probe(into=...)`/`Checksum(bytesfunc=...)` 引用不存在的字段从运行期 `<field ... missing>`/`ChecksumError: ... missing in context` 改为**编译期 `CompilationError`**；Adapter 回调写 context 从“静默无效/写穿”改为 `TypeError`。
 
-- 后续表达式（`Bytes(x)`、`Switch(x, ...)`、`Computed(x + 1)` 等）仍读解析阶段写入的 owned 槽位快照（例如原来的 `2`），不会读到 `99`；
-- Python `construct` 2.x 中共享的 context 会读到修改后的值；当前 neoconstruct 与它**不一致**；
-- 若 parse 的 `context` 恰好是实例的 `__dict__`（见 3.2），把 `x` 改成 `99` 会让最终实例字段变成 `99`，而表达式仍按 `2` 消费字节，得到自相矛盾的对象。
-
-### 3.2 context 的三种形态
-
-| 场景 | 传给 Adapter 回调的 `context` |
-|---|---|
-| 该 Struct 没有表达式程序（只有普通原子字段等） | `None`（parse 与 build 都可能） |
-| 有表达式程序的 Struct，parse | 正在构造的实例的 `__dict__` **同一个 dict 对象** |
-| 有表达式程序的 Struct，build | 独立的 `dict`（不是实例 `__dict__`） |
-
-不应假设回调中 `context` 总是 dict 且总是可写；访问字段前应先判断 `context is None`。独立调用 `Adapter.parse/build` 时则是 `dict(kw)`（见 [macros.md](macros.md#adapter)）。
-
-### 3.3 `Select` 失败候选不回滚 context
-
-`Select` 回滚的是流位置，不是 context。失败候选的回调可以先把 `context["x"] = 99`，再抛错让 `Select` 尝试下一候选；最终 parse 成功时，实例中的 `x` 可能是被改写的 `99`，而后面的表达式槽位仍是原值（例如 `Bytes(x)` 读到 7）。结果是实例字段、字节消费和校验逻辑可以互相矛盾。不应在容错候选中修改 context 作为提交状态。
-
-### 3.4 子上下文按名读取看不到外层字段
-
-`Sequence` / `Union` / `FocusedSeq` 等进入子上下文时，表达式通过继承的槽位可以读取外层前序字段；但 `context.get_field(name)` 这类**按名查 dict** 的消费者只看当前层 dict。因此：
-
-- 在 `Sequence(Int8ub, Probe(into="x"))` 里，即使外层 Struct 有 `x`，`Probe(into="x")` 也会打印 `<field x missing>`；
-- 在包装器内部用 `Checksum(..., bytesfunc="x")` 引用外层字段名，可能得到 `ChecksumError: bytes field 'x' missing in context`；
-- 同一字段的 `Bytes(x)` / `Switch(x, ...)` 等表达式消费者却可能正常工作。
-
-这是当前作用域的已知不一致，不应以“表达式能读”推断“按名也能读”。`Checksum` 的 `bytesfunc` 应引用同一子上下文能按名取得的 bytes 字段，或改用 `start/end`+外层可求值字段（在当前子层也按表达式槽位读）。
+已知限制：`GreedyRange` 迭代内的 `Index()` 表达式当前不可用（既有 Index 语义限制）。测试：[test_context_view.py](../../tests/unit/test_context_view.py)、[test_context_transactions.py](../../tests/unit/test_context_transactions.py)、[test_context_by_name_resolution.py](../../tests/unit/test_context_by_name_resolution.py)。
 
 <a id="vm-and-declarations"></a>
 ## 4. VM、声明协议、常量参数与静态大小
@@ -99,7 +76,7 @@ parse 直接填充实例，随后**无参**调用 `__post_init__()`；`@dataclas
 
 ### 4.5 常量长度/计数参数是静态参数；spec 表达式型参数保留站点（✅ 已修复）
 
-静态参数位上的整型常量（`Bytes(2)`、`Array(2, X)`、`BitsInteger(8)`、`PaddedString(4, "utf8")`、`Aligned(4, …)`、`Pointer(0, Bytes(1))` 内层等）**不再生成 `ExprProgram`/站点**：字段保持必需 positional，整个 Struct 不因这类常量走表达式路径（静态场景下 Adapter `context` 仍为 `None`）。
+静态参数位上的整型常量（`Bytes(2)`、`Array(2, X)`、`BitsInteger(8)`、`PaddedString(4, "utf8")`、`Aligned(4, …)`、`Pointer(0, Bytes(1))` 内层等）**不再生成 `ExprProgram`/站点**：字段保持必需 positional，整个 Struct 不因这类常量走表达式路径（Adapter `context` 仍是同形态只读快照）。
 
 构造器 spec 明确声明的**表达式型参数**（`Default.value`、`Rebuild`/`Computed`/`Check.func`、`IfThenElse`/`StopIf.cond`、`Checksum.start/end`；`RepeatUntil.terminator` 走专门分支）上的整型常量**保留为单条 `Const` 站点**：`Default(Byte, 1)` 的默认值为 `1`（kw_only）；`If(1, Byte)`、`Checksum(start=0, end=2)` 的默认值为 `None`（kw_only）。字段引用形式（`Bytes(count)`、`Array(count, X)`）仍为站点，默认 `None`。
 
@@ -114,7 +91,7 @@ parse 直接填充实例，随后**无参**调用 `__post_init__()`；`@dataclas
 
 ### 5.1 Adapter 独立调用与嵌入字段是两套语义
 
-**⚠️ 已知限制**：`Adapter.parse/build` 的独立入口只对同时具有 `.parse`/`.build` 的 `subcon` 可用（另一个 Adapter 或 Struct 类）；它直接把 `**kw` 传给 `subcon`，故障/取消/验证异常的包装也与嵌入 Rust 字段不同。嵌入 Struct 时走 native 回调路径：`context` 可能为 `None`，普通异常被包成 `GenericConstructError`，`Validator` 的失败也会在回调边界被包装。两条路径不应相互类比；详见 [macros.md](macros.md#adapter) 和上述异常/context 边界。另：目标设计中的 [DEC-12](../architecture.md) 将独立描述符 `parse`/`build` 明确划出支持面，只保留 `StructMixin`/`BitStructMixin` 入口与嵌入式 Adapter 回调；当前的两套语义是待移除的过渡行为，不应视为长期承诺。
+**⚠️ 已知限制**：`Adapter.parse/build` 的独立入口只对同时具有 `.parse`/`.build` 的 `subcon` 可用（另一个 Adapter 或 Struct 类）；它直接把 `**kw` 传给 `subcon`，故障/取消/验证异常的包装也与嵌入 Rust 字段不同。嵌入 Struct 时走 native 回调路径：`context` 为只读 `MappingProxyType` 快照（`ContextView`，四路径一致、从不为 `None`；写入抛 `TypeError`），普通异常被包成 `GenericConstructError`，`Validator` 的失败也会在回调边界被包装。两条路径不应相互类比；详见 [macros.md](macros.md#adapter) 和上述异常/context 边界。另：目标设计中的 [DEC-12](../architecture.md) 将独立描述符 `parse`/`build` 明确划出支持面，只保留 `StructMixin`/`BitStructMixin` 入口与嵌入式 Adapter 回调；当前的两套语义是待移除的过渡行为，不应视为长期承诺。
 
 ### 5.2 前向引用/延迟编译当前没有生产触发路径
 

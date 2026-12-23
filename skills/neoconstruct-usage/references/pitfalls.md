@@ -47,14 +47,14 @@ class Child(Base): ...
 
 字节排布是字段序列；继承已编译用户结构不可用。请**组合**：`child: Child = field(Child)`（先定义 Child）。只继承框架提供的 `StructMixin`/`BitStructMixin`。
 
-### 1.6 ⚠️ Context 是快照，且 Adapter 看到的形态不固定
+### 1.6 Context 是只读快照，按名引用在编译期解析
 
-- `Adapter` 的 `context` 可能是 `None`（这个 Struct 没有表达式程序）、parse 时实例的 `__dict__` 本身，或 build 时的独立 dict；独立 `Adapter.parse/build` 时只是 `dict(kw)`。先判断 `context is None` 再用。
-- 在回调里写 `context["x"] = 99` **不会**更新表达式后续读取的 owned 槽位：之后 `Bytes(x)`、`Switch(x, ...)`、`Computed(x+1)` 仍按旧值求值；但 parse 中如果 context 是实例 `__dict__`，实例字段会变成 99，造成“实例说 99、字节按旧 x 消费”的自相矛盾。与 Python construct 的共享 context 行为不同。
-- `Select` 失败候选只回滚流，不回滚 context 修改；不要在候选回调里把一个可写 dict 当作事务状态提交。
-- 在 `Sequence` / `Union` / `FocusedSeq` 等子上下文里，表达式通过继承槽位可读外层前序字段；但 `Probe(into="外层字段")` 和 `Checksum(..., bytesfunc="外层字段")` 按名查当前 dict，会分别打印 missing / 报 `ChecksumError`。不要用“表达式能读”推断按名也能读。
+- `Adapter` 的 `context` 是只读 `MappingProxyType` 快照（`neoconstruct.ContextView`），所有路径形态一致、从不为 `None`；写入抛 `TypeError`。独立 `Adapter.parse/build` 时是 `dict(kw)`。
+- Adapter 收到的 `context` 是只读 `MappingProxyType` 快照（`ContextView`，四路径一致、从不为 `None`；写入抛 `TypeError`），内容即表达式读取的权威值；`context["x"] = 99` 直接抛 `TypeError`（经回调边界分类为 User）。`Select`/`Peek`/`GreedyRange` 候选失败会回滚 Context 副作用。与 Python construct 的可写共享 dict 是有意差异。
+- `Select`/`Peek`/`GreedyRange` 候选失败会回滚流与 Context 副作用（事务语义）；context 本身只读，不能作为事务状态载体。
+- `Probe(into=...)`、`Checksum(bytesfunc=...)` 的字段名在**编译期**解析：可引用宿主 Struct 的前序字段与当前 `Sequence`/`Union`/`FocusedSeq` 的局部字段；缺失、宿主与局部同名歧义、前向或 WO 字段在类定义时报 `CompilationError`；嵌套 Struct 的字段不能跨层按名引用。
 
-完整三种形态与探针结果见 [docs/api/known-issues.md](../../../docs/api/known-issues.md#context)。
+当前 Context 契约与按名解析规则见 [docs/api/known-issues.md](../../../docs/api/known-issues.md#context)。
 
 ### 1.7 声明协议错误会被明确拒绝
 
@@ -208,7 +208,7 @@ crc: bytes = rfield(Checksum(Bytes(2), fn, start=body_start, end=body_end))
 - **Enum**：未知整数 parse 返回整数 fallback（不报错），未知标签 build 抛 `MappingError`；**Mapping** 无 fallback，未知值/对象都抛 `MappingError`。**⚠️ `Enum`/`Mapping`（以及 `FlagsEnum`/`OneOf`/`NoneOf`/`NamedTuple`）的 inner 当前不能携带表达式**：`Enum(Bytes(n))` 会报误导性的“no expression program”；只能放常量 inner。内部 `EnumInteger*` 未导出，不要依赖。
 - **FlagsEnum**：parse 返回全键 bool dict；build 支持部分键 dict、整数或 `"A\|B"` 字符串；未知标签抛 `MappingError`。`*merge` 只展开 dict，传 IntEnum 类不会得到 flags（当前限制）；inner 表达式会丢失。
 - **Union**：parse 从回退点（fallback）对每个视角都尝试解析并把**所有命名视角**写入 dict；`parsefrom=None` 时流停在回退点（后续字段会从同一点继续读），`parsefrom=int`（视角索引）或 `str`（视角名）时流前进到该视角消费后的位置；越界/未知视角会 `UnionError`。build 接收 dict，按 dict 中第一个命中的命名 subcon 写出；没有命中名 `UnionError`。为让 parse→build 可预测，使用**关键字命名视角**（如 `Union(None, raw=Bytes(4), num=Int32ub)`）；匿名位置视角不会自动成为可寻址的名字。`Union` **分支内部**的表达式可以读外层字段；只有 `parsefrom` 不接受表达式。
-- **Select**：候选按顺序尝试，首个成功即返回；全部候选以 DataMismatch 失败时 `SelectError`（只含 base message 与 `path`，默认不保留候选链）。`ExplicitError`/`CancelParsing`（含子类）、普通异常、程序错误、`KeyboardInterrupt`/`SystemExit` 都透传，不会被当作候选失败吞掉。失败候选的 context 修改不回滚；多个不同同名表达式消费者（如 `Select(Bytes(a), Bytes(b))`）会编译失败。要避免短候选（如单字节 `Byte`）抢先匹配，把更具体/更长的候选放前面。见 [known-issues.md](../../../docs/api/known-issues.md#exceptions)。
+- **Select**：候选按顺序尝试，首个成功即返回；全部候选以 DataMismatch 失败时 `SelectError`（只含 base message 与 `path`，默认不保留候选链）。`ExplicitError`/`CancelParsing`（含子类）、普通异常、程序错误、`KeyboardInterrupt`/`SystemExit` 都透传，不会被当作候选失败吞掉。失败候选会回滚流与 Context 副作用；多个不同同名表达式消费者（如 `Select(Bytes(a), Bytes(b))`）会编译失败。要避免短候选（如单字节 `Byte`）抢先匹配，把更具体/更长的候选放前面。见 [known-issues.md](../../../docs/api/known-issues.md#exceptions)。
 - **FocusedSeq**：parse 只返回焦点字段，build 只接收焦点值；非焦点字段没有值，常用 `Pass`；`parsebuildfrom` 是 str，不是 lambda。
 
 ## 8. 当前版本不要照搬的旧结论（速记）

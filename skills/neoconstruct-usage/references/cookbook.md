@@ -2,7 +2,7 @@
 
 > 回 [入口 SKILL](../SKILL.md) · 查签名去 [api-reference.md](api-reference.md) · 排错去 [pitfalls.md](pitfalls.md) · 完整协议在 [examples.md](examples.md)
 
-这里是可以直接改写/运行的模式。每个带完整 import 和断言的代码块都是独立示例；若只复制其中一段，请保留 `@dataclass`、需要的 import 和先声明的依赖类。**描述符对象一般不能独立 `.parse()`/`.build()`**，下面统一放进 `StructMixin` 子类。当前已知问题（异常子类、Context 快照、包装器丢表达式等）见 [docs/api/known-issues.md](../../../docs/api/known-issues.md)。
+这里是可以直接改写/运行的模式。每个带完整 import 和断言的代码块都是独立示例；若只复制其中一段，请保留 `@dataclass`、需要的 import 和先声明的依赖类。**描述符对象一般不能独立 `.parse()`/`.build()`**，下面统一放进 `StructMixin` 子类。当前已知问题（包装器丢表达式、VM 深度等）见 [docs/api/known-issues.md](../../../docs/api/known-issues.md)。
 
 ## 1. 定义 Struct（嵌套 + 对齐）
 
@@ -143,7 +143,7 @@ assert P(value=b"AB").build() == b"AB"
 assert P(value=0x5A).build() == b"Z"
 ```
 
-`Select` 按顺序取首个成功者；全部候选以 DataMismatch 失败时抛只含 base message 与 `path` 的 `SelectError`（默认不保留候选链；要定位某个候选为何失败，单独用该候选 parse/build）。`ExplicitError`/`CancelParsing`（含子类）、普通异常、程序错误以及 `KeyboardInterrupt`/`SystemExit` 都不会被当候选项失败吞掉，直接传播。失败候选改写的 context 不会回滚；不要在候选里靠修改 context 传状态。把更具体的候选放前面，避免短候选抢先匹配。见 [known-issues.md](../../../docs/api/known-issues.md#exceptions)。
+`Select` 按顺序取首个成功者；全部候选以 DataMismatch 失败时抛只含 base message 与 `path` 的 `SelectError`（默认不保留候选链；要定位某个候选为何失败，单独用该候选 parse/build）。`ExplicitError`/`CancelParsing`（含子类）、普通异常、程序错误以及 `KeyboardInterrupt`/`SystemExit` 都不会被当候选项失败吞掉，直接传播。候选失败会回滚流与 Context 副作用；context 只读（写入抛 `TypeError`），不能在候选里传状态。把更具体的候选放前面，避免短候选抢先匹配。见 [known-issues.md](../../../docs/api/known-issues.md#exceptions)。
 
 ### 3.5 FocusedSeq 与 Renamed
 
@@ -437,7 +437,7 @@ else:
 assert identifier == 0x123 and f.data == b""
 ```
 
-嵌套 Struct 的字段可以在 **parse 之后的 Python 代码**里正常访问（`f.can_id...`），但不要让父类字段表达式引用子字段：`Computed(can_id.eff)` 等跨层写法不可用。`field(..., context=...)` 也已明确为编译期错误。另注意：Adapter 回调里的 `context` 不等同于可写字段视图（可能是 `None`、实例 `__dict__` 或独立 dict；改 dict 不影响表达式槽位快照，`Select` 失败也不回滚），详见 [known-issues.md](../../../docs/api/known-issues.md#context)。处理办法：
+嵌套 Struct 的字段可以在 **parse 之后的 Python 代码**里正常访问（`f.can_id...`），但不要让父类字段表达式引用子字段：`Computed(can_id.eff)` 等跨层写法不可用。`field(..., context=...)` 也已明确为编译期错误。另注意：Adapter 回调里的 `context` 是只读 `MappingProxyType` 快照（写入抛 `TypeError`；`Select`/`Peek` 候选失败会回滚），详见 [known-issues.md](../../../docs/api/known-issues.md#context)。处理办法：
 
 - 把需要参与条件/长度的字段提升到同一层（协议允许时直接定义成父字段）；
 - 在父类用 `Peek`/同层字段预读、预计算后分派，或对子层使用 `Switch` 选择不同结构；
@@ -654,7 +654,7 @@ else:
     raise AssertionError("Validator 应拒绝 0")
 ```
 
-- 继承 `Adapter` 实现 `_decode(self, obj, context, path)` 与 `_encode(self, obj, context, path)`；输入/输出类型可任意。嵌入 Struct 时经 Python 回调执行，适合表达 VM 表达式不支持的逻辑。**嵌入字段与独立 `Adapter.parse/build` 是两套语义**：嵌入时 context 可能是 `None`/实例 `__dict__`/独立 dict，普通异常被包成 `GenericConstructError`（`__cause__` 为原异常、`call_site` 标识调用点），`ExplicitError`/`CancelParsing`（含子类）保控制流语义；`KeyboardInterrupt`、`SystemExit` 原样传播。不要把修改 context 当作影响表达式的后门；读 [known-issues.md](../../../docs/api/known-issues.md#context)。
+- 继承 `Adapter` 实现 `_decode(self, obj, context, path)` 与 `_encode(self, obj, context, path)`；输入/输出类型可任意。嵌入 Struct 时经 Python 回调执行，适合表达 VM 表达式不支持的逻辑。**嵌入字段与独立 `Adapter.parse/build` 是两套语义**：嵌入时 context 是只读 `MappingProxyType` 快照（写入抛 `TypeError`，经回调边界分类为 User），普通异常被包成 `GenericConstructError`（`__cause__` 为原异常、`call_site` 标识调用点），`ExplicitError`/`CancelParsing`（含子类）保控制流语义；`KeyboardInterrupt`、`SystemExit` 原样传播。context 只读，无法影响表达式；规则见 [known-issues.md](../../../docs/api/known-issues.md#context)。
 - `SymmetricAdapter` 只需实现 `_decode`，`_encode` 直接复用，适合恒等/对称变换（大小写、归一化等，需保证反向也成立）。
 - `Validator` 继承对称 Adapter，实现 `_validate(...)->bool`；False 时 `_decode` 直接抛 `ValidationError`，但在 Struct 字段中该异常会被回调边界稳定地包装成 `GenericConstructError`（都继承 `ConstructError`）；要纯字段表达式校验可用 `Check`。
 - `Adapter.parse/build` 独立调用只支持 subcon 自身有 `.parse`/`.build` 的情况（如另一个 Adapter 或 Struct 类）；`Int8ub` 等原子描述符请像上面一样嵌入 Struct。

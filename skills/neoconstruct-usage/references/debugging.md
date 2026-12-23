@@ -16,7 +16,7 @@
 
 `Probe(into=None, lookahead=None)` 是调试探针：parse/build 时打印当前 path 和 context；`into="字段名"` 只打印该字段值；`lookahead=n` 额外打印后续 n 字节的 hex，**不消费流**。不接受 callable；复杂表达式先 `Computed` 成字段再 `into`。
 
-`Probe` 写 stdout 是其文档化用途，不是缺陷。**在 `Sequence`/`Union`/`FocusedSeq` 等包装器子上下文里，按名 `into="外层字段"` 看不到外层 Struct 字段**（会打印 `<field ... missing>`），而表达式经继承槽位可能仍读得到；调试外层字段时把 Probe 放在外层，或先把值放进同层字段。
+`Probe` 写 stdout 是其文档化用途，不是缺陷。`into` 字段名在编译期解析：可引用宿主 Struct 的前序字段与当前包装器（`Sequence`/`Union`/`FocusedSeq`）的局部字段；缺失、宿主与局部同名歧义、前向或 WO 字段在类定义时报 `CompilationError`；嵌套 Struct 的字段不能跨层按名引用。
 
 ```python
 from dataclasses import dataclass
