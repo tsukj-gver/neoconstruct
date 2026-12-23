@@ -257,7 +257,7 @@ def test_user_repr_keyboard_interrupt_is_host():
 
 
 # ---------------------------------------------------------------------------
-# Select 候选链：公开语义不变（序号/category/path/cause），消息格式不变
+# Select：根消息仅 base、不保留候选链；DataMismatch 重试与类别传播语义保持
 # ---------------------------------------------------------------------------
 
 
@@ -266,15 +266,13 @@ class _Sel(StructMixin):
     x: Any = field(Select(Int8ub, Bytes(2)))
 
 
-def test_select_error_candidates_and_message_unchanged():
+def test_select_error_has_base_message_only():
     with pytest.raises(SelectError) as exc_info:
         _Sel.build(_Sel(x=2.5))
     err = exc_info.value
-    # 根 message 为 base（build 侧带 obj），不含候选摘要；详情看 candidates。
-    assert err.message.startswith("no subconstruct matched")
-    assert "candidates:" not in err.message
-    assert [c.category for c in err.candidates] == ["data_mismatch", "data_mismatch"]
-    assert all(c.path == "root" for c in err.candidates)
+    # 根 message 为 base（build 侧带 obj）；不保留候选链。
+    assert err.message.startswith("no subconstruct matched: ")
+    assert not hasattr(err, "candidates")
 
 
 # ---------------------------------------------------------------------------

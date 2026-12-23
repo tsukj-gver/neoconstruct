@@ -16,13 +16,15 @@
 //! ## 容错策略（DEC-09 / FR-OWN-09/13）
 //!
 //! 候选失败按 [`ConstructError::category`]（L7 唯一分类表）决策：
-//! - **DataMismatch**（唯一可重试类别）→ 回滚 stream 到候选起点，记入候选链，尝试下一候选；
+//! - **DataMismatch**（唯一可重试类别）→ 回滚 stream 到候选起点，**丢弃该候选错误**，
+//!   尝试下一候选；
 //! - **Program / Control / Host / User** → 不回退、不重试、不改写为“候选不匹配”，
 //!   原样传播（`ExplicitError` / `CancelParsing` 子类、`KeyboardInterrupt` /
 //!   `SystemExit`、回调普通异常均不会被吞）。
 //!
-//! 全部候选以 DataMismatch 失败 → [`ConstructError::Select`]，`candidates` 按尝试顺序
-//! 携带每个候选的序号/类别/path/消息与原始错误（Python 侧 `SelectError.candidates`）。
+//! 全部候选以 DataMismatch 失败 → [`ConstructError::Select`]，只携带 base message
+//! （`no subconstruct matched`）与 path；**不保留候选链**（产品决定：默认候选记录成本
+//! 过高，Python construct 同样只抛 `SelectError("no subconstruct matched")`）。
 //!
 //! ## 已知差异
 //!
@@ -33,7 +35,7 @@
 
 use crate::call_user::ErrorCategory;
 use crate::context::Context;
-use crate::error::{CandidateFailure, ConstructError};
+use crate::error::ConstructError;
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
@@ -51,10 +53,10 @@ use crate::nodes::Node;
 /// 1. `fallback = stream.tell()`
 /// 2. 调 `sub.parse(...)`
 ///    - `Ok(obj)` → return obj（短路，后续不尝试）
-///    - `Err(e)` 且 `e.category() == DataMismatch` → `stream.seek(fallback)` 继续，
-///      并记入候选链
+///    - `Err(e)` 且 `e.category() == DataMismatch` → `stream.seek(fallback)` 继续
+///      （候选错误丢弃）
 ///    - `Err(e)`（Program/Control/Host/User）→ **直接 return Err**
-/// 3. 全部失败 → [`ConstructError::Select`]（带候选链）
+/// 3. 全部失败 → [`ConstructError::Select`]（base message + path）
 ///
 /// ## build
 ///
@@ -62,9 +64,9 @@ use crate::nodes::Node;
 /// 1. 创建临时 `BuildStream`（与 PrefixedArray build 同模式）
 /// 2. 调 `sub.build(obj, &mut temp_stream, ...)`
 ///    - `Ok(())` → 把 temp_stream 字节写到主 stream → return Ok(())（短路）
-///    - `Err(e)` 且 DataMismatch → 丢弃 temp_stream 继续，记入候选链
+///    - `Err(e)` 且 DataMismatch → 丢弃 temp_stream 继续（候选错误丢弃）
 ///    - `Err(e)`（其他类别）→ 直接 return Err
-/// 3. 全部失败 → [`ConstructError::Select`]（带候选链）
+/// 3. 全部失败 → [`ConstructError::Select`]（base message + path）
 ///
 /// ## sizeof
 ///
@@ -98,29 +100,12 @@ impl SelectNode {
     }
 }
 
-/// `Select` 终止错误（全部候选以 DataMismatch 失败时产生）。
-///
-/// 根消息只保留 base（"no subconstruct matched"，build 侧带 obj，历史契约）；
-/// 完整候选错误（序号/类别/path/消息/原因）在 `candidates`，不再预拼摘要。
-fn select_error(
-    base_message: String,
-    path: &Path,
-    candidates: Vec<CandidateFailure>,
-) -> ConstructError {
+/// `Select` 终止错误（全部候选以 DataMismatch 失败时产生）：只有 base message 与 path。
+fn select_error(base_message: String, path: &Path) -> ConstructError {
     ConstructError::Select {
         message: base_message,
         path: path.to_string(),
-        candidates,
     }
-}
-
-/// 记录一个以 DataMismatch 失败的候选。
-fn record_candidate(candidates: &mut Vec<CandidateFailure>, index: usize, e: ConstructError) {
-    candidates.push(CandidateFailure {
-        index,
-        category: e.category(),
-        error: Box::new(e),
-    });
 }
 
 impl SelectNode {
@@ -142,26 +127,20 @@ impl Construct for SelectNode {
         ctx: &mut Context<'py>,
         path: &mut Path,
     ) -> Result<Py<PyAny>, ConstructError> {
-        let mut candidates: Vec<CandidateFailure> = Vec::new();
-        for (index, sub) in self.subcons.iter().enumerate() {
+        for sub in &self.subcons {
             let fallback = stream.tell();
             match sub.parse(py, stream, ctx, path) {
                 Ok(obj) => return Ok(obj),
                 Err(e) if e.category() == ErrorCategory::DataMismatch => {
-                    // 唯一可重试类别：seek 回 fallback，继续尝试下一个。
+                    // 唯一可重试类别：seek 回 fallback，继续尝试下一个；候选错误丢弃。
                     // seek 失败也忽略（与 Python except Exception 一致）。
                     let _ = stream.seek(fallback, path);
-                    record_candidate(&mut candidates, index, e);
                 }
                 // Program / Control / Host / User：不吞不重试，原样传播。
                 Err(e) => return Err(e),
             }
         }
-        Err(select_error(
-            "no subconstruct matched".to_string(),
-            path,
-            candidates,
-        ))
+        Err(select_error("no subconstruct matched".to_string(), path))
     }
 
     fn build(
@@ -172,8 +151,7 @@ impl Construct for SelectNode {
         ctx: &mut Context<'_>,
         path: &mut Path,
     ) -> Result<(), ConstructError> {
-        let mut candidates: Vec<CandidateFailure> = Vec::new();
-        for (index, sub) in self.subcons.iter().enumerate() {
+        for sub in &self.subcons {
             // 在临时 BuildStream 上尝试（与 PrefixedArray build 同模式）。
             let mut temp_stream = BuildStream::new();
             match sub.build(py, obj, &mut temp_stream, ctx, path) {
@@ -183,8 +161,7 @@ impl Construct for SelectNode {
                     return Ok(());
                 }
                 Err(e) if e.category() == ErrorCategory::DataMismatch => {
-                    // 唯一可重试类别：丢弃 temp，继续尝试。
-                    record_candidate(&mut candidates, index, e);
+                    // 唯一可重试类别：丢弃 temp 与候选错误，继续尝试。
                 }
                 // Program / Control / Host / User：不吞不重试，原样传播。
                 Err(e) => return Err(e),
@@ -193,7 +170,6 @@ impl Construct for SelectNode {
         Err(select_error(
             format!("no subconstruct matched: {}", obj),
             path,
-            candidates,
         ))
     }
 
@@ -370,9 +346,9 @@ mod tests {
         let _ = SelectNode::new(vec![fmt_node(PythonFormat::UnsignedInt8Big)]);
     }
 
-    /// 全部候选以 DataMismatch 失败 → SelectError 带候选链（序号/类别/原始错误）。
+    /// 全部候选以 DataMismatch 失败 → SelectError 只含 base message（无候选链），path 正确。
     #[test]
-    fn parse_all_fail_records_candidate_chain() {
+    fn parse_all_fail_returns_base_select_error() {
         with_py(|py| {
             let node = SelectNode::new(vec![
                 Node::Bytes(BytesNode::new_const(2)),
@@ -385,24 +361,35 @@ mod tests {
                 .parse(py, &mut stream, &mut ctx, &mut path)
                 .expect_err("Select");
             match &err {
-                ConstructError::Select {
-                    candidates,
-                    message,
-                    ..
-                } => {
-                    assert_eq!(candidates.len(), 2);
-                    assert_eq!(candidates[0].index, 0);
-                    assert_eq!(candidates[1].index, 1);
-                    for c in candidates {
-                        assert_eq!(c.category, ErrorCategory::DataMismatch);
-                    }
-                    // 根消息只含 base（无候选摘要）；完整候选在 candidates。
+                ConstructError::Select { message, path } => {
                     assert_eq!(message, "no subconstruct matched");
-                    assert!(!message.contains("candidates"), "{}", message);
+                    assert_eq!(path, "root");
                 }
                 other => panic!("expected Select, got {:?}", other),
             }
             assert_eq!(err.category(), ErrorCategory::DataMismatch);
+        });
+    }
+
+    /// 候选失败后 stream 已回退：下一候选从同一位置解析（无候选记录也不影响重试）。
+    #[test]
+    fn parse_retries_after_data_mismatch_with_stream_rollback() {
+        with_py(|py| {
+            let node = SelectNode::new(vec![
+                fmt_node(PythonFormat::UnsignedInt32Big),
+                fmt_node(PythonFormat::UnsignedInt8Big),
+            ]);
+            let mut stream = ParseStream::new(&[0x7f, 0x00]);
+            let mut ctx = Context::placeholder(py);
+            let mut path = Path::new();
+            let v: i64 = node
+                .parse(py, &mut stream, &mut ctx, &mut path)
+                .expect("second candidate succeeds")
+                .bind(py)
+                .extract()
+                .expect("i64");
+            assert_eq!(v, 0x7f);
+            assert_eq!(stream.tell(), 1);
         });
     }
 

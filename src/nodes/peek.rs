@@ -347,7 +347,6 @@ mod tests {
             let select_err = ConstructError::Select {
                 message: "test".to_string(),
                 path: "root".to_string(),
-                candidates: Vec::new(),
             };
             assert!(is_retryable_mismatch(&select_err));
         });

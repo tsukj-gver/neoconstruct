@@ -35,7 +35,7 @@
 //! | `Explicit` / `CancelParsing` | Control | 原样传播（CancelParsing 由 parse 顶层转 None） |
 //! | `User` | User | 传播（不重试） |
 //! | `Compilation` / `UnresolvedReference` / `Invariant` / `Expr*` / `IndexField` / `Sizeof` | Program | 传播 |
-//! | 其余（Stream / FormatField / FieldLength / Const / Check / Checksum / Terminated / Integer / Padding / Range / Repeat / String / Mapping / Validation / Union / Rotation / NamedTuple / Select / BitField / BuildValueMissing / StopField / `Generic`） | DataMismatch | 回滚并重试 / 返回空；记入候选链 |
+//! | 其余（Stream / FormatField / FieldLength / Const / Check / Checksum / Terminated / Integer / Padding / Range / Repeat / String / Mapping / Validation / Union / Rotation / NamedTuple / Select / BitField / BuildValueMissing / StopField / `Generic`） | DataMismatch | 回滚并重试 / 返回空；全部失败时按节点语义报错 |
 //!
 //! `Generic` 归 DataMismatch（**兼容兜底，暂留**）：主要是节点对用户数据做类型提取
 //! 失败的兜底；真正的内部不变量破坏使用 `Expr*` / `Invariant` 等 Program 类变体。
@@ -142,7 +142,7 @@ impl std::fmt::Display for ErrorCategory {
 }
 
 impl ErrorCategory {
-    /// 类别的稳定字符串（Python 侧候选链 `category` 属性值）。
+    /// 类别的稳定字符串（错误诊断/测试使用的类别名）。
     pub fn as_str(&self) -> &'static str {
         match self {
             ErrorCategory::DataMismatch => "data_mismatch",
@@ -384,7 +384,6 @@ mod tests {
         dm(ConstructError::Select {
             message: "x".into(),
             path: String::new(),
-            candidates: Vec::new(),
         });
         dm(ConstructError::Generic {
             message: "x".into(),

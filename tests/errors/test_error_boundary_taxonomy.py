@@ -9,7 +9,7 @@
 - 普通异常（如 ``ValueError``）包装为带 ``path`` / ``call_site`` 的构造错误，
   原始异常保留为 ``__cause__``；
 - ``Select`` / ``Peek`` / ``GreedyRange`` 只对 DataMismatch 重试 / 返回空；
-  Program / Control / Host / User 原样传播；``SelectError.candidates`` 带候选链；
+  Program / Control / Host / User 原样传播；``SelectError`` 只含 base message/path；
 - parse 顶层 ``CancelParsing`` → ``None``；build 顶层不转 ``None``。
 
 修复前失败基线（docs/architecture-evidence.md AR-05/06）：子类在 Select 被吞 /
@@ -358,8 +358,8 @@ def test_select_build_does_not_swallow_non_data_mismatch(kind):
     assert tried["second"] is False
 
 
-def test_select_retries_data_mismatch_and_reports_candidate_chain():
-    """DataMismatch 候选 → 回退重试；全败 → SelectError 带 candidates 链。"""
+def test_select_retries_data_mismatch_and_reports_base_error():
+    """DataMismatch 候选 → 回退重试；全败 → SelectError 只含 base message/path（无候选链）。"""
     tried = {"second": False}
 
     class Recorder(Adapter):
@@ -387,15 +387,10 @@ def test_select_retries_data_mismatch_and_reports_candidate_chain():
         Q.parse(b"\x01\x02")
     err = exc_info.value
     assert err.path == "root.x"
-    # 根 message 只含 base（不再预拼候选摘要）；完整候选链在 err.candidates。
+    # 根 message 只含 base；不再保留候选链（产品决定）。
     assert err.message == "no subconstruct matched"
-    assert "candidates:" not in err.message
-    chain = err.candidates
-    assert len(chain) == 2
-    for cand in chain:
-        assert isinstance(cand, StreamError)
-        assert cand.category == "data_mismatch"
-    # build 方向同样带候选链：Bytes(4) build(int) 对两个候选都是类型不匹配。
+    assert not hasattr(err, "candidates")
+    # build 方向同理：Bytes(4) build(int) 对两个候选都是类型不匹配。
 
     @dataclass
     class B(StructMixin):
@@ -403,8 +398,8 @@ def test_select_retries_data_mismatch_and_reports_candidate_chain():
 
     with pytest.raises(SelectError) as exc_info:
         B.build(B(x=1))
-    assert len(exc_info.value.candidates) == 2
-    assert all(c.category == "data_mismatch" for c in exc_info.value.candidates)
+    assert exc_info.value.message.startswith("no subconstruct matched: ")
+    assert not hasattr(exc_info.value, "candidates")
 
 
 @pytest.mark.parametrize("kind", ALL_KINDS)

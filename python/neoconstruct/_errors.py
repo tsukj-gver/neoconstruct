@@ -47,7 +47,7 @@ Python 异常                    Rust ConstructError 变体
     - 其他普通 ``Exception`` 包装为构造错误（如 ``GenericConstructError``），
       保留 ``path``、``call_site``（回调点标识）属性，原始异常保留为
       ``__cause__``；
-    - ``SelectError`` 携带 ``candidates`` 候选错误链。
+    - ``SelectError`` 只携带 base message/path（不保留候选链）；分类重试语义不变。
 
     值契约（BL-03b，输入类型契约）：隐式 Python 协议（``__index__`` /
     ``__float__`` / ``__buffer__`` / ``__iter__`` / ``__getitem__`` / ``__repr__``）
@@ -60,8 +60,6 @@ Python 异常                    Rust ConstructError 变体
     DataMismatch（``Select``/``Peek`` 可重试）。``call_site`` 取值见下方
     ``CALL_SITES`` 表。
 """
-
-import threading as _threading
 
 # ---------------------------------------------------------------------------
 # call_site 名称表（与内核 ``CallSite::as_str`` 一一对应；设计 §3.2/§4）
@@ -300,13 +298,13 @@ class SelectError(ConstructError):
     对应 Python construct 的 ``SelectError``（core.py L109）和 Rust 的
     ``ConstructError::Select``。
 
-    Select 构造器遍历全部 subcons 后无成功者时触发。
+    Select 构造器遍历全部 subcons 后无成功者时触发；只携带 base ``message``
+    （``no subconstruct matched``，build 侧带 obj）与 ``path``，**不保留候选链**
+    （产品决定：默认候选记录成本过高，与 Python construct 一致）。
 
-    :param candidates: 候选错误链——按尝试顺序排列的 ``ConstructError`` 实例列表，
-        每个候选附 ``category`` 属性（``"data_mismatch"``）。只有 DataMismatch
-        类候选失败会被记入链；``ExplicitError`` / ``CancelParsing``（含子类）、
-        ``KeyboardInterrupt`` / ``SystemExit``、回调普通异常不会被 Select 吞掉，
-        而是直接传播，不产生 ``SelectError``。
+    容错语义（DEC-09）：只有 DataMismatch 类候选失败会被重试；``ExplicitError`` /
+    ``CancelParsing``（含子类）、``KeyboardInterrupt`` / ``SystemExit``、回调普通异常
+    不会被 Select 吞掉，而是直接传播，不产生 ``SelectError``。
 
     .. note::
 
@@ -314,57 +312,6 @@ class SelectError(ConstructError):
         ``ConstructError``（含 ``CancelParsing``）；neoconstruct 只重试
         DataMismatch 类候选失败（DEC-09）。
     """
-
-    def __init__(self, message: str = "", path: str = None, candidates=None):
-        # Rust 侧的 fast-path 构造会绕过 __init__ 直接写 message/path/args；惰性路径
-        # 只写 `_candidate_specs`。因此 ``candidates`` 用 property：首次访问时把 specs
-        # 物化成普通 ``list`` 并缓存（``type(e.candidates) is list``，重复访问同一对象）。
-        self._candidates_cache = list(candidates) if candidates is not None else []
-        super().__init__(message, path)
-
-    @property
-    def candidates(self):
-        """候选错误链（普通 ``list``，按尝试顺序；每个候选附 ``category`` 属性）。
-
-        Rust 内核产生的 ``SelectError`` 在首次读取本属性时才逐个构造候选异常
-        （惰性物化），之后缓存为普通 list 并重复返回同一对象。首次物化在模块级锁
-        内双重检查，多线程并发访问只构造一次、所有线程得到同一 list。
-        """
-        cache = self.__dict__.get("_candidates_cache")
-        if cache is not None:
-            return cache
-        with _SELECT_CANDIDATES_LOCK:
-            cache = self.__dict__.get("_candidates_cache")
-            if cache is not None:
-                return cache
-            specs = self.__dict__.get("_candidate_specs")
-            cache = [] if specs is None else [specs.materialize(i) for i in range(len(specs))]
-            self.__dict__["_candidates_cache"] = cache
-            return cache
-
-    @candidates.setter
-    def candidates(self, value):
-        with _SELECT_CANDIDATES_LOCK:
-            self.__dict__["_candidates_cache"] = list(value) if value is not None else []
-            self.__dict__.pop("_candidate_specs", None)
-
-    def __reduce__(self):
-        # pickle / copy：先物化候选（惰性 specs 是 Rust pyclass，不可序列化），
-        # 再以 (cls, (message, path, candidates), state) 还原；state 排除 specs，
-        # 保留 message/path/candidates 与其它既有属性。还原后 ``candidates`` 是普通 list。
-        candidates = self.candidates
-        state = {k: v for k, v in self.__dict__.items() if k != "_candidate_specs"}
-        return (self.__class__, (self.message, self.path, candidates), state)
-
-    def __setstate__(self, state):
-        self.__dict__.update(state)
-        self.__dict__.pop("_candidate_specs", None)
-        if "_candidates_cache" not in self.__dict__:
-            self.__dict__["_candidates_cache"] = []
-
-
-# 首次物化的互斥锁（模块级，不放入实例 __dict__，避免影响 pickle/copy）。
-_SELECT_CANDIDATES_LOCK = _threading.RLock()
 
 
 # ---------------------------------------------------------------------------

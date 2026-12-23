@@ -31,13 +31,12 @@ use pyo3::ffi;
 // SAFETY 用途：c_str! 宏将 &str 字面量编译期转为 &CStr（CPython C API 需要 *const c_char）。
 use pyo3::ffi::c_str;
 use pyo3::prelude::*;
-use pyo3::pyclass::{PyTraverseError, PyVisit};
 use pyo3::sync::GILOnceCell;
-use pyo3::types::{PyAny, PyList, PyString, PyTuple, PyType};
+use pyo3::types::{PyAny, PyString, PyTuple, PyType};
 
 // L7 唯一分类学与回调点标识（CallSite / ErrorCategory 定义在 call_user.rs，
 // error.rs 与 call_user.rs 互为同 crate 内的循环引用，Rust 允许）。
-use crate::call_user::{CallSite, ErrorCategory};
+use crate::call_user::CallSite;
 
 /// neoconstruct 内部统一错误类型，携带结构化信息。
 ///
@@ -375,20 +374,15 @@ pub enum ConstructError {
     /// 触发场景：[`crate::nodes::select::SelectNode`] 的 `parse` / `build` 遍历全部
     /// subcons 后无成功者。
     ///
-    /// # 候选错误链（DEC-09）
-    ///
-    /// `candidates` 按尝试顺序记录每个以 DataMismatch 失败的候选（序号、类别、
-    /// path、消息与原始错误）。Program/Control/Host/User 类错误不会被记入链——它们
-    /// 不会被 Select 吞掉，而是直接传播。Python 侧映射为 `SelectError.candidates`
-    /// （每个候选是对应的 Python 异常实例，附 `category` 属性）。
+    /// 只携带 base message（`no subconstruct matched`）与 path，**不保留候选链**：
+    /// 候选以 DataMismatch 失败即被丢弃重试；Program/Control/Host/User 类错误不会被
+    /// Select 吞掉，直接传播（DEC-09 的分类重试语义不变）。
     #[error("select error: {message} at {path}")]
     Select {
-        /// 错误详情（如 "no subconstruct matched" + 候选摘要）。
+        /// 错误详情（仅 base 消息，不含候选详情）。
         message: String,
         /// 错误发生的路径。
         path: String,
-        /// 候选错误链（按尝试顺序）。
-        candidates: Vec<CandidateFailure>,
     },
 
     // --- 校验类错误（Const / Check / Checksum / Terminated / CancelParsing）---
@@ -580,170 +574,6 @@ pub enum ConstructError {
         /// 节点结构化包装错误（决定 Python 类/消息/path）。
         error: Box<ConstructError>,
     },
-}
-
-/// `Select` 候选错误链中的一项（DEC-09：序号、类别、path、消息与原始原因）。
-#[derive(Debug)]
-pub struct CandidateFailure {
-    /// 候选序号（0-based，按尝试顺序）。
-    pub index: usize,
-    /// 候选失败的错误类别（链中只会是 DataMismatch）。
-    pub category: ErrorCategory,
-    /// 候选失败的原始错误（完整保留，含原因链；path 由其 `path()` 派生，不再复制）。
-    pub error: Box<ConstructError>,
-}
-
-impl CandidateFailure {
-    /// 空占位（仅用于 `mem::replace` 取出所有权）。
-    fn empty() -> Self {
-        Self {
-            index: 0,
-            category: ErrorCategory::DataMismatch,
-            error: Box::new(ConstructError::Generic {
-                message: String::new(),
-                path: String::new(),
-            }),
-        }
-    }
-
-    /// 候选失败的路径（派生自原始错误；编译期错误无 path 时为空串）。
-    pub fn path(&self) -> &str {
-        self.error.path().unwrap_or("")
-    }
-}
-
-/// 访问 `ConstructError` 内部持有的全部 Python 强引用（GC traverse 用，穷尽匹配）。
-///
-/// 链中候选只会是 DataMismatch（不含 Host/Control/User），但嵌套 `Select` 候选会递归，
-/// 且防御性地覆盖所有持 `Py`/`PyErr` 的变体，避免 GC 漏算。
-fn visit_error_py(
-    py: Python<'_>,
-    e: &ConstructError,
-    visit: &PyVisit<'_>,
-) -> Result<(), PyTraverseError> {
-    match e {
-        ConstructError::Host(original)
-        | ConstructError::Explicit { original, .. }
-        | ConstructError::CancelParsing { original, .. } => visit.call(original.value_bound(py))?,
-        ConstructError::User { cause, error, .. } => {
-            visit.call(cause.value_bound(py))?;
-            visit_error_py(py, error, visit)?;
-        }
-        ConstructError::Select { candidates, .. } => {
-            for failure in candidates {
-                visit_error_py(py, &failure.error, visit)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-/// 一个候选的物化状态：待物化（持原始 `ConstructError`）或已物化（持 Python 异常）。
-enum CandidateSlot {
-    Pending(CandidateFailure),
-    /// 正在物化（构造期间不持有借用；traverse 跳过）。
-    Building,
-    Done(Py<PyAny>),
-}
-
-/// `SelectError` 候选链的惰性载体（内部 pyclass `_CandidateSpecs`）。
-///
-/// 持有 `Vec<CandidateFailure>` 的所有权；Python 侧 `SelectError.candidates` property
-/// 首次访问时逐个调用 [`CandidateSpecs::materialize`] 构造候选异常（复用
-/// [`construct_error_to_pyerr`] + `category` 属性），之后缓存为普通 `list`。
-/// 本类也按索引缓存物化结果，保证重复物化返回同一对象。
-///
-/// GC：`__traverse__` 访问全部槽位（已物化的 Python 异常、待物化错误内的 Py 引用）。
-/// 不实现 `__clear__`：候选异常不回指根异常，不构成环。
-#[pyclass(frozen, name = "_CandidateSpecs", module = "neoconstruct")]
-pub struct CandidateSpecs {
-    slots: Vec<std::cell::RefCell<CandidateSlot>>,
-}
-
-impl CandidateSpecs {
-    fn new(items: Vec<CandidateFailure>) -> Self {
-        Self {
-            slots: items
-                .into_iter()
-                .map(|f| std::cell::RefCell::new(CandidateSlot::Pending(f)))
-                .collect(),
-        }
-    }
-}
-
-#[pymethods]
-impl CandidateSpecs {
-    fn __len__(&self) -> usize {
-        self.slots.len()
-    }
-
-    /// 物化第 `index` 个候选为 Python 异常（附 `category`），越界返回 `IndexError`。
-    #[pyo3(name = "materialize")]
-    fn materialize(&self, py: Python<'_>, index: usize) -> PyResult<Py<PyAny>> {
-        let slot = self.slots.get(index).ok_or_else(|| {
-            pyo3::exceptions::PyIndexError::new_err(format!(
-                "candidate index {} out of range ({})",
-                index,
-                self.slots.len()
-            ))
-        })?;
-        // 快路径：已物化直接返回（短借用）。
-        {
-            let guard = slot.borrow();
-            if let CandidateSlot::Done(obj) = &*guard {
-                return Ok(obj.clone_ref(py));
-            }
-        }
-        // 取出待物化项并把槽位置为 Building：构造期间（可能触发 GC → tp_traverse）
-        // 不持有 RefCell 借用，避免 traverse 重入 borrow panic。
-        let failure = {
-            let mut guard = slot.borrow_mut();
-            match &mut *guard {
-                CandidateSlot::Done(obj) => return Ok(obj.clone_ref(py)),
-                CandidateSlot::Building => {
-                    return Err(pyo3::exceptions::PyRuntimeError::new_err(
-                        "candidate materialization re-entered",
-                    ))
-                }
-                CandidateSlot::Pending(f) => std::mem::replace(f, CandidateFailure::empty()),
-            }
-        };
-        *slot.borrow_mut() = CandidateSlot::Building;
-        let mut error = *failure.error;
-        let pyerr = construct_error_to_pyerr(&mut error, py);
-        let value = pyerr.value_bound(py);
-        let _ = value.setattr("category", failure.category.as_str());
-        let obj: Py<PyAny> = pyerr.into_value(py).into_any();
-        *slot.borrow_mut() = CandidateSlot::Done(obj.clone_ref(py));
-        Ok(obj)
-    }
-
-    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
-        // SAFETY: tp_traverse 只在持有 GIL 时被 CPython GC 调用。
-        let py = unsafe { Python::assume_gil_acquired() };
-        for slot in &self.slots {
-            match &*slot.borrow() {
-                CandidateSlot::Done(obj) => visit.call(obj)?,
-                CandidateSlot::Pending(failure) => visit_error_py(py, &failure.error, &visit)?,
-                CandidateSlot::Building => {}
-            }
-        }
-        Ok(())
-    }
-}
-
-impl std::fmt::Display for CandidateFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "[{}] {} at {}: {}",
-            self.index,
-            self.category,
-            self.path(),
-            self.error
-        )
-    }
 }
 
 /// 在 `root` 之后插入路径文本（见 [`ConstructError::push_path_text`]）。
@@ -1577,8 +1407,7 @@ impl From<ConstructError> for PyErr {
     fn from(err: ConstructError) -> Self {
         // 借用 err，避免在 with_gil 闭包外预格式化 message/path。
         // 闭包捕获 &err，借用其 message()/path() 返回的 &str（零拷贝）。
-        let mut err = err;
-        Python::with_gil(|py| construct_error_to_pyerr(&mut err, py))
+        Python::with_gil(|py| construct_error_to_pyerr(&err, py))
     }
 }
 
@@ -1588,22 +1417,14 @@ impl From<ConstructError> for PyErr {
 ///    用户原始异常（保留 traceback 与用户子类类型，DEC-06）。
 /// 2. **构造**：其余变体按 [`select_exception_class`] 映射到 Python 异常类
 ///    （fast-path / 慢路径见上）。
-/// 3. **诊断**：[`attach_diagnostics`] 为 `User` 附加 `__cause__`/`call_site`，
-///    为 `Select` 附加候选链：非空时把候选所有权移入惰性 [`CandidateSpecs`]（首次访问
-///    `e.candidates` 时在 Python 侧物化成普通 list 并缓存），空链直接写 `[]`。
-///
-/// 取 `&mut`：`Select.candidates` 需要移出所有权（`ConstructError` 不是 `Clone`）；
-/// 其它变体只借用。
-pub(crate) fn construct_error_to_pyerr(err_mut: &mut ConstructError, py: Python<'_>) -> PyErr {
-    match err_mut {
+/// 3. **诊断**：[`attach_diagnostics`] 为 `User` 附加 `__cause__`/`call_site`。
+pub(crate) fn construct_error_to_pyerr(err: &ConstructError, py: Python<'_>) -> PyErr {
+    match err {
         ConstructError::Host(original) => return original.clone_ref(py),
         ConstructError::Explicit { original, .. }
         | ConstructError::CancelParsing { original, .. } => return original.clone_ref(py),
         _ => {}
     }
-    // 构造阶段只读；`Select` 候选所有权移出在 attach_diagnostics 完成。
-    let err: &ConstructError = &*err_mut;
-
     let pyerr = match EXCEPTIONS.get(py) {
         Some(classes) => {
             // 直接借用 err.message() / err.path()，不调 to_string()。
@@ -1654,47 +1475,20 @@ pub(crate) fn construct_error_to_pyerr(err_mut: &mut ConstructError, py: Python<
         None => PyValueError::new_err(err.full_message()),
     };
 
-    attach_diagnostics(err_mut, py, &pyerr);
+    attach_diagnostics(err, py, &pyerr);
     pyerr
 }
 
 /// 为已构造的 Python 异常实例附加 L7 诊断信息（仅在错误路径触发）。
 ///
-/// - `User`：`__cause__` = 用户原始异常（等价 `raise X from cause`，保留 traceback），
-///   `call_site` = 回调点标识；
-/// - `Select`：`candidates` = 按尝试顺序排列的候选异常实例列表，每个候选附
-///   `category` 属性（序号即列表下标）。
-///
-/// 属性写入失败（理论上不发生：`ConstructError` 实例均有 `__dict__`）时静默忽略，
-/// 不影响异常本身传播——错误路径不得 panic。
-fn attach_diagnostics(err: &mut ConstructError, py: Python<'_>, pyerr: &PyErr) {
-    match err {
-        ConstructError::User { site, cause, .. } => {
-            pyerr.set_cause(py, Some(cause.clone_ref(py)));
-            let value = pyerr.value_bound(py);
-            let _ = value.setattr("call_site", site.as_str());
-        }
-        ConstructError::Select { candidates, .. } => {
-            // 无候选（空 Select）：直接写空 list（走 Python setter，缓存为 eager list）。
-            if candidates.is_empty() {
-                let _ = pyerr
-                    .value_bound(py)
-                    .setattr("candidates", PyList::empty_bound(py));
-                return;
-            }
-            // 非空：把候选所有权移入惰性 specs；Python `SelectError.candidates` property
-            // 首次访问时调用 `materialize(i)` 逐个构造候选异常并缓存为普通 list。
-            let specs = CandidateSpecs::new(std::mem::take(candidates));
-            let specs_obj = match Py::new(py, specs) {
-                Ok(o) => o,
-                Err(e) => {
-                    let _ = e;
-                    return;
-                }
-            };
-            let _ = pyerr.value_bound(py).setattr("_candidate_specs", specs_obj);
-        }
-        _ => {}
+/// `User`：`__cause__` = 用户原始异常（等价 `raise X from cause`，保留 traceback），
+/// `call_site` = 回调点标识。属性写入失败时静默忽略，不影响异常本身传播——错误路径
+/// 不得 panic。
+fn attach_diagnostics(err: &ConstructError, py: Python<'_>, pyerr: &PyErr) {
+    if let ConstructError::User { site, cause, .. } = err {
+        pyerr.set_cause(py, Some(cause.clone_ref(py)));
+        let value = pyerr.value_bound(py);
+        let _ = value.setattr("call_site", site.as_str());
     }
 }
 
