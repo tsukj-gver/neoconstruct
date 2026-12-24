@@ -1,8 +1,8 @@
-"""BL-08a（Rust-only）：L5b 程序加载校验在类定义期生效。
+"""表达式站点编译与 L5b 程序加载校验在类定义期生效。
 
-- AC-EXPR-14：右嵌套 32 个操作数通过；33/40 在类定义期以 CompilationError 拒绝（旧：parse 期
-  GenericConstructError）。左嵌套/一元嵌套任意深度通过（max_stack ≤ 2）。
-- 旧 {param: ops} 适配器：旧合法输入行为不变（Select(Bytes(n), Bytes(2)) 等仍可用）。
+- 右嵌套 32 个操作数通过；33/40 在类定义期以 CompilationError 拒绝。
+  左嵌套/一元嵌套任意深度通过（max_stack ≤ 2）。
+- 收集器按 ``(consumer_desc, site_id, ops)`` 输出站点程序；同名静态参数与表达式站点并存。
 """
 import pytest
 
@@ -47,10 +47,10 @@ def test_left_nested_deep_expression_compiles():
     assert P.parse(bytes([1] * 64) + b"\x02" * 64).b == b"\x02" * 64
 
 
-def test_legacy_same_param_static_plus_expr_still_compiles():
+def test_select_same_param_static_plus_expr_compiles():
     from neoconstruct import Bytes
 
-    # Select/Sequence 中同名 length：一个表达式站点 + 一个静态常量 → 旧合法输入不变。
+    # Select 中同名 length：一个表达式站点 + 一个静态常量。
     @__import__("dataclasses").dataclass
     class S(StructMixin):
         n: int = field(Byte)
@@ -60,12 +60,12 @@ def test_legacy_same_param_static_plus_expr_still_compiles():
 
 
 # ---------------------------------------------------------------------------
-# 收集器按站点输出（site_programs）；同名双站点；六类 wrapper 共享站点（AC-EXPR-03/15）
+# 收集器按站点输出（site_programs）；同名双站点；六类 wrapper 共享站点
 # ---------------------------------------------------------------------------
 
 
 def test_same_param_two_sites_select_bytes_a_bytes_b():
-    """AC-EXPR-03：同字段同名 ``length`` 双站点各自独立（旧扁平键会误拒/误用）。"""
+    """同字段同名 ``length`` 的两个站点各自独立。"""
     from neoconstruct import Bytes, Select
 
     @__import__("dataclasses").dataclass
@@ -78,11 +78,11 @@ def test_same_param_two_sites_select_bytes_a_bytes_b():
     assert S.parse(b"\x02\x01AB").x == b"AB"
     # a=1 失败时回退到 Bytes(b)（b=2）：证明第二站点拿到的是 b 的程序而非 a 的。
     assert S.parse(b"\x01\x02AB").x == b"AB" or S.parse(b"\x01\x02A").x == b"A"
-    # 旧收集器对同名不同 ops 报 CompilationError；现在合法（扁平键保留首个，站点表各自认领）。
+    # 同名不同 ops 的两个站点各自保留，站点表按消费描述符认领。
     from neoconstruct._mixin import _compile_expressions
 
     idx_map = {id(desc): i for i, (_, desc) in enumerate(S._cached_descriptors)}
-    _flat, sites = _compile_expressions(S._cached_descriptors, idx_map)
+    sites = _compile_expressions(S._cached_descriptors, idx_map)
     assert len(sites[2]) == 2 and {s[1] for s in sites[2]} == {"length"}
     assert sites[2][0][2] != sites[2][1][2]
 
@@ -103,7 +103,7 @@ def test_nested_switch_claims_own_key_site():
 
 
 def test_six_wrappers_share_field_sites_for_inner_expr():
-    """AC-EXPR-15：Enum/FlagsEnum/Mapping/OneOf/NoneOf/NamedTuple 内层表达式站点可用（旧 ``&[]`` 丢失）。"""
+    """Enum/FlagsEnum/Mapping/OneOf/NoneOf/NamedTuple 内层表达式站点可用。"""
     from neoconstruct import (
         Array, Bytes, Enum, FlagsEnum, Int16ub, Int8ub, Mapping, NamedTuple, NoneOf, OneOf, Switch,
     )
@@ -142,7 +142,7 @@ def test_aligned_modulus_sites_each_claim_own_program():
 
     inst = P(a=2, b=3, s=[0x41, 0x42])
     data = inst.build()
-    # 旧扁平键使两个 Aligned 都取 a=2 → y 少补一个 0；现在 y 按 b=3 对齐。
+    # 两个 Aligned 各用自己的程序：y 按 b=3 对齐。
     assert data == b"\x02\x03A\x00B\x00\x00"
     assert list(P.parse(data).s) == [0x41, 0x42]
     assert P.parse(data).build() == data
@@ -150,7 +150,7 @@ def test_aligned_modulus_sites_each_claim_own_program():
 
 def test_reentrant_compile_from_adapter_keeps_outer_site_table():
     """用户 Adapter `__getattribute__` 在外层编译中途重入 compile_schema（内层类）后，外层后续字段仍用
-    自己的站点表（不回退旧扁平程序）。"""
+    自己的站点表。"""
     from neoconstruct import Adapter, Bytes, Sequence
 
     class Rec(Adapter):
@@ -360,7 +360,7 @@ def test_repeat_until_terminator_uses_getloop_and_roundtrip_large():
         payload: list = field(RepeatUntil(e >= 300, Int16ub))
 
     idx = {id(d): i for i, (_, d) in enumerate(R._cached_descriptors)}
-    _flat, sites = _compile_expressions(R._cached_descriptors, idx)
+    sites = _compile_expressions(R._cached_descriptors, idx)
     assert sites[1][0][2] == [("getloop", 1), ("const", 300), ("ge",)]
     data = b"".join((k + 1).to_bytes(2, "big") for k in range(300))  # >256 非缓存整数
     r = R.parse(data)
@@ -432,7 +432,7 @@ def test_switch_plain_enum_const_key_does_not_match_int_case():
     class P(StructMixin):
         v: object = field(Switch(Plain.A, {1: Byte, Plain.A: Int16ub}))
 
-    # 旧 py_eq 对 key 做 normalize（Enum→.value=1）会误命中 int case；现在按身份/相等语义：Plain.A != 1。
+    # plain Enum 成员不做 int 归一化：Plain.A 与 int key 1 不相等，命中 Int16ub。
     assert P.parse(b"\x00\x05").v == 5
 
 
@@ -488,7 +488,7 @@ def test_two_repeat_until_in_same_field_bind_own_element():
     from neoconstruct._mixin import _compile_expressions
 
     idx = {id(d): i for i, (_, d) in enumerate(S._cached_descriptors)}
-    _flat, sites = _compile_expressions(S._cached_descriptors, idx)
+    sites = _compile_expressions(S._cached_descriptors, idx)
     terminators = [s[2] for s in sites[2] if s[1] == "terminator"]
     assert terminators == [[("getloop", 1), ("const", 100), ("gt",)], [("getloop", 1), ("const", 200), ("gt",)]]
     data = bytes([0, 1, 0, 101, 0, 3, 0, 201])
@@ -569,7 +569,7 @@ def test_getlocal_emitted_for_named_non_field_reference():
         s: object = field(Sequence(Renamed("n", Int8ub), Bytes(_Refs.n)))
 
     idx = {id(d): i for i, (_, d) in enumerate(P._cached_descriptors)}
-    _flat, sites = _compile_expressions(P._cached_descriptors, idx)
+    sites = _compile_expressions(P._cached_descriptors, idx)
     (consumer, site_id, ops), = sites[0]
     assert ops == [("getlocal", "n")]
 
@@ -693,7 +693,7 @@ def test_nested_struct_is_isolated_from_outer_local_names():
 
 
 def test_aligned_and_seek_propagate_local_name_compile_errors():
-    # 站点程序的编译期错误必须原样传播，不得被"是否有站点程序"的 guard 吞掉后退回旧路径。
+    # 站点程序的编译期错误必须原样传播，不得被"是否有站点程序"的 guard 吞掉。
     with pytest.raises(CompilationError, match="unresolved context reference 'x'"):
 
         @__import__("dataclasses").dataclass

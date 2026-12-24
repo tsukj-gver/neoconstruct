@@ -703,11 +703,9 @@ def ByteSwapped(subcon):
 #
 # count 支持：
 # - int 常量 → ``CountSource::Const``
-# - FieldRef/ExprRef → ``CountSource::Expr``（从 expr_programs 取 "count" 键）
+# - FieldRef/ExprRef → ``CountSource::Expr``（取该描述符的 count 站点程序）
 #
-# 限制：inner subcon 暂不支持含表达式的子描述符
-# （如 ``Array(N, Bytes(m))`` 中 ``m`` 是字段引用）。需将 inner 表达式
-# 扁平化到字段层级（``m`` 必须是同 Struct 内已声明的 int 字段）。
+# inner subcon 内的表达式由收集器递归收集，与 count 同字段。
 # ---------------------------------------------------------------------------
 
 
@@ -775,9 +773,7 @@ def Array(count, subcon, discard=False):
 
     运算符重载：``Byte[5]`` 等价于 ``Array(5, Byte)``（Python construct 推荐语法）。
 
-    限制：inner subcon 不支持含表达式的子描述符（如
-    ``Array(N, Bytes(m))``）。若需 inner 表达式，请将 inner 扁平化为
-    独立字段。
+    ``count`` 与 inner subcon 内的表达式参数都会在字段编译期收集；同一字段内各站点独立。
 
     :param count: 元素数量（int 或 FieldRef/ExprRef 表达式）。
     :param subcon: 元素子构造器。
@@ -1562,7 +1558,7 @@ class PaddedStringDescriptor:
 
     length 支持：
     - int 常量 → BytesLength::Const
-    - FieldRef/ExprRef → BytesLength::Expr（从 expr_programs 取 "length" 键）
+    - FieldRef/ExprRef → BytesLength::Expr（取该描述符的 length 站点程序）
 
     ``_expr_params`` 协议：当 ``length`` 是 int 时返回 ``{}``（跳过编译）；
     当 length 是 FieldRef/ExprRef 时返回 ``{"length": self.length}``（编译为 ExprOp 列表）。
@@ -2010,7 +2006,7 @@ class RebuildDescriptor:
     ``init=False``，parse 后有值）。
 
     ``_expr_params`` 协议返回 ``{"func": <expr>}``：编译期将 expr 翻译为 ExprOp
-    指令列表，存入 expr_programs 的 "func" 键（与 ComputedDescriptor 同模式）。
+    指令列表，作为该描述符的 func 站点程序传给 Rust（与 ComputedDescriptor 同模式）。
 
     限制：func 必须是字段表达式
     （FieldRef/ExprRef/int 组合），**不接收 Python callable/lambda**

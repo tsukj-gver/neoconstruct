@@ -282,7 +282,9 @@ enum ErrorCategory {               // L7 唯一分类表（DEC-09）
 
 ```rust
 // L5a 入口（Python 可见；内部协议不是稳定第三方 ABI）
-#[pyfunction] fn compile_schema(py, cls, field_names, descriptors, modes, expr_programs, bitwise)
+#[pyfunction(name = "compile_schema")]
+#[pyo3(signature = (cls, field_names, descriptors, modes=None, bitwise=false, site_programs=None))]
+fn compile_schema_py(py, cls, field_names, descriptors, modes, bitwise, site_programs)
     -> PyResult<CompiledSchema>;
 impl CompiledSchema {
     fn _parse_raw(&self, py, data: &Bound<PyBytes>) -> PyResult<Py<PyAny>>;

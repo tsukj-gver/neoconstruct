@@ -1,7 +1,7 @@
 //! 层/职责：L4b 族 builder——`primitive` 其余族与 `strings` 族。
 //!
 //! 分派：`id_of_type → lookup → builder`。参数读取复用 `compile` 模块既有的属性解析
-//! helper（`parse_*_attr` / `build_*_node`），错误文本/类别与被删除的旧分支逐字一致；
+//! helper（`parse_*_attr` / `build_*_node`），错误文本/类别保持既有对外文案；
 //! 参数名/必填/子槽位/站点的声明只在 [`crate::constructors::registry`] 的 spec 一处。
 
 use pyo3::prelude::*;
@@ -56,7 +56,7 @@ pub fn build_bytes_integer(
     })
 }
 
-/// `primitive.bits_integer`：`length` 仅常量（表达式 → Compilation，旧文本）；复用旧 helper。
+/// `primitive.bits_integer`：`length` 仅常量（表达式 → Compilation）；复用既有 helper。
 pub fn build_bits_integer(
     c: &mut Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
@@ -118,12 +118,7 @@ pub fn build_padded_string(
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
     Ok(BuiltNode {
-        node: Node::PaddedString(build_padded_string_node(
-            c.py,
-            i.desc,
-            c.field_index,
-            c.expr_programs,
-        )?),
+        node: Node::PaddedString(build_padded_string_node(i.desc, c.field_index)?),
         meta: instance_meta(),
     })
 }

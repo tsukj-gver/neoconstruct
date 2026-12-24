@@ -85,7 +85,7 @@ use pyo3::types::{PyDict, PyFrozenSet, PyList, PyString, PyTuple, PyType};
 
 /// 编译 Schema 为执行树（一次 FFI 穿越）。
 ///
-/// Python 可见签名（向后兼容）：
+/// Python 可见签名：
 ///
 /// ```python
 /// compile_schema(
@@ -93,8 +93,8 @@ use pyo3::types::{PyDict, PyFrozenSet, PyList, PyString, PyTuple, PyType};
 ///     field_names: list[str],
 ///     descriptors: list,
 ///     modes: list[str] | None = None,             # ["rw", "ro", "wo", ...]
-///     expr_programs: list[dict | None] | None = None,  # 每字段的表达式程序
 ///     bitwise: bool = False,                       # BitStructMixin 传 True
+///     site_programs: list | None = None,           # 每字段的站点程序 [(consumer, site_id, ops), ...]
 /// ) -> CompiledSchema
 /// ```
 ///
@@ -105,12 +105,12 @@ use pyo3::types::{PyDict, PyFrozenSet, PyList, PyString, PyTuple, PyType};
 /// - `descriptors`：字段描述符列表，与 `field_names` 按位置对应。
 /// - `modes`：可选的字段模式列表（`"rw"` / `"ro"` / `"wo"`）。`None` 时所有字段
 ///   默认为 `"rw"`。
-/// - `expr_programs`：可选的每字段表达式程序列表。长度与 `field_names` 一致，
-///   每个元素为 `None`（该字段无表达式）或 Python dict（`{param_name: [expr_ops]}`）。
 /// - `bitwise`：`true` 时根 `StructNode` 被包入 `BitwiseNode`
 ///   （对应 Python `BitStructMixin`，等价于 `Bitwise(Struct(...))`）。
 ///   字段树在 `bitwise=true` 上下文下编译（影响 `Padding` 描述符的选择，
 ///   详见 [`build_node_from_descriptor`]）。
+/// - `site_programs`：可选的每字段站点程序列表。长度与 `field_names` 一致，每个元素为 `None`
+///   （该字段无表达式站点）或 `[(consumer_descriptor, site_id, [expr_ops]), ...]`（由收集器按站点输出）。
 ///
 /// # 返回
 ///
@@ -120,30 +120,21 @@ use pyo3::types::{PyDict, PyFrozenSet, PyList, PyString, PyTuple, PyType};
 ///
 /// - [`ConstructError::Compilation`]：`field_names` 与 `descriptors` 长度不一致、
 ///   未知 mode 字符串、描述符类型未知、`cls` 不是类型、或类定义了 `__slots__`。
-// Rust 侧 7 参入口（cargo 单测/内部调用）：等价于 `compile_schema_py(.., site_programs=None)`。
+///
+/// Rust 侧入口（cargo 单测/内部调用）：等价于 `compile_schema_py(.., site_programs=None)`。
 pub fn compile_schema(
     py: Python<'_>,
     cls: &Bound<'_, PyType>,
     field_names: Vec<String>,
     descriptors: Vec<Py<PyAny>>,
     modes: Option<Vec<String>>,
-    expr_programs: Option<Vec<Option<Py<PyAny>>>>,
     bitwise: bool,
 ) -> PyResult<CompiledSchema> {
-    compile_schema_py(
-        py,
-        cls,
-        field_names,
-        descriptors,
-        modes,
-        expr_programs,
-        bitwise,
-        None,
-    )
+    compile_schema_py(py, cls, field_names, descriptors, modes, bitwise, None)
 }
 
 #[pyfunction(name = "compile_schema")]
-#[pyo3(signature = (cls, field_names, descriptors, modes=None, expr_programs=None, bitwise=false, site_programs=None))]
+#[pyo3(signature = (cls, field_names, descriptors, modes=None, bitwise=false, site_programs=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn compile_schema_py(
     py: Python<'_>,
@@ -151,7 +142,6 @@ pub fn compile_schema_py(
     field_names: Vec<String>,
     descriptors: Vec<Py<PyAny>>,
     modes: Option<Vec<String>>,
-    expr_programs: Option<Vec<Option<Py<PyAny>>>>,
     bitwise: bool,
     site_programs: Option<Vec<Option<Py<PyAny>>>>,
 ) -> PyResult<CompiledSchema> {
@@ -195,11 +185,11 @@ pub fn compile_schema_py(
         }
     };
 
-    // 1c. 计算 has_expressions：expr_programs 中任一字段为 Some → true。
+    // 1c. 计算 has_expressions：任一字段带站点程序 → true。
     //     RepeatUntil 终止表达式引用 Element/Index 字段，需要外层 Struct
-    //     init_expr_values，此处先按 expr_programs 初步判断，节点树构建后再次提升
+    //     init_expr_values，此处先按站点程序初步判断，节点树构建后再次提升
     //     （详见步骤 4 之后的二次扫描）。
-    let has_expressions_from_programs = expr_programs
+    let has_expressions_from_programs = site_programs
         .as_ref()
         .map(|progs| progs.iter().any(|p| p.is_some()))
         .unwrap_or(false);
@@ -228,11 +218,10 @@ pub fn compile_schema_py(
     let has_post_init = check_has_post_init(cls);
 
     // 4. 逐字段构建节点（FieldName 含 interned PyString）
-    let expr_programs_slice: &[Option<Py<PyAny>>] = expr_programs.as_deref().unwrap_or(&[]);
     let site_programs_slice: &[Option<Py<PyAny>>] = site_programs.as_deref().unwrap_or(&[]);
-    // 按站点程序（收集器 `[(consumer_desc, site_id, ops)]`）构建每字段 SiteTable；
-    // 无站点输入时回退旧扁平适配器（过渡回退）。安装到 thread_local 供 builder/helper 消费。
-    // 每字段 SiteTable 在构建该字段之前填入（前序字段根 SiteType 已知 → GetInt→GetField 改写可用）。
+    // 按站点程序（收集器 `[(consumer_desc, site_id, ops)]`）构建每字段 SiteTable，
+    // 在构建该字段之前填入（前序字段根 SiteType 已知 → GetInt→GetField 改写可用），
+    // 并安装到 thread_local 供 builder/helper 消费。
     let _sites_guard =
         sites::FieldSitesGuard::install((0..field_names.len()).map(|_| None).collect());
     // 宿主字段表 guard（RAII：成功 / `?` 早退 / panic 均弹出）。
@@ -243,50 +232,27 @@ pub fn compile_schema_py(
         let desc_bound = desc.bind(py);
         {
             let desc_bound0 = desc.bind(py);
-            let sp = site_programs_slice.get(i).and_then(Option::as_ref);
-            let legacy = expr_programs_slice.get(i).and_then(Option::as_ref);
-            let legacy_ok = legacy
-                .map(|p| p.bind(py).is_instance_of::<PyDict>())
-                .unwrap_or(false);
-            if sp.is_some() || legacy_ok {
+            if let Some(sp) = site_programs_slice.get(i).and_then(Option::as_ref) {
                 let wo: Vec<bool> = modes_resolved
                     .iter()
                     .map(|m| matches!(m, FieldMode::Wo))
                     .collect();
-                let table = sites::build_site_table(
-                    py,
-                    i as u32,
-                    i,
-                    desc_bound0,
-                    sp.map(|p| p.bind(py)),
-                    if legacy_ok {
-                        legacy.map(|p| p.bind(py))
-                    } else {
-                        None
-                    },
-                    &wo,
-                )
-                .map_err(|e| with_field_context(e, name))?;
+                let table =
+                    sites::build_site_table(py, i as u32, i, desc_bound0, Some(sp.bind(py)), &wo)
+                        .map_err(|e| with_field_context(e, name))?;
                 sites::set_field_table(i, Some(table));
             }
         }
         sites::set_current_field(i);
-        let (node, kind) = build_node_with_meta(
-            py,
-            desc_bound,
-            i,
-            expr_programs_slice,
-            field_names_slice,
-            bitwise,
-        )
-        .map_err(|e| with_field_context(e, name))?;
+        let (node, kind) = build_node_with_meta(py, desc_bound, i, field_names_slice, bitwise)
+            .map_err(|e| with_field_context(e, name))?;
         // 成员类型已全部回填：对本字段每个站点程序按站点要求统一重新走查一次。
         sites::rewalk_field_sites(i).map_err(|e| with_field_context(e, name))?;
-        // 值来源分类：全部由 builder 的 NodeMeta 返回（值策略单一源；expr_derived 已按该字段表达式程序回填）。
+        // 值来源分类：全部由 builder 的 NodeMeta 返回（值策略单一源；expr_derived 已按该字段站点程序回填）。
         // 编译路径不再调用 `ValueKind::classify`。例外：`SequenceField::new_*` 仍用
         // `classify` 推导成员值策略（nodes 单测亦在用）。
-        // StructRef（唯一非 builder 路径）按该字段表达式程序回填 expr_derived（与 pilot::finish_meta 同口径）。
-        let expr_derived = expr_programs_slice.get(i).is_some_and(|p| p.is_some());
+        // StructRef（唯一非 builder 路径）按该字段站点程序回填 expr_derived（与 pilot::finish_meta 同口径）。
+        let expr_derived = site_programs_slice.get(i).is_some_and(|p| p.is_some());
         let kind = match kind {
             ValueKind::Instance { .. } => ValueKind::Instance { expr_derived },
             other => other,
@@ -309,7 +275,7 @@ pub fn compile_schema_py(
 
     // 5. 组装根 Struct 节点（含 cls + has_post_init + has_expressions）。
     //    has_expressions 由两部分组合——
-    //    (1) Python 侧 expr_programs 检测（字段表达式：Bytes(m)、Computed(...) 等）
+    //    (1) Python 侧站点程序检测（字段表达式：Bytes(m)、Computed(...) 等）
     //    (2) Rust 侧节点树扫描（RepeatUntil 终止表达式引用 Element/Index 字段
     //        需要外层 Struct init_expr_values，否则 expr_values_buf 未初始化）。
     //    两者任一为 true → Struct 走 has_expressions=true 路径，确保 ctx.fields()
@@ -537,7 +503,7 @@ pub(crate) const STRUCT_RENAMED_ID: &str = "struct.renamed";
 // ---------------------------------------------------------------------------
 
 /// 子槽位递归编译回调（供 constructors::Compiler 的 builder 使用）。
-/// 沿用当前字段的 field_index、表达式程序、field_names；bitwise 由 builder 显式给出。
+/// 沿用当前字段的 field_index 与 field_names；bitwise 由 builder 显式给出。
 fn compile_child_from_compiler(
     c: &mut crate::constructors::Compiler<'_>,
     desc: &Bound<'_, PyAny>,
@@ -552,24 +518,16 @@ fn compile_child_meta_from_compiler(
     desc: &Bound<'_, PyAny>,
     bitwise: bool,
 ) -> Result<(Node, crate::nodes::struct_node::ValueKind), ConstructError> {
-    build_node_with_meta(
-        c.py,
-        desc,
-        c.field_index,
-        c.expr_programs,
-        c.field_names,
-        bitwise,
-    )
+    build_node_with_meta(c.py, desc, c.field_index, c.field_names, bitwise)
 }
 
 /// `ConstructorId` 分派——类型 MRO 读 `__constructor_id__` → `lookup_with(overlay)` →
-/// builder。注册表未登记的族返回 `None` 继续走旧路径。
+/// builder。未声明 `__constructor_id__` 的描述符返回 `None`，交给 StructRef/未知描述符窄路径。
 /// 返回 `(node, Some(meta.value))`；`expr_derived` 由编译器按站点程序回填（设计 §2.2）。
 fn build_node_by_constructor_id(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
     bitwise: bool,
 ) -> Result<Option<(Node, crate::nodes::struct_node::ValueKind)>, ConstructError> {
@@ -581,7 +539,7 @@ fn build_node_by_constructor_id(
     let entry = match crate::constructors::lookup_with(overlay, &id) {
         Some(e) => e,
         None => {
-            // 有 ID 但未登记：视为显式声明了未知构造器 → 编译错误（不回落旧路径）。
+            // 有 ID 但未登记：视为显式声明了未知构造器 → 编译错误。
             return Err(ConstructError::Compilation {
                 message: format!(
                     "descriptor type '{}' declares unknown __constructor_id__ '{}' (field index {})",
@@ -604,7 +562,6 @@ fn build_node_by_constructor_id(
         py,
         overlay,
         field_index,
-        expr_programs,
         field_names,
         bitwise,
         compile_child: compile_child_from_compiler,
@@ -612,23 +569,22 @@ fn build_node_by_constructor_id(
     };
     let input = crate::constructors::DescriptorInput { desc };
     let built = builder(&mut compiler, &input)?;
-    let expr_derived = expr_programs.get(field_index).is_some_and(|p| p.is_some());
+    let expr_derived = sites::field_has_site_table(field_index);
     let built = crate::constructors::pilot::finish_meta(built, expr_derived);
     Ok(Some((built.node, built.meta.value)))
 }
 
 /// 带值策略的节点构建：注册表族直接用 builder 返回的 `ValueKind`（值策略单一源），
-/// 非 builder 路径（StructRef 窄例外）由调用方按字段表达式程序回填 `expr_derived`。
+/// 非 builder 路径（StructRef 窄例外）由调用方按字段站点程序回填 `expr_derived`。
 fn build_node_with_meta(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
     bitwise: bool,
 ) -> Result<(Node, crate::nodes::struct_node::ValueKind), ConstructError> {
     if let Some((node, kind)) =
-        build_node_by_constructor_id(py, desc, field_index, expr_programs, field_names, bitwise)?
+        build_node_by_constructor_id(py, desc, field_index, field_names, bitwise)?
     {
         return Ok((node, kind));
     }
@@ -636,9 +592,9 @@ fn build_node_with_meta(
 }
 
 /// 唯一的非 ConstructorId 路径：StructMixin **类引用**窄例外 → `Node::StructRef`；
-/// 其余一律 CompilationError（未知描述符）。旧类名臂 / extract / Adapter duck typing 均已删除
-///（无 `__constructor_id__` 的 `_decode`/`_encode` 对象不被接受，见 tests）。
-/// StructRef 的值策略为 `Instance{expr_derived}`（由调用方按字段表达式程序回填）。
+/// 其余一律 CompilationError（未知描述符）。无 `__constructor_id__` 的 `_decode`/`_encode`
+/// 对象不被接受（见 tests）。
+/// StructRef 的值策略为 `Instance{expr_derived}`（由调用方按字段站点程序回填）。
 fn build_node_struct_ref_or_unknown(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
@@ -671,23 +627,20 @@ fn build_node_struct_ref_or_unknown(
 ///
 /// - `py`：GIL token
 /// - `desc`：描述符的 Python 引用
-/// - `field_index`：当前字段在 fields 列表中的索引（用于从 `expr_programs` 取表达式）
-/// - `expr_programs`：每字段的表达式程序切片（与字段数等长，None 表示无表达式）
+/// - `field_index`：当前字段在 fields 列表中的索引（站点程序按消费描述符与字段绑定）
 /// - `bitwise`：当前编译上下文是否在 bit 域内（递归 `bitwise` 上下文传播）。
 ///
 ///   `BitwiseDescriptor` 内部递归传 `true`；`PaddingDescriptor` 分支使用此参数
 ///   选择 `BitPaddingNode`（bit 域）或 `PaddingNode`（字节域）。
-// 旧路径入口包装：先做一次 ConstructorId 分派（build_node_with_meta），未命中走旧 match。
 // 递归子构造器统一经此入口（单一分派，不重复 MRO/ID 查找）。
 fn build_node_from_descriptor(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
     bitwise: bool,
 ) -> Result<Node, ConstructError> {
-    build_node_with_meta(py, desc, field_index, expr_programs, field_names, bitwise).map(|(n, _)| n)
+    build_node_with_meta(py, desc, field_index, field_names, bitwise).map(|(n, _)| n)
 }
 
 /// 构造编译期错误使用的字段路径字符串（"field {index}"）。
@@ -708,8 +661,7 @@ pub(crate) fn path_for_field(field_index: usize) -> String {
 //   `CompilationError`。
 // - term / pad / include / consume / require 等参数从 Python 描述符对象读取。
 // - 含 inner / lengthfield 的 Node（NullTerminated / NullStripped / PascalString）
-//   递归编译（沿用同一个 field_index 和 expr_programs 切片，与 BitwiseDescriptor /
-//   ArrayDescriptor 同模式；已知限制：inner 不支持含表达式的子描述符）。
+//   递归编译（沿用同一个 field_index，与 BitwiseDescriptor / ArrayDescriptor 同模式）。
 // ---------------------------------------------------------------------------
 
 /// 从 Python 描述符对象读取 `encoding` 属性并解析为 [`Encoding`]。
@@ -863,13 +815,10 @@ pub(crate) fn build_greedy_string_node(
 /// 1. 解析 `encoding` → [`Encoding`]。
 /// 2. 解析 `length`：
 ///    - Python int 常量 → [`BytesLength::Const`]（校验非负）。
-///    - 非常量（FieldRef/ExprRef）→ 从 `expr_programs[field_index]["length"]` 取
-///      ExprOp 列表 → [`BytesLength::Expr`]。
+///    - 非常量（FieldRef/ExprRef）→ 取该描述符 `length` 站点的程序 → [`BytesLength::Expr`]。
 pub(crate) fn build_padded_string_node(
-    py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
 ) -> Result<PaddedStringNode, ConstructError> {
     let encoding = parse_encoding_attr(desc, field_index)?;
 
@@ -898,42 +847,9 @@ pub(crate) fn build_padded_string_node(
         // 按站点程序（消费描述符身份 + site_id）直取。
         BytesLength::Expr(program)
     } else {
-        // 旧扁平回退：从 expr_programs[field_index]["length"] 取 ExprOp 列表。
-        let field_exprs = expr_programs
-            .get(field_index)
-            .and_then(Option::as_ref)
-            .ok_or_else(|| ConstructError::Compilation {
-                message: format!(
-                    "PaddedString field has non-constant length but no expression program was \
-                     provided (field index {})",
-                    field_index
-                ),
-            })?;
-        let field_exprs_dict =
-            field_exprs
-                .bind(py)
-                .downcast::<PyDict>()
-                .map_err(|_| ConstructError::Compilation {
-                    message: "PaddedString expression program must be a dict".to_string(),
-                })?;
-        let ops_list = field_exprs_dict
-            .get_item("length")
-            .map_err(|e| ConstructError::Compilation {
-                message: format!(
-                    "failed to get 'length' from PaddedString expression programs: {} (field index {})",
-                    e, field_index
-                ),
-            })?
-            .ok_or_else(|| ConstructError::Compilation {
-                message: format!(
-                    "PaddedString field has non-constant length but 'length' key missing in \
-                     expression program (field index {})",
-                    field_index
-                ),
-            })?;
-        let ops = parse_expr_ops_from_py(&ops_list)?;
-        let program = ExprProgram::new(ops);
-        BytesLength::Expr(program)
+        return Err(ConstructError::Compilation {
+            message: format!( "PaddedString field has non-constant length but no expression program was provided (field index {})", field_index ),
+        });
     };
 
     Ok(PaddedStringNode::new(length, encoding))
@@ -1188,14 +1104,11 @@ pub(crate) fn build_padding_node(
 ///
 /// 共用逻辑（StopIf / IfThenElse）：
 /// - Python `True` / `False`（或 int 1/0）→ [`StopIfCondition::Always`] / [`StopIfCondition::Never`]
-/// - FieldRef/ExprRef → 从 `expr_programs[field_index][param_name]` 取 ExprOp 列表 →
-///   [`StopIfCondition::Expr`]
+/// - FieldRef/ExprRef → 取该描述符 `param_name` 站点的程序 → [`StopIfCondition::Expr`]
 fn classify_condfunc(
-    py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     cond_obj: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
     param_name: &str,
     descriptor_name: &str,
 ) -> Result<StopIfCondition, ConstructError> {
@@ -1212,47 +1125,12 @@ fn classify_condfunc(
         return Ok(StopIfCondition::Expr(prog));
     }
 
-    // 2. 表达式路径：从 expr_programs[field_index][param_name] 取 ExprOp 列表。
-    let field_exprs = expr_programs
-        .get(field_index)
-        .and_then(Option::as_ref)
-        .ok_or_else(|| ConstructError::Compilation {
-            message: format!(
-                "{} has non-constant condfunc but no expression program was provided \
-                 (field index {})",
-                descriptor_name, field_index
-            ),
-        })?;
-
-    let field_exprs_dict =
-        field_exprs
-            .bind(py)
-            .downcast::<PyDict>()
-            .map_err(|_| ConstructError::Compilation {
-                message: format!(
-                    "{} expression program must be a dict (field index {})",
-                    descriptor_name, field_index
-                ),
-            })?;
-
-    let ops_list = field_exprs_dict
-        .get_item(param_name)
-        .map_err(|e| ConstructError::Compilation {
-            message: format!(
-                "failed to get '{}' from {} expression programs: {} (field index {})",
-                param_name, descriptor_name, e, field_index
-            ),
-        })?
-        .ok_or_else(|| ConstructError::Compilation {
-            message: format!(
-                "{} has non-constant condfunc but '{}' key missing in expression \
-                 program (field index {})",
-                descriptor_name, param_name, field_index
-            ),
-        })?;
-
-    let ops = parse_expr_ops_from_py(&ops_list)?;
-    Ok(StopIfCondition::Expr(ExprProgram::new(ops)))
+    Err(ConstructError::Compilation {
+        message: format!(
+            "{} has non-constant condfunc but no expression program was provided (field index {})",
+            descriptor_name, field_index
+        ),
+    })
 }
 
 /// 从 `IfThenElseDescriptor` 构建 `IfThenElseNode`。
@@ -1260,7 +1138,6 @@ pub(crate) fn build_if_then_else_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
 ) -> Result<IfThenElseNode, ConstructError> {
     let cond_obj = desc
@@ -1271,15 +1148,7 @@ pub(crate) fn build_if_then_else_node(
                 e, field_index
             ),
         })?;
-    let cond = classify_condfunc(
-        py,
-        desc,
-        &cond_obj,
-        field_index,
-        expr_programs,
-        "cond",
-        "IfThenElseDescriptor",
-    )?;
+    let cond = classify_condfunc(desc, &cond_obj, field_index, "cond", "IfThenElseDescriptor")?;
 
     let then_desc = desc
         .getattr("thensubcon")
@@ -1289,14 +1158,7 @@ pub(crate) fn build_if_then_else_node(
                 e, field_index
             ),
         })?;
-    let then_node = build_node_from_descriptor(
-        py,
-        &then_desc,
-        field_index,
-        expr_programs,
-        field_names,
-        false,
-    )?;
+    let then_node = build_node_from_descriptor(py, &then_desc, field_index, field_names, false)?;
 
     let else_desc = desc
         .getattr("elsesubcon")
@@ -1306,14 +1168,7 @@ pub(crate) fn build_if_then_else_node(
                 e, field_index
             ),
         })?;
-    let else_node = build_node_from_descriptor(
-        py,
-        &else_desc,
-        field_index,
-        expr_programs,
-        field_names,
-        false,
-    )?;
+    let else_node = build_node_from_descriptor(py, &else_desc, field_index, field_names, false)?;
 
     Ok(IfThenElseNode::new(cond, then_node, else_node))
 }
@@ -1373,7 +1228,6 @@ pub(crate) fn build_switch_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
 ) -> Result<SwitchNode, ConstructError> {
     // 1. 分类 keyfunc
@@ -1396,42 +1250,9 @@ pub(crate) fn build_switch_node(
         let prog = if let Some(prog) = sites::current_site_program(desc, "key")? {
             prog
         } else {
-            // 旧扁平回退：从 expr_programs[field_index] 取 "key"
-            let field_exprs = expr_programs.get(field_index).and_then(Option::as_ref);
-            let field_exprs_dict = field_exprs
-                .ok_or_else(|| ConstructError::Compilation {
-                    message: format!(
-                        "Switch keyfunc is not a constant and no expression program was \
-                         collected for this field (field index {}). Nested Switch inside \
-                         wrappers (Prefixed / PrefixedArray / Bitwise / Hex / Union / \
-                         Select / If / ...) is supported since v0.1.1. Supported keyfunc: \
-                         int/bool constant, or an expression over field names declared \
-                         earlier in the same Struct, e.g. Switch(typ, {{...}}) or \
-                         Switch(typ + 1, {{...}}). Python callables/lambdas are not \
-                         supported. If your case matches the supported forms, please \
-                         report this as a bug.",
-                        field_index
-                    ),
-                })?
-                .bind(py)
-                .downcast::<PyDict>()
-                .map_err(|_| ConstructError::Compilation {
-                    message: "Switch expression program must be a dict".to_string(),
-                })?;
-            match field_exprs_dict.get_item("key") {
-                Ok(Some(key_ops)) => ExprProgram::new(parse_expr_ops_from_py(&key_ops)?),
-                _ => {
-                    return Err(ConstructError::Compilation {
-                        message: format!(
-                            "Switch keyfunc could not be compiled (field index {}): expected \
-                             an int/bool constant or a field-name expression (e.g. \
-                             Switch(typ, {{...}}) where 'typ' is a field declared earlier in \
-                             the same Struct; arithmetic like typ + 1 also works).",
-                            field_index
-                        ),
-                    });
-                }
-            }
+            return Err(ConstructError::Compilation {
+                message: format!( "Switch keyfunc is not a constant and no expression program was collected for this field (field index {}). Nested Switch inside wrappers (Prefixed / PrefixedArray / Bitwise / Hex / Union / Select / If / ...) is supported since v0.1.1. Supported keyfunc: int/bool constant, or an expression over field names declared earlier in the same Struct, e.g. Switch(typ, {{...}}) or Switch(typ + 1, {{...}}). Python callables/lambdas are not supported. If your case matches the supported forms, please report this as a bug.", field_index ),
+            });
         };
         field_key_switch_key(prog)
     } else if key_obj.is_callable() {
@@ -1478,14 +1299,8 @@ pub(crate) fn build_switch_node(
                     e, field_index
                 ),
             })?;
-        let case_node = build_node_from_descriptor(
-            py,
-            &case_subcon,
-            field_index,
-            expr_programs,
-            field_names,
-            false,
-        )?;
+        let case_node =
+            build_node_from_descriptor(py, &case_subcon, field_index, field_names, false)?;
         cases.push(SwitchCase::new(py, case_key.clone().unbind(), case_node)?);
     }
 
@@ -1501,14 +1316,7 @@ pub(crate) fn build_switch_node(
     let default_node = if default_obj.is_none() {
         Node::Pass(PassNode::new())
     } else {
-        build_node_from_descriptor(
-            py,
-            &default_obj,
-            field_index,
-            expr_programs,
-            field_names,
-            false,
-        )?
+        build_node_from_descriptor(py, &default_obj, field_index, field_names, false)?
     };
 
     Ok(SwitchNode::new(key, cases, default_node))
@@ -1519,7 +1327,6 @@ pub(crate) fn build_focused_seq_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
 ) -> Result<FocusedSeqNode, ConstructError> {
     // 1. parsebuildfrom → focus 字段名
@@ -1603,14 +1410,7 @@ pub(crate) fn build_focused_seq_node(
             sub_desc_bound.clone()
         };
 
-        let node = build_node_from_descriptor(
-            py,
-            &inner_desc,
-            field_index,
-            expr_programs,
-            field_names,
-            false,
-        )?;
+        let node = build_node_from_descriptor(py, &inner_desc, field_index, field_names, false)?;
 
         if let Some(n) = &name_opt {
             record_member_type(n, node.site_type(py));
@@ -1653,7 +1453,7 @@ pub(crate) fn build_focused_seq_node(
 /// # 编译路径
 ///
 /// 1. 递归编译 subcon（沿用 field_index；与 BitwiseDescriptor 同模式）。
-/// 2. 从 `expr_programs[field_index]["func"]` 取 ExprOp 列表 → ExprProgram。
+/// 2. 取该描述符 `func` 站点的程序 → ExprProgram。
 ///
 /// # 嵌套表达式（v0.1.1 起）
 ///
@@ -1668,7 +1468,6 @@ pub(crate) fn build_rebuild_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
 ) -> Result<RebuildNode, ConstructError> {
     // 1. 递归编译 subcon（沿用 field_index；与 BitwiseDescriptor 同模式）。
@@ -1680,58 +1479,15 @@ pub(crate) fn build_rebuild_node(
                 e, field_index
             ),
         })?;
-    let inner_node = build_node_from_descriptor(
-        py,
-        &subcon_desc,
-        field_index,
-        expr_programs,
-        field_names,
-        false,
-    )?;
+    let inner_node = build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
 
     // 按站点程序直取（消费描述符身份 + site_id）。
     if let Some(func) = sites::current_site_program(desc, "func")? {
         return Ok(RebuildNode::new(inner_node, func));
     }
-    // 2. 从 expr_programs[field_index]["func"] 取 ExprOp 列表。
-    //    与 ComputedDescriptor 的 "func" 同模式。
-    let field_exprs = expr_programs
-        .get(field_index)
-        .and_then(Option::as_ref)
-        .ok_or_else(|| ConstructError::Compilation {
-            message: format!(
-                "Rebuild field has no expression program (field index {}); \
-                 'func' expression is required. \
-                 Note: Rebuild func must be an expression (FieldRef/ExprRef/int), \
-                 Python callable (lambda) is not supported (same constraint as RepeatUntil).",
-                field_index
-            ),
-        })?;
-    let field_exprs_dict =
-        field_exprs
-            .bind(py)
-            .downcast::<PyDict>()
-            .map_err(|_| ConstructError::Compilation {
-                message: "Rebuild expression program must be a dict".to_string(),
-            })?;
-    let ops_obj = field_exprs_dict
-        .get_item("func")
-        .map_err(|e| ConstructError::Compilation {
-            message: format!(
-                "failed to get 'func' from Rebuild expression programs: {} (field index {})",
-                e, field_index
-            ),
-        })?
-        .ok_or_else(|| ConstructError::Compilation {
-            message: format!(
-                "Rebuild missing 'func' in expression programs (field index {})",
-                field_index
-            ),
-        })?;
-    let ops = parse_expr_ops_from_py(&ops_obj)?;
-    let func = ExprProgram::new(ops);
-
-    Ok(RebuildNode::new(inner_node, func))
+    Err(ConstructError::Compilation {
+        message: format!( "Rebuild field has no expression program (field index {}); 'func' expression is required. Note: Rebuild func must be an expression (FieldRef/ExprRef/int), Python callable (lambda) is not supported (same constraint as RepeatUntil).", field_index ),
+    })
 }
 
 /// 从 `AdapterDescriptor` 构建 `AdapterCallbackNode`。
@@ -1751,7 +1507,6 @@ pub(crate) fn build_adapter_callback_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
 ) -> Result<AdapterCallbackNode, ConstructError> {
     // 1. 递归编译 subcon（沿用 field_index；与 BitwiseDescriptor 同模式）。
@@ -1763,14 +1518,8 @@ pub(crate) fn build_adapter_callback_node(
                 e, field_index
             ),
         })?;
-    let subcon_node = build_node_from_descriptor(
-        py,
-        &subcon_desc,
-        field_index,
-        expr_programs,
-        field_names,
-        false,
-    )?;
+    let subcon_node =
+        build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
 
     // 2. 取 _decode / _encode bound method（含 self）。
     //    AdapterDescriptor 应是用户 Adapter 子类的实例（或包装），其 _decode/_encode
@@ -1814,7 +1563,7 @@ pub(crate) fn build_adapter_callback_node(
 //
 // 共同模式：
 // - SeekDescriptor / PointerDescriptor 的 at / offset 可为 int 常量或 FieldRef/ExprRef
-//   表达式。表达式路径从 expr_programs[field_index][param_name] 取 ExprOp 列表
+//   表达式。表达式路径取该描述符 `param_name` 站点的程序
 //   （与 BytesDescriptor length / StopIfDescriptor cond / ComputedDescriptor func 同模式）。
 // - PointerDescriptor / PrefixedDescriptor 的 subcon / lengthfield 递归编译
 //   （沿用 field_index，与 BitwiseDescriptor / PascalStringDescriptor 同模式）。
@@ -1827,22 +1576,18 @@ pub(crate) fn build_adapter_callback_node(
 ///
 /// # 参数
 ///
-/// - `py`：GIL token。
 /// - `desc`：Python 描述符。
 /// - `param_name`：参数名（"at" / "offset"）。
 /// - `field_index`：字段索引。
-/// - `expr_programs`：每字段的表达式程序。
 ///
 /// # 路径
 ///
 /// - Python int 常量 → `SeekOffset::Const` / `PointerOffset::Const`
-/// - FieldRef/ExprRef → 从 `expr_programs[field_index][param_name]` 取 ExprOp 列表
+/// - FieldRef/ExprRef → 取该描述符 `param_name` 站点的程序
 pub(crate) fn build_seek_or_pointer_offset(
-    py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     param_name: &str,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
 ) -> Result<(Option<i64>, Option<ExprProgram>), ConstructError> {
     let value_obj = desc
         .getattr(param_name)
@@ -1853,56 +1598,24 @@ pub(crate) fn build_seek_or_pointer_offset(
             ),
         })?;
 
-    // 尝试 extract 为 i64（常量路径）。失败表示是表达式：优先取站点程序（其编译期校验错误
-    // 必须传播，不得被 guard 吞掉后退回旧路径）。
+    // 尝试 extract 为 i64（常量路径）。失败表示是表达式：取站点程序（其编译期校验错误
+    // 必须传播，不得被吞掉）。
     let site_program = sites::current_site_program(desc, param_name)?;
     match compile_int(&value_obj) {
         Ok(n) => Ok((Some(n), None)),
         Err(_) if site_program.is_some() => Ok((None, site_program)),
-        Err(_) => {
-            // 旧扁平回退：从 expr_programs[field_index][param_name] 取
-            let field_exprs = expr_programs
-                .get(field_index)
-                .and_then(Option::as_ref)
-                .ok_or_else(|| ConstructError::Compilation {
-                    message: format!(
-                        "field has non-constant {} but no expression program was provided \
-                         (field index {})",
-                        param_name, field_index
-                    ),
-                })?;
-            let field_exprs_dict = field_exprs.bind(py).downcast::<PyDict>().map_err(|_| {
-                ConstructError::Compilation {
-                    message: format!(
-                        "{} expression program must be a dict (field index {})",
-                        param_name, field_index
-                    ),
-                }
-            })?;
-            let ops_list = field_exprs_dict
-                .get_item(param_name)
-                .map_err(|e| ConstructError::Compilation {
-                    message: format!(
-                        "failed to get '{}' from expression programs: {} (field index {})",
-                        param_name, e, field_index
-                    ),
-                })?
-                .ok_or_else(|| ConstructError::Compilation {
-                    message: format!(
-                        "field has non-constant {} but '{}' key missing in expression program \
-                         (field index {})",
-                        param_name, param_name, field_index
-                    ),
-                })?;
-            let ops = parse_expr_ops_from_py(&ops_list)?;
-            Ok((None, Some(ExprProgram::new(ops))))
-        }
+        Err(_) => Err(ConstructError::Compilation {
+            message: format!(
+                "field has non-constant {} but no expression program was provided (field index {})",
+                param_name, field_index
+            ),
+        }),
     }
 }
 
 /// 将 Python 侧的 ExprOp 元组列表解析为 `Vec<ExprOp>`。
 ///
-/// `parse_expr_ops_from_py` 入口的旧参数错误文案（兼容锁定）。
+/// `parse_expr_ops_from_py` 入口沿用的既有参数错误文案（兼容锁定）。
 fn legacy_op_error_text(op: &str, e: &crate::expr::OpParseError) -> String {
     use crate::expr::OpParseError;
     match (op, e) {
@@ -1968,7 +1681,7 @@ pub(crate) fn parse_expr_ops_from_py(
             compile_str(&__v_op_name).map_err(|e| ConstructError::Compilation {
                 message: format!("ExprOp op name must be a string: {}", e),
             })?;
-        // 参数错误文本保持本入口**旧口径**（逐字）：`getint missing index: …` / `getint index must be int: …` /
+        // 参数错误文本保持本入口**既有口径**（逐字）：`getint missing index: …` / `getint index must be int: …` /
         // `const missing value: …` / `const value must be int: …`；其它 op 用 parse_op 默认文案。
         let op = crate::expr::parse_op(&op_name, tuple)
             .map_err(|e| ConstructError::Compilation {
@@ -2173,11 +1886,9 @@ pub(crate) fn build_const_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
 ) -> Result<ConstNode, ConstructError> {
-    let _ = expr_programs; // Const 不使用表达式
-                           // 1. 递归编译 subcon。
+    // 1. 递归编译 subcon。
     let subcon_desc = desc
         .getattr("subcon")
         .map_err(|e| ConstructError::Compilation {
@@ -2186,14 +1897,7 @@ pub(crate) fn build_const_node(
                 e, field_index
             ),
         })?;
-    let inner_node = build_node_from_descriptor(
-        py,
-        &subcon_desc,
-        field_index,
-        expr_programs,
-        field_names,
-        false,
-    )?;
+    let inner_node = build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
 
     // 2. 取 value（任意 Python 对象，直接 unbind 持有 Py<PyAny>）。
     let value = desc
@@ -2212,12 +1916,11 @@ pub(crate) fn build_const_node(
 /// 从 `DefaultDescriptor` 构建 `DefaultNode`。
 ///
 /// DefaultDescriptor 字段：subcon（描述符）+ value（FieldRef/ExprRef/int）。
-/// value 编译为 ExprProgram（从 expr_programs[field_index]["value"] 取，与 Rebuild 同模式）。
+/// value 取该描述符 `value` 站点的程序（与 Rebuild 同模式）。
 pub(crate) fn build_default_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
 ) -> Result<DefaultNode, ConstructError> {
     // 1. 递归编译 subcon。
@@ -2229,110 +1932,32 @@ pub(crate) fn build_default_node(
                 e, field_index
             ),
         })?;
-    let inner_node = build_node_from_descriptor(
-        py,
-        &subcon_desc,
-        field_index,
-        expr_programs,
-        field_names,
-        false,
-    )?;
+    let inner_node = build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
 
     // 按站点程序直取（消费描述符身份 + site_id）。
     if let Some(value_program) = sites::current_site_program(desc, "value")? {
         return Ok(DefaultNode::new(inner_node, value_program));
     }
-    // 2. 旧扁平回退：从 expr_programs[field_index]["value"] 取 ExprOp 列表。
-    //    Python 层在 _extract_and_compile_exprs 时已把 int 常量也编译为单条 Const ExprProgram。
-    let field_exprs = expr_programs
-        .get(field_index)
-        .and_then(Option::as_ref)
-        .ok_or_else(|| ConstructError::Compilation {
-            message: format!(
-                "DefaultDescriptor has no expression program for 'value' (field index {}). \
-                 Note: value must be an expression (FieldRef/ExprRef/int), \
-                 Python callable (lambda) is not supported (same constraint as Rebuild).",
-                field_index
-            ),
-        })?;
-    let field_exprs_dict =
-        field_exprs
-            .bind(py)
-            .downcast::<PyDict>()
-            .map_err(|_| ConstructError::Compilation {
-                message: "DefaultDescriptor expression program must be a dict".to_string(),
-            })?;
-    let ops_obj = field_exprs_dict
-        .get_item("value")
-        .map_err(|e| ConstructError::Compilation {
-            message: format!(
-                "failed to get 'value' from DefaultDescriptor expression programs: {} (field index {})",
-                e, field_index
-            ),
-        })?
-        .ok_or_else(|| ConstructError::Compilation {
-            message: format!(
-                "DefaultDescriptor missing 'value' in expression programs (field index {})",
-                field_index
-            ),
-        })?;
-    let ops = parse_expr_ops_from_py(&ops_obj)?;
-    let value_program = ExprProgram::new(ops);
-
-    Ok(DefaultNode::new(inner_node, value_program))
+    Err(ConstructError::Compilation {
+        message: format!( "DefaultDescriptor has no expression program for 'value' (field index {}). Note: value must be an expression (FieldRef/ExprRef/int), Python callable (lambda) is not supported (same constraint as Rebuild).", field_index ),
+    })
 }
 
 /// 从 `CheckDescriptor` 构建 `CheckNode`。
 ///
 /// CheckDescriptor 字段：func（FieldRef/ExprRef/int）。
-/// func 编译为 ExprProgram（从 expr_programs[field_index]["func"] 取）。
+/// func 取该描述符 `func` 站点的程序。
 pub(crate) fn build_check_node(
-    py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
 ) -> Result<CheckNode, ConstructError> {
     // 按站点程序直取（消费描述符身份 + site_id）。
     if let Some(func) = sites::current_site_program(desc, "func")? {
         return Ok(CheckNode::new(func));
     }
-    // 旧扁平回退：从 expr_programs[field_index]["func"] 取（与 ComputedDescriptor 同模式）。
-    let field_exprs = expr_programs
-        .get(field_index)
-        .and_then(Option::as_ref)
-        .ok_or_else(|| ConstructError::Compilation {
-            message: format!(
-                "CheckDescriptor has no expression program for 'func' (field index {}). \
-                 Note: func must be an expression (FieldRef/ExprRef/int), \
-                 Python callable (lambda) is not supported.",
-                field_index
-            ),
-        })?;
-    let field_exprs_dict =
-        field_exprs
-            .bind(py)
-            .downcast::<PyDict>()
-            .map_err(|_| ConstructError::Compilation {
-                message: "CheckDescriptor expression program must be a dict".to_string(),
-            })?;
-    let ops_obj = field_exprs_dict
-        .get_item("func")
-        .map_err(|e| ConstructError::Compilation {
-            message: format!(
-                "failed to get 'func' from CheckDescriptor expression programs: {} (field index {})",
-                e, field_index
-            ),
-        })?
-        .ok_or_else(|| ConstructError::Compilation {
-            message: format!(
-                "CheckDescriptor missing 'func' in expression programs (field index {})",
-                field_index
-            ),
-        })?;
-    let ops = parse_expr_ops_from_py(&ops_obj)?;
-    let func_program = ExprProgram::new(ops);
-
-    Ok(CheckNode::new(func_program))
+    Err(ConstructError::Compilation {
+        message: format!( "CheckDescriptor has no expression program for 'func' (field index {}). Note: func must be an expression (FieldRef/ExprRef/int), Python callable (lambda) is not supported.", field_index ),
+    })
 }
 
 /// 从 `ProbeDescriptor` 构建 `ProbeNode`。
@@ -2397,7 +2022,6 @@ pub(crate) fn build_aligned_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
 ) -> Result<AlignedNode, ConstructError> {
     // 1. 递归编译 subcon。
@@ -2409,14 +2033,7 @@ pub(crate) fn build_aligned_node(
                 e, field_index
             ),
         })?;
-    let inner_node = build_node_from_descriptor(
-        py,
-        &subcon_desc,
-        field_index,
-        expr_programs,
-        field_names,
-        false,
-    )?;
+    let inner_node = build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
 
     // 2. 编译 modulus（int 常量或表达式）。
     //    与 BytesDescriptor length / SeekDescriptor at 同模式：
@@ -2447,37 +2064,9 @@ pub(crate) fn build_aligned_node(
         // 表达式：站点程序优先（编译期校验错误经 `?` 传播，不被 guard 吞掉）。
         Err(_) if modulus_site.is_some() => modulus_site.unwrap(),
         Err(_) => {
-            // 旧扁平回退：从 expr_programs[field_index]["modulus"] 取
-            let field_exprs = expr_programs
-                .get(field_index)
-                .and_then(Option::as_ref)
-                .ok_or_else(|| ConstructError::Compilation {
-                    message: format!(
-                        "AlignedDescriptor has non-constant modulus but no expression program was provided (field index {})",
-                        field_index
-                    ),
-                })?;
-            let field_exprs_dict = field_exprs.bind(py).downcast::<PyDict>().map_err(|_| {
-                ConstructError::Compilation {
-                    message: "AlignedDescriptor expression program must be a dict".to_string(),
-                }
-            })?;
-            let ops_obj = field_exprs_dict
-                .get_item("modulus")
-                .map_err(|e| ConstructError::Compilation {
-                    message: format!(
-                        "failed to get 'modulus' from AlignedDescriptor expression programs: {} (field index {})",
-                        e, field_index
-                    ),
-                })?
-                .ok_or_else(|| ConstructError::Compilation {
-                    message: format!(
-                        "AlignedDescriptor missing 'modulus' in expression programs (field index {})",
-                        field_index
-                    ),
-                })?;
-            let ops = parse_expr_ops_from_py(&ops_obj)?;
-            ExprProgram::new(ops)
+            return Err(ConstructError::Compilation {
+                message: format!( "AlignedDescriptor has non-constant modulus but no expression program was provided (field index {})", field_index ),
+            });
         }
     };
 
@@ -2522,7 +2111,6 @@ pub(crate) fn build_hex_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
 ) -> Result<HexNode, ConstructError> {
     // 1. 递归编译 subcon。
@@ -2534,14 +2122,7 @@ pub(crate) fn build_hex_node(
                 e, field_index
             ),
         })?;
-    let inner_node = build_node_from_descriptor(
-        py,
-        &subcon_desc,
-        field_index,
-        expr_programs,
-        field_names,
-        false,
-    )?;
+    let inner_node = build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
 
     // 2. 编译期物化 3 个 Hex 显示类。
     let classes = load_hex_display_classes(py)?;
@@ -2568,7 +2149,6 @@ pub(crate) fn build_hexdump_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
 ) -> Result<HexDumpNode, ConstructError> {
     // 1. 递归编译 subcon。
@@ -2580,14 +2160,7 @@ pub(crate) fn build_hexdump_node(
                 e, field_index
             ),
         })?;
-    let inner_node = build_node_from_descriptor(
-        py,
-        &subcon_desc,
-        field_index,
-        expr_programs,
-        field_names,
-        false,
-    )?;
+    let inner_node = build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
 
     // 2. 编译期物化 2 个 HexDump 显示类。
     let classes = load_hexdump_display_classes(py)?;
@@ -2610,7 +2183,6 @@ pub(crate) fn build_checksum_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
 ) -> Result<ChecksumNode, ConstructError> {
     // 1. 递归编译 checksumfield。
@@ -2622,14 +2194,8 @@ pub(crate) fn build_checksum_node(
                     e, field_index
                 ),
             })?;
-    let checksumfield_node = build_node_from_descriptor(
-        py,
-        &checksumfield_desc,
-        field_index,
-        expr_programs,
-        field_names,
-        false,
-    )?;
+    let checksumfield_node =
+        build_node_from_descriptor(py, &checksumfield_desc, field_index, field_names, false)?;
 
     // 2. 识别 hashfunc 类型。
     let hashfunc_obj = desc
@@ -2719,46 +2285,12 @@ pub(crate) fn build_checksum_node(
         ) {
             BytesSource::StreamRange { start, end }
         } else {
-            // 旧扁平回退：从 expr_programs 取 start/end
-            let field_exprs = expr_programs
-                .get(field_index)
-                .and_then(Option::as_ref)
-                .ok_or_else(|| ConstructError::Compilation {
-                    message: format!(
+            return Err(ConstructError::Compilation {
+                message: format!(
                     "ChecksumDescriptor StreamRange has no expression programs (field index {})",
                     field_index
                 ),
-                })?;
-            let field_exprs_dict = field_exprs.bind(py).downcast::<PyDict>().map_err(|_| {
-                ConstructError::Compilation {
-                    message: "ChecksumDescriptor expression program must be a dict".to_string(),
-                }
-            })?;
-            let start_ops = field_exprs_dict
-                .get_item("start")
-                .map_err(|e| ConstructError::Compilation {
-                    message: format!("failed to get 'start' from ChecksumDescriptor: {}", e),
-                })?
-                .ok_or_else(|| ConstructError::Compilation {
-                    message: format!(
-                        "ChecksumDescriptor missing 'start' (field index {})",
-                        field_index
-                    ),
-                })?;
-            let end_ops = field_exprs_dict
-                .get_item("end")
-                .map_err(|e| ConstructError::Compilation {
-                    message: format!("failed to get 'end' from ChecksumDescriptor: {}", e),
-                })?
-                .ok_or_else(|| ConstructError::Compilation {
-                    message: format!(
-                        "ChecksumDescriptor missing 'end' (field index {})",
-                        field_index
-                    ),
-                })?;
-            let start = ExprProgram::new(parse_expr_ops_from_py(&start_ops)?);
-            let end = ExprProgram::new(parse_expr_ops_from_py(&end_ops)?);
-            BytesSource::StreamRange { start, end }
+            });
         }
     } else {
         // ContextBytes：从 bytesfunc 属性取字段名
@@ -2794,7 +2326,7 @@ pub(crate) fn build_checksum_node(
 // 共通模式：
 // - 递归编译 subcon（沿用 field_index）
 // - 编译期物化 Python 对象为 Py<PyDict>/Py<PyFrozenSet>/Py<PyType>
-// - 表达式参数从 expr_programs[field_index]["param"] 取
+// - 表达式参数按消费描述符身份与 site_id 取站点程序
 // ===========================================================================
 
 /// 从 `EnumDescriptor` 构建 `EnumNode`。
@@ -2805,7 +2337,6 @@ pub(crate) fn build_enum_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
 ) -> Result<EnumNode, ConstructError> {
     let subcon_desc = desc
@@ -2816,14 +2347,7 @@ pub(crate) fn build_enum_node(
                 e, field_index
             ),
         })?;
-    let inner_node = build_node_from_descriptor(
-        py,
-        &subcon_desc,
-        field_index,
-        expr_programs, // BL-08b-1：六类 wrapper 共享字段站点/表达式（AC-EXPR-15）
-        field_names,
-        false,
-    )?;
+    let inner_node = build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
     let decmapping = desc
         .getattr("decmapping")
         .map_err(|e| ConstructError::Compilation {
@@ -2866,7 +2390,6 @@ pub(crate) fn build_flags_enum_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
 ) -> Result<FlagsEnumNode, ConstructError> {
     let subcon_desc = desc
@@ -2877,14 +2400,7 @@ pub(crate) fn build_flags_enum_node(
                 e, field_index
             ),
         })?;
-    let inner_node = build_node_from_descriptor(
-        py,
-        &subcon_desc,
-        field_index,
-        expr_programs,
-        field_names,
-        false,
-    )?;
+    let inner_node = build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
     // flags 是 Python dict {name: value}，编译期物化为 Vec<(Py<PyString>, i64)>。
     let flags_dict = desc
         .getattr("flags")
@@ -2926,7 +2442,6 @@ pub(crate) fn build_mapping_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
 ) -> Result<MappingNode, ConstructError> {
     let subcon_desc = desc
@@ -2937,14 +2452,7 @@ pub(crate) fn build_mapping_node(
                 e, field_index
             ),
         })?;
-    let inner_node = build_node_from_descriptor(
-        py,
-        &subcon_desc,
-        field_index,
-        expr_programs,
-        field_names,
-        false,
-    )?;
+    let inner_node = build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
     let decmapping = desc
         .getattr("decmapping")
         .map_err(|e| ConstructError::Compilation {
@@ -2972,7 +2480,6 @@ pub(crate) fn build_one_of_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
 ) -> Result<OneOfNode, ConstructError> {
     let subcon_desc = desc
@@ -2983,14 +2490,7 @@ pub(crate) fn build_one_of_node(
                 e, field_index
             ),
         })?;
-    let inner_node = build_node_from_descriptor(
-        py,
-        &subcon_desc,
-        field_index,
-        expr_programs,
-        field_names,
-        false,
-    )?;
+    let inner_node = build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
     let valids_obj = desc
         .getattr("valids")
         .map_err(|e| ConstructError::Compilation {
@@ -3018,7 +2518,6 @@ pub(crate) fn build_none_of_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
 ) -> Result<NoneOfNode, ConstructError> {
     let subcon_desc = desc
@@ -3029,14 +2528,7 @@ pub(crate) fn build_none_of_node(
                 e, field_index
             ),
         })?;
-    let inner_node = build_node_from_descriptor(
-        py,
-        &subcon_desc,
-        field_index,
-        expr_programs,
-        field_names,
-        false,
-    )?;
+    let inner_node = build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
     let invalids_obj = desc
         .getattr("invalids")
         .map_err(|e| ConstructError::Compilation {
@@ -3068,7 +2560,6 @@ pub(crate) fn build_union_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
 ) -> Result<UnionNode, ConstructError> {
     let subcons_obj = desc
@@ -3121,14 +2612,7 @@ pub(crate) fn build_union_node(
         } else {
             (None, sub_desc.clone())
         };
-        let node = build_node_from_descriptor(
-            py,
-            &inner_desc,
-            field_index,
-            expr_programs,
-            field_names,
-            false,
-        )?;
+        let node = build_node_from_descriptor(py, &inner_desc, field_index, field_names, false)?;
         if let Some(name) = &name_opt {
             record_member_type(name.rust_name(), node.site_type(py));
         }
@@ -3165,8 +2649,7 @@ pub(crate) fn build_union_node(
             resolved_index: resolved,
         }
     } else {
-        // 表达式路径：从 expr_programs 取（key="parsefrom"）。
-        let _ = expr_programs;
+        // 表达式形式的 parsefrom 不支持。
         return Err(ConstructError::Compilation {
             message: "Union parsefrom as expression not yet supported (use None/int/str)"
                 .to_string(),
@@ -3181,7 +2664,6 @@ pub(crate) fn build_sequence_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
 ) -> Result<SequenceNode, ConstructError> {
     let subcons_obj = desc
@@ -3229,14 +2711,7 @@ pub(crate) fn build_sequence_node(
         } else {
             (None, sub_desc.clone(), FieldMode::Rw)
         };
-        let node = build_node_from_descriptor(
-            py,
-            &inner_desc,
-            field_index,
-            expr_programs,
-            field_names,
-            false,
-        )?;
+        let node = build_node_from_descriptor(py, &inner_desc, field_index, field_names, false)?;
         if let Some(name) = &name_opt {
             record_member_type(name.rust_name(), node.site_type(py));
         }
@@ -3258,7 +2733,6 @@ pub(crate) fn build_process_xor_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
 ) -> Result<ProcessXorNode, ConstructError> {
     let subcon_desc = desc
@@ -3269,14 +2743,7 @@ pub(crate) fn build_process_xor_node(
                 e, field_index
             ),
         })?;
-    let inner_node = build_node_from_descriptor(
-        py,
-        &subcon_desc,
-        field_index,
-        expr_programs,
-        field_names,
-        false,
-    )?;
+    let inner_node = build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
     // padfunc：int/bytes 物化；FieldRef/ExprRef 走 ExprProgram。
     let padfunc = desc
         .getattr("padfunc")
@@ -3292,8 +2759,7 @@ pub(crate) fn build_process_xor_node(
             XorPad::Bytes(b.to_vec())
         }
     } else {
-        // 表达式路径：从 expr_programs[field_index]["pad"] 取
-        let prog = compile_expr_program_from_desc(py, desc, "pad", field_index, expr_programs)?;
+        let prog = compile_expr_program_from_desc(desc, "pad", field_index)?;
         XorPad::Expr(prog)
     };
     Ok(ProcessXorNode::new(inner_node, pad))
@@ -3304,7 +2770,6 @@ pub(crate) fn build_process_rotate_left_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
 ) -> Result<ProcessRotateLeftNode, ConstructError> {
     let subcon_desc = desc
@@ -3315,17 +2780,10 @@ pub(crate) fn build_process_rotate_left_node(
                 e, field_index
             ),
         })?;
-    let inner_node = build_node_from_descriptor(
-        py,
-        &subcon_desc,
-        field_index,
-        expr_programs,
-        field_names,
-        false,
-    )?;
+    let inner_node = build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
     // amount/group：int 包装为单 op Const ExprProgram；FieldRef/ExprRef 走 ExprProgram。
-    let amount_prog = compile_int_or_expr_program(py, desc, "amount", field_index, expr_programs)?;
-    let group_prog = compile_int_or_expr_program(py, desc, "group", field_index, expr_programs)?;
+    let amount_prog = compile_int_or_expr_program(desc, "amount", field_index)?;
+    let group_prog = compile_int_or_expr_program(desc, "group", field_index)?;
     Ok(ProcessRotateLeftNode::new(
         inner_node,
         amount_prog,
@@ -3338,7 +2796,6 @@ pub(crate) fn build_named_tuple_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
 ) -> Result<NamedTupleNode, ConstructError> {
     let subcon_desc = desc
@@ -3349,14 +2806,7 @@ pub(crate) fn build_named_tuple_node(
                 e, field_index
             ),
         })?;
-    let inner_node = build_node_from_descriptor(
-        py,
-        &subcon_desc,
-        field_index,
-        expr_programs,
-        field_names,
-        false,
-    )?;
+    let inner_node = build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
     // 编译期调用 collections.namedtuple 物化 factory
     let tuplename: String = desc
         .getattr("tuplename")
@@ -3453,13 +2903,11 @@ pub(crate) fn build_named_tuple_node(
 }
 
 /// 辅助：从 desc.attr_name 取 int 常量包装为单 op Const ExprProgram，
-/// 或从 expr_programs 取已编译 ExprProgram。
+/// 或取该描述符 `attr` 站点的程序。
 fn compile_int_or_expr_program(
-    _py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     attr: &str,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
 ) -> Result<ExprProgram, ConstructError> {
     let val_obj = desc
         .getattr(attr)
@@ -3472,103 +2920,31 @@ fn compile_int_or_expr_program(
         // 按站点程序直取（消费描述符身份 + site_id）。
         Ok(prog)
     } else {
-        // 旧扁平回退：从 expr_programs[field_index][attr] 取
-        let field_exprs = expr_programs
-            .get(field_index)
-            .and_then(Option::as_ref)
-            .ok_or_else(|| ConstructError::Compilation {
-                message: format!(
-                    "expression for '{}' missing in expr_programs (field {})",
-                    attr, field_index
-                ),
-            })?;
-        extract_expr_program_from_dict(_py, field_exprs.bind(_py), attr, field_index)
+        Err(ConstructError::Compilation {
+            message: format!(
+                "ProcessRotateLeft field has non-constant {} but no expression program was provided (field index {})",
+                attr, field_index
+            ),
+        })
     }
 }
 
-/// 辅助：从 desc 的 expr_programs 取指定 key 的 ExprProgram（ProcessXor pad 用）。
+/// 取描述符 `key` 站点的程序（ProcessXor pad 用）。
 fn compile_expr_program_from_desc(
-    py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     key: &str,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
 ) -> Result<ExprProgram, ConstructError> {
     // 按站点程序直取（消费描述符身份 + site_id；ProcessXor 的 pad 站点 site_id="pad"）。
     if let Some(prog) = sites::current_site_program(desc, key)? {
         return Ok(prog);
     }
-    // 旧扁平回退。
-    let field_exprs = expr_programs
-        .get(field_index)
-        .and_then(Option::as_ref)
-        .ok_or_else(|| ConstructError::Compilation {
-            message: format!(
-                "expression for '{}' missing in expr_programs (field {})",
-                key, field_index
-            ),
-        })?;
-    extract_expr_program_from_dict(py, field_exprs.bind(py), key, field_index)
-}
-
-/// 辅助：从 Python dict {key: [ops]} 取 ExprProgram。
-fn extract_expr_program_from_dict(
-    _py: Python<'_>,
-    dict: &Bound<'_, PyAny>,
-    key: &str,
-    field_index: usize,
-) -> Result<ExprProgram, ConstructError> {
-    let dict = dict
-        .downcast::<PyDict>()
-        .map_err(|_| ConstructError::Compilation {
-            message: "expression program must be a dict".to_string(),
-        })?;
-    let ops_obj = dict
-        .get_item(key)
-        .map_err(|e| ConstructError::Compilation {
-            message: format!("failed to get '{}' from expression programs: {}", key, e),
-        })?
-        .ok_or_else(|| ConstructError::Compilation {
-            message: format!(
-                "missing '{}' in expression programs (field {})",
-                key, field_index
-            ),
-        })?;
-    // ops_obj 是 list of tuples [("const", N), ("getint", idx), ...]。
-    parse_expr_ops(&ops_obj)
-}
-
-/// 辅助：把 Python ops list 转为 ExprOp Vec。
-fn parse_expr_ops(ops_obj: &Bound<'_, PyAny>) -> Result<ExprProgram, ConstructError> {
-    let ops_list = ops_obj
-        .downcast::<PyList>()
-        .map_err(|_| ConstructError::Compilation {
-            message: "expression ops must be a list".to_string(),
-        })?;
-    let mut ops = Vec::with_capacity(ops_list.len());
-    for op_item in ops_list.iter() {
-        let op_tuple = op_item
-            .downcast::<PyTuple>()
-            .map_err(|_| ConstructError::Compilation {
-                message: "expression op must be a tuple".to_string(),
-            })?;
-        let name: String = op_tuple
-            .get_item(0)
-            .and_then(|n| compile_str(&n))
-            .map_err(|e| ConstructError::Compilation {
-                message: format!("expression op name not a str: {}", e),
-            })?;
-        // 单一 op 名称表（`expr::parse_op`）；参数错误为**非稳定文案**（Switch key 程序）：`{op}: {默认文案}`。
-        let op = crate::expr::parse_op(&name, op_tuple)
-            .map_err(|e| ConstructError::Compilation {
-                message: format!("{}: {}", name, e.default_message()),
-            })?
-            .ok_or_else(|| ConstructError::Compilation {
-                message: format!("unknown expression op: {}", name),
-            })?;
-        ops.push(op);
-    }
-    Ok(ExprProgram::new(ops))
+    Err(ConstructError::Compilation {
+        message: format!(
+            "ProcessXor field has non-constant {} but no expression program was provided (field index {})",
+            key, field_index
+        ),
+    })
 }
 
 // ---------------------------------------------------------------------------

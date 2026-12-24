@@ -285,8 +285,8 @@ class TestErrorCases:
         """Computed 缺少表达式（直接用 None）→ CompilationError。
 
         构造一个 ComputedDescriptor 但 expr 是非 FieldRef/ExprRef 的常量值，
-        _extract_and_compile_exprs 不会为常量生成 expr_programs，
-        导致 Rust 侧找不到 "func" 键 → CompilationError。
+        _extract_and_compile_exprs 不会为该常量生成 func 站点程序，
+        导致 Rust 侧找不到站点程序 → CompilationError。
         """
 
         with pytest.raises(CompilationError) as exc_info:
@@ -295,8 +295,7 @@ class TestErrorCases:
             class Bad(StructMixin):
                 # Computed(None)：expr 是 Python None，非 FieldRef/ExprRef，
                 # _expr_params 返回 {"func": None}，但 _extract_and_compile_exprs
-                # 不为 None（非 FieldRef/ExprRef/int）编译表达式 → expr_programs 为空
-                # → Rust 侧 "func" 键缺失
+                # 不为 None（非 FieldRef/ExprRef/int）编译表达式 → 无 func 站点程序
                 v: int = rfield(Computed(None))
 
         msg = str(exc_info.value)

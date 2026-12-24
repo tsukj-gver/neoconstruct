@@ -5,10 +5,8 @@
 - ``_OP_TO_EXPROP``：operator 函数 → ExprOp 名称映射完整性
 - ``_check_forward_reference``：前向引用检测
 - ``_check_wo_reference``：WO 字段引用检测
-- ``_extract_and_compile_exprs``：``_expr_params`` 协议提取（v0.1.1 起：
-  递归嵌套收集 + 槽位遍历 + 同名冲突检测）
-- ``_compile_expressions``：端到端编译
-- ``_expr_programs_to_list``：格式转换
+- ``_extract_and_compile_exprs``：``_expr_params`` 协议提取（递归嵌套收集 + 槽位遍历，按站点输出程序）
+- ``_compile_expressions``：端到端站点编译
 - 错误路径：float / bool / 未知类型 / 未知 operator
 
 注意：本测试使用 mock 对象模拟 ``_expr_params`` 协议，聚焦编译管线本身。
@@ -27,7 +25,6 @@ from neoconstruct._mixin import (
     _compile_expr_tree,
     _compile_expressions,
     _emit_expr_ops,
-    _expr_programs_to_list,
     _extract_and_compile_exprs,
     _ExprRef,
     field,
@@ -476,68 +473,71 @@ class TestCheckWoReference:
 # ---------------------------------------------------------------------------
 
 
-class TestExtractAndCompileExprs:
-    """``_extract_and_compile_exprs`` 从描述符提取表达式参数。
+def _site_pairs(sites):
+    """站点列表 → ``[(site_id, ops), ...]``（忽略消费描述符对象身份）。"""
+    return [(site_id, ops) for _consumer, site_id, ops in sites]
 
-    v0.1.1 起返回 ``(result_dict, repeat_untils)`` 元组；
-    无 RepeatUntil 的用例 repeat_untils 恒为 ``[]``。
+
+class TestExtractAndCompileExprs:
+    """``_extract_and_compile_exprs`` 从描述符按站点提取表达式参数。
+
+    返回 ``(sites, repeat_untils)``；无 RepeatUntil 的用例 repeat_untils 恒为 ``[]``。
     """
 
     def test_descriptor_without_expr_params_returns_empty(self):
-        """无 ``_expr_params`` 属性的描述符 → 空 dict。"""
-        # Int8ub 是 FormatFieldDescriptor，没有 _expr_params
-        result, repeat_untils, _sites = _extract_and_compile_exprs(Int8ub, {}, "test")
-        assert result == {}
+        """无 ``_expr_params`` 属性的描述符 → 空站点列表。"""
+        sites, repeat_untils = _extract_and_compile_exprs(Int8ub, {}, "test")
+        assert sites == []
         assert repeat_untils == []
 
     def test_static_param_int_constant_is_not_compiled(self):
-        """静态参数 ``length`` 的 int 常量不是 ExprSite → 不生成 ExprProgram（DEC-13）。
+        """静态参数 ``length`` 的 int 常量不是 ExprSite → 不生成站点程序。
 
         如 ``Bytes(2)`` 的 2 留在描述符中供 Rust 直接读取；常量参数不得把
-        字段从 Required 变成表达式派生 Optional（FR-EXPR-13）。
+        字段从 Required 变成表达式派生 Optional。
         """
         desc = _MockExprParamsDescriptor({"length": 4})
-        result, _, _sites = _extract_and_compile_exprs(desc, {}, "test")
-        assert result == {}
+        sites, _ = _extract_and_compile_exprs(desc, {}, "test")
+        assert sites == []
 
     def test_expr_cond_int_constant_is_compiled_as_const(self):
         """条件参数 ``cond`` 的 int 常量按表达式 Const 编译（Rust 只把 bool 当静态）。"""
         desc = _MockExprParamsDescriptor({"cond": 1})
-        result, _, _sites = _extract_and_compile_exprs(desc, {}, "test")
-        assert result == {"cond": [("const", 1)]}
+        sites, _ = _extract_and_compile_exprs(desc, {}, "test")
+        assert sites == [(desc, "cond", [("const", 1)])]
 
     def test_descriptor_with_int_constant_zero(self):
         """表达式型参数 ``func`` 的 int 常量仍编译为 ``[("const", 0)]``。
 
         常见用例 ``Default(Byte, 0)`` / ``Check`` 的 func 是 spec 明确声明的
-        表达式参数（不属于 DEC-13 的静态参数）。
+        表达式参数（不属于静态参数）。
         """
         desc = _MockExprParamsDescriptor({"func": 0})
-        result, _, _sites = _extract_and_compile_exprs(desc, {}, "test")
-        assert result == {"func": [("const", 0)]}
+        sites, _ = _extract_and_compile_exprs(desc, {}, "test")
+        assert sites == [(desc, "func", [("const", 0)])]
 
     def test_descriptor_with_negative_int_constant(self):
         """表达式型参数 ``value`` 的负 int 常量编译为 ``[("const", N)]``。"""
         desc = _MockExprParamsDescriptor({"value": -1})
-        result, _, _sites = _extract_and_compile_exprs(desc, {}, "test")
-        assert result == {"value": [("const", -1)]}
+        sites, _ = _extract_and_compile_exprs(desc, {}, "test")
+        assert sites == [(desc, "value", [("const", -1)])]
 
     def test_descriptor_with_non_int_constant_returns_empty(self):
-        """非 int 常量（bytes/str）不编译，返回空 dict。
+        """非 int 常量（bytes/str）不编译，返回空站点列表。
 
         与 int 不同，bytes/str 常量由 Rust 侧直接从描述符读取（如 ConstDescriptor.value）。
         """
         desc = _MockExprParamsDescriptor({"value": b"abc"})
-        result, _, _sites = _extract_and_compile_exprs(desc, {}, "test")
-        assert result == {}
+        sites, _ = _extract_and_compile_exprs(desc, {}, "test")
+        assert sites == []
 
     def test_descriptor_with_field_ref_param(self):
         """``_expr_params`` 含 FieldRef → 编译为 ops。"""
         a = field(Int8ub)
         idx_map = {id(a): 0}
         desc = _MockExprParamsDescriptor({"length": a})
-        result, _, _sites = _extract_and_compile_exprs(desc, idx_map, "test")
-        assert result == {"length": [("getint", 0)]}
+        sites, _ = _extract_and_compile_exprs(desc, idx_map, "test")
+        assert sites == [(desc, "length", [("getint", 0)])]
 
     def test_descriptor_with_expr_ref_param(self):
         """``_expr_params`` 含 ExprRef → 编译为 ops。"""
@@ -545,8 +545,10 @@ class TestExtractAndCompileExprs:
         b = field(Int8ub)
         idx_map = {id(a): 0, id(b): 1}
         desc = _MockExprParamsDescriptor({"length": a + b})
-        result, _, _sites = _extract_and_compile_exprs(desc, idx_map, "test")
-        assert result == {"length": [("getint", 0), ("getint", 1), ("add",)]}
+        sites, _ = _extract_and_compile_exprs(desc, idx_map, "test")
+        assert sites == [
+            (desc, "length", [("getint", 0), ("getint", 1), ("add",)])
+        ]
 
     def test_descriptor_with_mixed_params(self):
         """``_expr_params`` 含静态 int 常量 + 表达式 → 只编译表达式。"""
@@ -554,13 +556,13 @@ class TestExtractAndCompileExprs:
         idx_map = {id(a): 0}
         desc = _MockExprParamsDescriptor({
             "length": a,
-            "padding": 4,  # 静态参数上的 int 常量 → 不编译（DEC-13）
+            "padding": 4,  # 静态参数上的 int 常量 → 不编译
         })
-        result, _, _sites = _extract_and_compile_exprs(desc, idx_map, "test")
-        assert result == {"length": [("getint", 0)]}
+        sites, _ = _extract_and_compile_exprs(desc, idx_map, "test")
+        assert sites == [(desc, "length", [("getint", 0)])]
 
     def test_descriptor_with_multiple_expr_params(self):
-        """``_expr_params`` 含多个表达式参数 → 全部编译。"""
+        """``_expr_params`` 含多个表达式参数 → 各自一个站点。"""
         a = field(Int8ub)
         b = field(Int8ub)
         idx_map = {id(a): 0, id(b): 1}
@@ -568,53 +570,52 @@ class TestExtractAndCompileExprs:
             "length": a,
             "condfunc": a > b,
         })
-        result, _, _sites = _extract_and_compile_exprs(desc, idx_map, "test")
-        assert "length" in result
-        assert "condfunc" in result
-        assert result["length"] == [("getint", 0)]
-        assert result["condfunc"] == [("getint", 0), ("getint", 1), ("gt",)]
+        sites, _ = _extract_and_compile_exprs(desc, idx_map, "test")
+        assert _site_pairs(sites) == [
+            ("length", [("getint", 0)]),
+            ("condfunc", [("getint", 0), ("getint", 1), ("gt",)]),
+        ]
 
     def test_empty_expr_params_dict(self):
-        """``_expr_params`` 为空 dict → 返回空 dict。"""
+        """``_expr_params`` 为空 dict → 空站点列表。"""
         desc = _MockExprParamsDescriptor({})
-        result, _, _sites = _extract_and_compile_exprs(desc, {}, "test")
-        assert result == {}
+        sites, _ = _extract_and_compile_exprs(desc, {}, "test")
+        assert sites == []
 
 
 # ---------------------------------------------------------------------------
-# 嵌套表达式递归收集（槽位名协议 + 扁平键合并）
+# 嵌套表达式递归收集（槽位名协议 + 站点程序）
 # ---------------------------------------------------------------------------
 
 
 class TestNestedExprCollection:
     """``_extract_and_compile_exprs`` 递归遍历嵌套描述符。
 
-    机制：扁平键 + 冲突检测；槽位名协议（9 槽位 + 值守卫 + 按字段防环）。
+    机制：按消费描述符对象 + site_id 输出站点程序；槽位名协议（9 槽位 + 值守卫 + 按字段防环）。
     """
 
     def test_nested_expr_in_subcon_slot_collected(self):
-        """包装器 ``.subcon`` 内的表达式参数被收集（BUG-1 机制本体）。"""
+        """包装器 ``.subcon`` 内的表达式参数被收集。"""
         a = field(Int8ub)
         idx_map = {id(a): 0}
         inner = _MockExprParamsDescriptor({"key": a})
         wrapper = _MockSubconWrapperDescriptor(inner)
-        result, repeat_untils, _sites = _extract_and_compile_exprs(wrapper, idx_map, "w")
-        assert result == {"key": [("getint", 0)]}
+        sites, repeat_untils = _extract_and_compile_exprs(wrapper, idx_map, "w")
+        assert sites == [(inner, "key", [("getint", 0)])]
         assert repeat_untils == []
 
     def test_nested_expr_in_cases_and_default_slots(self):
         """Switch 形态：``cases`` dict values 与 ``default`` 槽位均被遍历。"""
         a = field(Int8ub)
         idx_map = {id(a): 0}
-        switch_like = _MockSwitchLikeDescriptor(
-            {1: _MockExprParamsDescriptor({"length": a})},
-            _MockExprParamsDescriptor({"func": a}),
-        )
-        result, _, _sites = _extract_and_compile_exprs(switch_like, idx_map, "w")
-        assert result == {
-            "length": [("getint", 0)],
-            "func": [("getint", 0)],
-        }
+        branch = _MockExprParamsDescriptor({"length": a})
+        default = _MockExprParamsDescriptor({"func": a})
+        switch_like = _MockSwitchLikeDescriptor({1: branch}, default)
+        sites, _ = _extract_and_compile_exprs(switch_like, idx_map, "w")
+        assert sites == [
+            (branch, "length", [("getint", 0)]),
+            (default, "func", [("getint", 0)]),
+        ]
 
     def test_deeply_nested_wrapper_chain(self):
         """多层包装器链（wrapper(wrapper(wrapper(inner)))）逐层穿透。"""
@@ -624,31 +625,32 @@ class TestNestedExprCollection:
         wrapper = _MockSubconWrapperDescriptor(
             _MockSubconWrapperDescriptor(_MockSubconWrapperDescriptor(inner))
         )
-        result, _, _sites = _extract_and_compile_exprs(wrapper, idx_map, "w")
-        assert result == {"key": [("getint", 0)]}
+        sites, _ = _extract_and_compile_exprs(wrapper, idx_map, "w")
+        assert sites == [(inner, "key", [("getint", 0)])]
 
-    def test_same_param_same_ops_deduped(self):
-        """diamond：两个同名**同 ops** 参数 → 去重合并，不报错。"""
+    def test_same_param_same_ops_keeps_both_sites(self):
+        """两个同名同 ops 站点各自保留（按消费描述符消歧）。"""
         a = field(Int8ub)
         idx_map = {id(a): 0}
         left = _MockExprParamsDescriptor({"key": a})
         right = _MockExprParamsDescriptor({"key": a})
         container = _MockSubconsWrapperDescriptor([left, right])
-        result, _, _sites = _extract_and_compile_exprs(container, idx_map, "w")
-        assert result == {"key": [("getint", 0)]}
+        sites, _ = _extract_and_compile_exprs(container, idx_map, "w")
+        assert sites == [
+            (left, "key", [("getint", 0)]),
+            (right, "key", [("getint", 0)]),
+        ]
 
     def test_same_param_different_ops_kept_per_site(self):
-        """BL-08b-1（AC-EXPR-03）：两个同名**不同 ops** 参数不再报错——扁平键保留首个，
-        按站点程序 ``site_programs`` 各自保留（Rust 按消费描述符身份消歧）。"""
+        """两个同名不同 ops 站点各自保留（Rust 按消费描述符身份消歧）。"""
         a = field(Int8ub)
         b = field(Int8ub)
         idx_map = {id(a): 0, id(b): 1}
         left = _MockExprParamsDescriptor({"key": a})
         right = _MockExprParamsDescriptor({"key": b})
         container = _MockSubconsWrapperDescriptor([left, right])
-        result, _, sites = _extract_and_compile_exprs(container, idx_map, "w")
-        assert result == {"key": [("getint", 0)]}
-        assert [(s[0], s[1], s[2]) for s in sites] == [
+        sites, _ = _extract_and_compile_exprs(container, idx_map, "w")
+        assert sites == [
             (left, "key", [("getint", 0)]),
             (right, "key", [("getint", 1)]),
         ]
@@ -659,8 +661,8 @@ class TestNestedExprCollection:
             {1: 2, 3: "x"},  # cases 值是常量
             b"\x00",  # default 是 bytes
         )
-        result, _, _sites = _extract_and_compile_exprs(desc, {}, "w")
-        assert result == {}
+        sites, _ = _extract_and_compile_exprs(desc, {}, "w")
+        assert sites == []
 
     def test_field_descriptor_in_slot_not_traversed(self):
         """槽位值是 ``_FieldDescriptor`` → 不作为子描述符遍历（守卫）。"""
@@ -668,8 +670,8 @@ class TestNestedExprCollection:
         # wrapper.default 碰巧是 _FieldDescriptor（防御性场景）：
         # 不收集、不遍历其 .subcon/.default 槽位、不崩溃。
         wrapper = _MockSwitchLikeDescriptor({}, a)
-        result, _, _sites = _extract_and_compile_exprs(wrapper, {id(a): 0}, "w")
-        assert result == {}
+        sites, _ = _extract_and_compile_exprs(wrapper, {id(a): 0}, "w")
+        assert sites == []
 
     def test_class_object_not_traversed(self):
         """嵌套 StructMixin 子类（类对象）→ 不遍历（嵌套 Struct 的 ctx 隔离语义）。"""
@@ -677,8 +679,8 @@ class TestNestedExprCollection:
         class Inner:
             pass
 
-        result, repeat_untils, _sites = _extract_and_compile_exprs(Inner, {}, "w")
-        assert result == {}
+        sites, repeat_untils = _extract_and_compile_exprs(Inner, {}, "w")
+        assert sites == []
         assert repeat_untils == []
 
     def test_cyclic_descriptor_guard(self):
@@ -688,8 +690,8 @@ class TestNestedExprCollection:
             def __init__(self):
                 self.subcon = self  # 自引用
 
-        result, _, _sites = _extract_and_compile_exprs(_Cyclic(), {}, "w")
-        assert result == {}
+        sites, _ = _extract_and_compile_exprs(_Cyclic(), {}, "w")
+        assert sites == []
 
 
 # ---------------------------------------------------------------------------
@@ -698,7 +700,7 @@ class TestNestedExprCollection:
 
 
 class TestCompileExpressions:
-    """``_compile_expressions`` 遍历所有字段编译表达式。"""
+    """``_compile_expressions`` 遍历所有字段编译表达式站点。"""
 
     def test_no_expressions_returns_empty(self):
         """所有字段无表达式 → 空 dict。"""
@@ -707,36 +709,48 @@ class TestCompileExpressions:
             ("b", field(Int8ub)),
         ]
         idx_map = {id(d): i for i, (_, d) in enumerate(descriptors)}
-        result, _sites = _compile_expressions(descriptors, idx_map)
-        assert result == {}
+        sites = _compile_expressions(descriptors, idx_map)
+        assert sites == {}
 
     def test_single_field_with_expression(self):
-        """一个字段含表达式 → ``{idx: {param: [ops]}}``。"""
+        """一个字段含表达式 → ``{idx: [(consumer, site_id, ops)]}``。"""
         a = field(Int8ub)
-        # b 是一个字段，其 subcon 是含表达式的 mock
-        b = _FieldDescriptor(_MockExprParamsDescriptor({"length": a}))
+        mock = _MockExprParamsDescriptor({"length": a})
+        b = _FieldDescriptor(mock)
         descriptors = [("a", a), ("b", b)]
         idx_map = {id(d): i for i, (_, d) in enumerate(descriptors)}
-        result, _sites = _compile_expressions(descriptors, idx_map)
-        assert 1 in result
-        assert result[1] == {"length": [("getint", 0)]}
+        sites = _compile_expressions(descriptors, idx_map)
+        assert sites == {1: [(mock, "length", [("getint", 0)])]}
 
     def test_multiple_fields_with_expressions(self):
-        """多个字段含表达式。"""
+        """多个字段含表达式，各自按站点输出。"""
         a = field(Int8ub)
         b = field(Int8ub)
-        # c 和 d 是字段，其 subcon 是含表达式的 mock
-        c = _FieldDescriptor(_MockExprParamsDescriptor({"length": a}))
-        d = _FieldDescriptor(_MockExprParamsDescriptor({"length": a + b}))
+        mock_c = _MockExprParamsDescriptor({"length": a})
+        mock_d = _MockExprParamsDescriptor({"length": a + b})
+        c = _FieldDescriptor(mock_c)
+        d = _FieldDescriptor(mock_d)
         descriptors = [("a", a), ("b", b), ("c", c), ("d", d)]
         idx_map = {id(d): i for i, (_, d) in enumerate(descriptors)}
-        result, _sites = _compile_expressions(descriptors, idx_map)
+        sites = _compile_expressions(descriptors, idx_map)
         # c (idx=2) 引用 a (idx=0)
-        assert result[2] == {"length": [("getint", 0)]}
+        assert sites[2] == [(mock_c, "length", [("getint", 0)])]
         # d (idx=3) 引用 a+b (idx=0,1)
-        assert result[3] == {
-            "length": [("getint", 0), ("getint", 1), ("add",)]
-        }
+        assert sites[3] == [
+            (mock_d, "length", [("getint", 0), ("getint", 1), ("add",)])
+        ]
+
+    def test_returns_only_site_programs(self):
+        """返回值直接是按字段的站点程序 dict。"""
+        a = field(Int8ub)
+        mock = _MockExprParamsDescriptor({"length": a})
+        b = _FieldDescriptor(mock)
+        descriptors = [("a", a), ("b", b)]
+        idx_map = {id(d): i for i, (_, d) in enumerate(descriptors)}
+        result = _compile_expressions(descriptors, idx_map)
+        assert isinstance(result, dict)
+        assert set(result) == {1}
+        assert all(len(site) == 3 for site in result[1])
 
     def test_forward_reference_detected(self):
         """编译期检测到前向引用 → CompilationError。
@@ -776,59 +790,14 @@ class TestCompileExpressions:
 
 
 # ---------------------------------------------------------------------------
-# _expr_programs_to_list：格式转换
-# ---------------------------------------------------------------------------
-
-
-class TestExprProgramsToList:
-    """``_expr_programs_to_list`` 将 dict 转为 Vec<Option<dict>> 格式。"""
-
-    def test_empty_dict_all_none(self):
-        """无表达式 → 全 None 列表。"""
-        result = _expr_programs_to_list({}, 3)
-        assert result == [None, None, None]
-
-    def test_single_expression_at_index_1(self):
-        """索引 1 有表达式。"""
-        expr_programs = {1: {"length": [("getint", 0)]}}
-        result = _expr_programs_to_list(expr_programs, 3)
-        assert result[0] is None
-        assert result[1] == {"length": [("getint", 0)]}
-        assert result[2] is None
-
-    def test_multiple_expressions(self):
-        """多个字段有表达式。"""
-        expr_programs = {
-            0: {"length": [("const", 5)]},
-            2: {"length": [("getint", 0), ("getint", 1), ("add",)]},
-        }
-        result = _expr_programs_to_list(expr_programs, 3)
-        assert result[0] == {"length": [("const", 5)]}
-        assert result[1] is None
-        assert result[2] == {
-            "length": [("getint", 0), ("getint", 1), ("add",)]
-        }
-
-    def test_length_matches_field_count(self):
-        """结果列表长度 = field_count。"""
-        result = _expr_programs_to_list({}, 10)
-        assert len(result) == 10
-
-    def test_empty_with_zero_fields(self):
-        """零字段 → 空列表。"""
-        result = _expr_programs_to_list({}, 0)
-        assert result == []
-
-
-# ---------------------------------------------------------------------------
-# 端到端：compile_schema 集成（modes + expr_programs 传入）
+# 端到端：compile_schema 集成（modes + site_programs 传入）
 # ---------------------------------------------------------------------------
 
 
 class TestCompileSchemaIntegration:
-    """验证 ``_compile_schema_for_class`` 能正确传递 modes 和 expr_programs。
+    """验证 ``_compile_schema_for_class`` 能正确传递 modes 和 site_programs。
 
-    这些测试验证编译管线不会因 modes/expr_programs 参数而崩溃。
+    这些测试验证编译管线不会因 modes/site_programs 参数而崩溃。
     """
 
     def test_simple_struct_compiles_with_modes(self):

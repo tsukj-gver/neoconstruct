@@ -2,14 +2,13 @@
 //! adapter、lookup/struct（Enum/FlagsEnum/Mapping/OneOf/NoneOf/Union/Sequence/NamedTuple）、
 //! readonly/expr（Tell/Computed/Const/Default/Check/Terminated/Probe/Checksum）。
 //!
-//! 分派：`id_of_type → lookup → builder`。参数读取/校验/错误文本与被删除的旧臂逐字一致：
-//! 复用 `compile` 模块既有 helper（函数体不变；其内部递归仍经 `build_node_from_descriptor`
-//! 单一分派入口，bitwise 按旧值 false）；内联臂体（Computed/Select/Tell/Terminated）原样迁入。
-//! 值策略 `NodeMeta` 与旧 `ValueKind::classify` 口径一致；Const/Default/Computed 的值/表达式
-//! 从构建出的节点读取（单一来源）。
+//! 分派：`id_of_type → lookup → builder`。参数读取/校验/错误文本保持既有对外文案；
+//! 复用 `compile` 模块 helper（其内部递归经 `build_node_from_descriptor` 单一分派入口，
+//! bitwise=false）；Computed/Select/Tell/Terminated 在此直接构造。值策略 `NodeMeta`
+//! 由 builder 返回；Const/Default/Computed 的值/表达式从构建出的节点读取（单一来源）。
 
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::PyList;
 use std::sync::Arc;
 
 use crate::compile::{
@@ -17,10 +16,8 @@ use crate::compile::{
     build_default_node, build_enum_node, build_flags_enum_node, build_focused_seq_node,
     build_if_then_else_node, build_mapping_node, build_named_tuple_node, build_none_of_node,
     build_one_of_node, build_probe_node, build_sequence_node, build_switch_node, build_union_node,
-    parse_expr_ops_from_py,
 };
 use crate::error::ConstructError;
-use crate::expr::ExprProgram;
 use crate::nodes::struct_node::ValueKind;
 use crate::nodes::Node;
 
@@ -47,7 +44,7 @@ fn conditional() -> NodeMeta {
     }
 }
 
-/// 旧 `(py, desc, field_index, expr_programs, field_names)` 签名 helper 包装。
+/// 以 `(py, desc, field_index, field_names)` 签名调用 `compile` 模块 helper 并包装节点。
 fn via<F, T>(
     c: &Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
@@ -56,22 +53,10 @@ fn via<F, T>(
     meta: NodeMeta,
 ) -> Result<BuiltNode, ConstructError>
 where
-    F: FnOnce(
-        Python<'_>,
-        &Bound<'_, PyAny>,
-        usize,
-        &[Option<Py<PyAny>>],
-        &[String],
-    ) -> Result<T, ConstructError>,
+    F: FnOnce(Python<'_>, &Bound<'_, PyAny>, usize, &[String]) -> Result<T, ConstructError>,
 {
     Ok(BuiltNode {
-        node: wrap(f(
-            c.py,
-            i.desc,
-            c.field_index,
-            c.expr_programs,
-            c.field_names,
-        )?),
+        node: wrap(f(c.py, i.desc, c.field_index, c.field_names)?),
         meta,
     })
 }
@@ -98,7 +83,6 @@ pub fn build_computed(
     c: &mut Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
-    let py = c.py;
     let field_index = c.field_index;
     if let Some(program) = crate::compile::sites::current_site_program(i.desc, "func")? {
         // 按站点程序直取（消费描述符身份 + site_id）。
@@ -112,47 +96,13 @@ pub fn build_computed(
             meta: NodeMeta { value },
         });
     }
-    let field_exprs = c.expr_programs.get(field_index).and_then(Option::as_ref);
-    let field_exprs_dict = match field_exprs {
-        Some(d) => d
-            .bind(py)
-            .downcast::<PyDict>()
-            .map_err(|_| ConstructError::Compilation {
-                message: "ComputedDescriptor expression program must be a dict".to_string(),
-            })?,
-        None => {
-            return Err(ConstructError::Compilation {
-                message: format!(
-                    "ComputedDescriptor requires an expression program ('func'), \
-                     but no expression was provided for field index {}. \
-                     Use Computed(expr) with a FieldRef/ExprRef expression.",
-                    field_index
-                ),
-            });
-        }
-    };
-    let ops_list = field_exprs_dict
-        .get_item("func")
-        .map_err(|e| ConstructError::Compilation {
-            message: format!("failed to get 'func' from ComputedDescriptor: {}", e),
-        })?
-        .ok_or_else(|| ConstructError::Compilation {
-            message: format!(
-                "ComputedDescriptor expression program is missing 'func' key (field index {})",
-                field_index
-            ),
-        })?;
-    let ops = parse_expr_ops_from_py(&ops_list)?;
-    let node = Node::Computed(crate::nodes::computed::ComputedNode::new(ExprProgram::new(
-        ops,
-    )));
-    let value = match &node {
-        Node::Computed(cm) => ValueKind::Computed(Arc::new(cm.expr().clone())),
-        _ => unreachable!(),
-    };
-    Ok(BuiltNode {
-        node,
-        meta: NodeMeta { value },
+    Err(ConstructError::Compilation {
+        message: format!(
+            "ComputedDescriptor requires an expression program ('func'), \
+             but no expression was provided for field index {}. \
+             Use Computed(expr) with a FieldRef/ExprRef expression.",
+            field_index
+        ),
     })
 }
 
@@ -183,7 +133,7 @@ pub fn build_const(
     })
 }
 
-/// `readonly.default`：subcon + value（表达式程序）。值策略 `Default(expr)`。
+/// `readonly.default`：subcon + value 站点程序。值策略 `Default(expr)`。
 pub fn build_default(
     c: &mut Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
@@ -204,12 +154,7 @@ pub fn build_check(
     c: &mut Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
-    let node = Node::Check(build_check_node(
-        c.py,
-        i.desc,
-        c.field_index,
-        c.expr_programs,
-    )?);
+    let node = Node::Check(build_check_node(i.desc, c.field_index)?);
     Ok(BuiltNode {
         node,
         meta: control(),
@@ -232,7 +177,6 @@ pub fn build_probe(
     c: &mut Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
-    // 旧臂：`build_probe_node(..).with_path_label(field_names.get(field_index).cloned())`——
     // 宿主字段名注入探针（打印 "Probe, path is root.<field>"）。
     let node = Node::Probe(
         build_probe_node(c.py, i.desc, c.field_index)?

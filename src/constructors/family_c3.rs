@@ -1,10 +1,10 @@
 //! 层/职责：L4b 族 builder——`wrappers` 族。
 //!
-//! 分派：`id_of_type → lookup → builder`。参数读取/校验/错误文本与被删除的旧臂逐字一致：
-//! 复杂族复用 `compile` 模块既有 helper（`build_*_node`，函数体不变；其内部递归仍经
-//! `build_node_from_descriptor` 单一分派入口，bitwise 按旧值）；简单包装器（Bitwise/Bytewise/
-//! BitsSwapped/ByteSwapped/Subconstruct/Peek/RawCopy/Pass）的臂体原样迁入并改经
-//! `Compiler.compile_child(.., <旧 bitwise>)`。值策略 `NodeMeta` 与旧 `ValueKind::classify` 口径一致
+//! 分派：`id_of_type → lookup → builder`。参数读取/校验/错误文本保持既有对外文案；
+//! 复杂族复用 `compile` 模块 helper（`build_*_node`，其内部递归经
+//! `build_node_from_descriptor` 单一分派入口）；简单包装器（Bitwise/Bytewise/
+//! BitsSwapped/ByteSwapped/Subconstruct/Peek/RawCopy/Pass）在此直接构造并改经
+//! `Compiler.compile_child(.., bitwise)`。值由 `NodeMeta` 返回
 //!（Rebuild 的表达式从构建出的节点读取，仍是单一来源）。
 
 use std::sync::Arc;
@@ -41,7 +41,7 @@ fn control() -> NodeMeta {
     }
 }
 
-/// 单子槽位包装器通用实现（旧臂体：缺 subcon 文本 = `"{owner} missing 'subcon' attribute: {e} (field index {i})"`）。
+/// 单子槽位包装器通用实现（缺 subcon 文本 = `"{owner} missing 'subcon' attribute: {e} (field index {i})"`）。
 fn wrap_single(
     c: &mut Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
@@ -96,7 +96,7 @@ pub fn build_byte_swapped(
     })
 }
 
-/// `wrappers.subconstruct`：纯转发（旧错误文本前缀为 "SubstructDescriptor"，保留）。
+/// `wrappers.subconstruct`：纯转发；错误文本前缀保持 "SubstructDescriptor"。
 pub fn build_subconstruct(
     c: &mut Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
@@ -138,7 +138,6 @@ pub fn build_rebuild(
         c.py,
         i.desc,
         c.field_index,
-        c.expr_programs,
         c.field_names,
     )?);
     let value = match &node {
@@ -187,7 +186,6 @@ pub fn build_aligned(
         c.py,
         i.desc,
         c.field_index,
-        c.expr_programs,
         c.field_names,
     )?);
     Ok(BuiltNode {
@@ -201,13 +199,7 @@ pub fn build_hex(
     c: &mut Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
-    let node = Node::Hex(build_hex_node(
-        c.py,
-        i.desc,
-        c.field_index,
-        c.expr_programs,
-        c.field_names,
-    )?);
+    let node = Node::Hex(build_hex_node(c.py, i.desc, c.field_index, c.field_names)?);
     Ok(BuiltNode {
         node,
         meta: instance(),
@@ -222,7 +214,6 @@ pub fn build_hex_dump(
         c.py,
         i.desc,
         c.field_index,
-        c.expr_programs,
         c.field_names,
     )?);
     Ok(BuiltNode {
@@ -240,7 +231,6 @@ pub fn build_process_xor(
         c.py,
         i.desc,
         c.field_index,
-        c.expr_programs,
         c.field_names,
     )?);
     Ok(BuiltNode {
@@ -258,7 +248,6 @@ pub fn build_process_rotate_left(
         c.py,
         i.desc,
         c.field_index,
-        c.expr_programs,
         c.field_names,
     )?);
     Ok(BuiltNode {

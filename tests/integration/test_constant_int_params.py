@@ -42,13 +42,16 @@ from neoconstruct import (
 from neoconstruct._mixin import _compile_expressions
 
 
-def _expr_programs(cls):
-    """对类缓存的 descriptors 重跑 Python 侧表达式收集，返回 expr_programs（BL-08b-1 起
-    ``_compile_expressions`` 返回 ``(expr_programs, site_programs)``）。"""
+def _site_programs(cls):
+    """对类缓存的 descriptors 重跑 Python 侧表达式收集，返回按站点的程序
+    ``{field_index: [(site_id, ops), ...]}``（聚焦站点与程序内容）。"""
     descriptors = cls._cached_descriptors
     index_map = {id(desc): idx for idx, (_, desc) in enumerate(descriptors)}
-    expr_programs, _site_programs = _compile_expressions(descriptors, index_map)
-    return expr_programs
+    sites = _compile_expressions(descriptors, index_map)
+    return {
+        idx: [(site_id, ops) for _consumer, site_id, ops in entries]
+        for idx, entries in sites.items()
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -98,7 +101,7 @@ def test_bytes_constant_field_is_required_positional():
 
 
 def test_bytes_constant_produces_no_expr_program():
-    assert _expr_programs(FixedBytes) == {}
+    assert _site_programs(FixedBytes) == {}
 
 
 def test_bytes_constant_roundtrip_and_positional_construction():
@@ -126,8 +129,8 @@ def test_bytes_expression_field_is_optional_and_expr_derived():
 
 
 def test_bytes_expression_produces_length_site():
-    assert _expr_programs(DynamicBytes) == {1: {"length": [("getint", 0)]}}
-    assert _expr_programs(FixedBytes) == {}
+    assert _site_programs(DynamicBytes) == {1: [("length", [("getint", 0)])]}
+    assert _site_programs(FixedBytes) == {}
 
 
 def test_bytes_expression_roundtrip():
@@ -140,7 +143,7 @@ def test_array_constant_field_is_static_required():
     (f,) = dataclasses.fields(FixedArray)
     assert f.kw_only is False
     assert f.default is dataclasses.MISSING
-    assert _expr_programs(FixedArray) == {}
+    assert _site_programs(FixedArray) == {}
     assert FixedArray._construct_compiled._init_defaults() == [(0, None)]
 
     obj = FixedArray([1, 2])  # 位置参数可用
@@ -153,7 +156,7 @@ def test_array_expression_field_is_optional_and_expr_derived():
     assert count_field.default is dataclasses.MISSING
     assert items_field.kw_only is True
     assert items_field.default is None
-    assert _expr_programs(DynamicArray) == {1: {"count": [("getint", 0)]}}
+    assert _site_programs(DynamicArray) == {1: [("count", [("getint", 0)])]}
     assert DynamicArray._construct_compiled._init_defaults() == [
         (0, None),
         (1, None),
@@ -169,7 +172,7 @@ def test_bits_integer_constant_is_static_required():
     (f,) = dataclasses.fields(FixedBits)
     assert f.kw_only is False
     assert f.default is dataclasses.MISSING
-    assert _expr_programs(FixedBits) == {}
+    assert _site_programs(FixedBits) == {}
     assert FixedBits._construct_compiled._init_defaults() == [(0, None)]
 
     assert FixedBits.parse(b"\xab").bits == 0xAB
@@ -181,7 +184,7 @@ def test_nested_constant_bytes_inside_wrapper_is_static():
     (f,) = dataclasses.fields(FixedRotate)
     assert f.kw_only is False
     assert f.default is dataclasses.MISSING
-    assert _expr_programs(FixedRotate) == {}
+    assert _site_programs(FixedRotate) == {}
     assert FixedRotate._construct_compiled._init_defaults() == [(0, None)]
 
     original = b"12345678"
@@ -250,7 +253,7 @@ def _context_types(cls, data):
 
     BL-04a（AR-08 修复）：Adapter `context` 在无表达式/有表达式、parse/build 四路径
     统一为只读 `_ContextView`——类型形态不再区分“是否走表达式路径”；表达式路径
-    是否被触发改由 `_expr_programs` 判定。
+    是否被触发改由 `_site_programs` 判定。
     """
     _CONTEXT_SEEN.clear()
     obj = cls.parse(data)
@@ -280,9 +283,9 @@ def test_constant_bytes_does_not_force_struct_expression_path():
     for types in (plain_parse, plain_build, const_parse, const_build, expr_parse, expr_build):
         assert types == [_CTX_VIEW]
     # 字段引用才产生表达式程序。
-    assert _expr_programs(PlainForContext) == {}
-    assert _expr_programs(FixedBytesForContext) == {}
-    assert _expr_programs(DynamicBytesForContext) != {}
+    assert _site_programs(PlainForContext) == {}
+    assert _site_programs(FixedBytesForContext) == {}
+    assert _site_programs(DynamicBytesForContext) != {}
 
 
 def test_process_rotate_left_constants_do_not_force_struct_expression_path():
@@ -298,7 +301,7 @@ def test_process_rotate_left_constants_do_not_force_struct_expression_path():
     assert static_build == plain_build == [_CTX_VIEW]
 
     # 字段仍为静态 Required，且 Python 侧无 ExprProgram。
-    assert _expr_programs(StaticRotateForContext) == {}
+    assert _site_programs(StaticRotateForContext) == {}
     data_field = dataclasses.fields(StaticRotateForContext)[1]
     assert data_field.name == "data"
     assert data_field.kw_only is False
@@ -308,11 +311,8 @@ def test_process_rotate_left_constants_do_not_force_struct_expression_path():
 def test_process_rotate_left_field_refs_force_expression_path():
     """amount/group 为 FieldRef 时节点含运行期表达式（正例，防止 has_expressions 恒 false）；
     Adapter context 仍为只读 _ContextView（BL-04a 同形态）。"""
-    assert _expr_programs(DynamicRotateForContext) == {
-        3: {
-            "amount": [("getint", 0)],
-            "group": [("getint", 1)],
-        }
+    assert _site_programs(DynamicRotateForContext) == {
+        3: [("amount", [("getint", 0)]), ("group", [("getint", 1)])]
     }
     parse_types, build_types = _context_types(
         DynamicRotateForContext, b"\x01\x08\x03" + b"12345678"
@@ -340,8 +340,8 @@ class IfThenElseConst(StructMixin):
 
 
 def test_stop_if_int_constant_is_still_const_expression():
-    assert _expr_programs(StopIfConst) == {
-        1: {"cond": [("const", 1)]}
+    assert _site_programs(StopIfConst) == {
+        1: [("cond", [("const", 1)])]
     }
     parsed = StopIfConst.parse(b"\x01\x02")
     assert parsed.x == 1
@@ -349,8 +349,8 @@ def test_stop_if_int_constant_is_still_const_expression():
 
 
 def test_if_then_else_int_constant_is_still_const_expression():
-    assert _expr_programs(IfThenElseConst) == {
-        0: {"cond": [("const", 1)]}
+    assert _site_programs(IfThenElseConst) == {
+        0: [("cond", [("const", 1)])]
     }
     assert IfThenElseConst.parse(b"\x01").v == 1
     assert IfThenElseConst.parse(b"\x01\x02").v == 1
@@ -386,30 +386,30 @@ def test_default_int_value_is_still_const_expression():
     assert f.kw_only is True
     assert f.default == 0
     assert DefaultConst._construct_compiled._init_defaults() == [(2, 0)]
-    assert _expr_programs(DefaultConst) == {
-        0: {"value": [("const", 0)]}
+    assert _site_programs(DefaultConst) == {
+        0: [("value", [("const", 0)])]
     }
     assert DefaultConst().build() == b"\x00"
     assert DefaultConst(v=7).build() == b"\x07"
 
 
 def test_computed_int_expression_is_still_const_expression():
-    assert _expr_programs(ComputedConst) == {
-        0: {"func": [("const", 42)]}
+    assert _site_programs(ComputedConst) == {
+        0: [("func", [("const", 42)])]
     }
     assert ComputedConst.parse(b"").v == 42
 
 
 def test_rebuild_int_expression_is_still_const_expression():
-    assert _expr_programs(RebuildConst) == {
-        0: {"func": [("const", 5)]}
+    assert _site_programs(RebuildConst) == {
+        0: [("func", [("const", 5)])]
     }
     assert RebuildConst.parse(b"\x07").build() == b"\x05"
 
 
 def test_check_int_expression_is_still_const_expression():
-    assert _expr_programs(CheckConst) == {
-        0: {"func": [("const", 1)]}
+    assert _site_programs(CheckConst) == {
+        0: [("func", [("const", 1)])]
     }
     # Check 是控制节点，不产出字段值（v=None）；断言 parse 通过即可。
     assert CheckConst.parse(b"").v is None
@@ -423,8 +423,8 @@ def test_check_int_expression_is_still_const_expression():
 def test_bytes_negative_constant_length_preserves_runtime_field_length_error():
     """Bytes(-1)：编译成功，错误保持在 parse/build 值使用点的 FieldLengthError。
 
-    旧行为（运行期）是 ``FieldLengthError``；不能因为 DEC-13 把常量归为静态参数
-    就误报成编译期 "non-constant length" CompilationError。
+    运行期应保持 ``FieldLengthError``；不能因为把常量归为静态参数就误报成编译期
+    "non-constant length" CompilationError。
     """
 
     @dataclass
@@ -474,7 +474,7 @@ def test_bytes_zero_constant_length_is_static_and_valid():
     class ZeroBytes(StructMixin):
         data: bytes = field(Bytes(0))
 
-    assert _expr_programs(ZeroBytes) == {}
+    assert _site_programs(ZeroBytes) == {}
     (f,) = dataclasses.fields(ZeroBytes)
     assert f.kw_only is False
     assert f.default is dataclasses.MISSING
@@ -496,8 +496,8 @@ class ChecksumConstRange(StructMixin):
 def test_checksum_constant_start_end_stay_const_expressions():
     """Checksum 的 start/end 是 spec 明确声明的表达式参数（StreamRange 例外），
     其 int 常量仍编译为 Const ExprProgram（不能按静态参数跳过）。"""
-    assert _expr_programs(ChecksumConstRange) == {
-        1: {"start": [("const", 0)], "end": [("const", 4)]}
+    assert _site_programs(ChecksumConstRange) == {
+        1: [("start", [("const", 0)]), ("end", [("const", 4)])]
     }
     crc_field = dataclasses.fields(ChecksumConstRange)[1]
     assert crc_field.name == "crc"

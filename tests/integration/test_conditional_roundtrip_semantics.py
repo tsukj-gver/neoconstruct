@@ -412,8 +412,7 @@ class TestFamilyGBoundaries:
     def test_nested_conditional_none_passthrough(self):
         """嵌套条件：None 经外层透传到内层分支自治。
 
-        注：内外两层均用表达式 cond 会触发同名 'cond' 扁平键冲突的
-        编译期拒绝（既有诚实限制），故内层用常量 cond。
+        注：本用例覆盖外层表达式 cond 与内层常量 cond 的组合。
         """
 
         @dataclass

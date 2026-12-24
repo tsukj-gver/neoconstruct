@@ -103,7 +103,7 @@ impl FormatFieldDescriptor {
 ///
 /// 用户在 Python 中通过 `Bytes(4)` 或 `Bytes(count)` 创建实例，传入 `field(Bytes(4))`。
 /// 编译器读取 `length` 字段，若为 Python int 则构建常量 BytesNode，若为表达式对象
-/// 则结合 `expr_programs` 构建表达式 BytesNode（详见 `compile_schema`）。
+/// 则取该描述符 `length` 站点的程序构建表达式 BytesNode（详见 `compile_schema`）。
 ///
 /// # `length` 参数
 ///

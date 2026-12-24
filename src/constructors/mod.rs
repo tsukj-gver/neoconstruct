@@ -46,8 +46,8 @@ pub struct BuiltNode {
     pub meta: NodeMeta,
 }
 
-/// 子槽位递归编译回调：沿用当前字段的 field_index、表达式程序、field_names；`bitwise` 由
-/// builder 显式给出（位域包装器传 `c.bitwise`，Array 保持旧语义 `false`）。
+/// 子槽位递归编译回调：沿用当前字段的 field_index 与 field_names；`bitwise` 由
+/// builder 显式给出（位域包装器传 `c.bitwise`，Array 保持 `false`）。
 pub type CompileChildFn =
     for<'b> fn(&mut Compiler<'_>, &'b Bound<'b, PyAny>, bool) -> Result<Node, ConstructError>;
 
@@ -80,13 +80,12 @@ pub fn current_overlay() -> Option<&'static RegistryOverlay> {
     COMPILE_OVERLAY.with(|o| *o.borrow())
 }
 
-/// 编译器上下文：一次字段编译的输入（GIL、字段索引、该类表达式程序、字段名、bit 域）。
+/// 编译器上下文：一次字段编译的输入（GIL、字段索引、字段名、bit 域）。
 /// `overlay`：当前编译作用域的测试 overlay（见 [`current_overlay`]；生产 `None`）。
 pub struct Compiler<'a> {
     pub py: Python<'a>,
     pub overlay: Option<&'a RegistryOverlay>,
     pub field_index: usize,
-    pub expr_programs: &'a [Option<Py<PyAny>>],
     pub field_names: &'a [String],
     pub bitwise: bool,
     pub compile_child: CompileChildFn,

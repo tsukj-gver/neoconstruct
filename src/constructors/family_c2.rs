@@ -1,14 +1,13 @@
 //! 层/职责：L4b 族 builder——`arrays` 其余族与 `streams` 族。
 //!
-//! 分派：`id_of_type → lookup → builder`。参数读取/校验/错误文本与旧 `build_*_node`
-//! 分支逐字一致（递归子槽位经 `Compiler.compile_child(.., false)`，与旧
-//! `build_node_from_descriptor(.., false)` 同语义）。`RepeatUntil` 的 `loop_slots`
-//! 仅在 spec 声明/`init_check` 校验（循环语义消费）；循环行为、程序格式、op 均不变。
+//! 分派：`id_of_type → lookup → builder`。参数读取/校验/错误文本保持既有对外文案；
+//! 递归子槽位经 `Compiler.compile_child(.., false)`。`RepeatUntil` 的 `loop_slots`
+//! 仅在 spec 声明/`init_check` 校验（循环语义消费）。
 
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use crate::compile::{build_seek_or_pointer_offset, parse_expr_ops_from_py};
+use crate::compile::build_seek_or_pointer_offset;
 use crate::error::ConstructError;
 use crate::expr::{ExprOp, ExprProgram};
 use crate::nodes::greedy_range::GreedyRangeNode;
@@ -100,9 +99,8 @@ pub fn build_element(
 
 /// `arrays.repeat_until`：subcon 子槽位 + terminator 站点 + discard。
 ///
-/// 终止表达式/Element 字段索引/Index 字段索引仍由 Python 侧 `set_compiled_expr_params` 预编译并
-/// 经 `expr_programs[field_index]` 的既有键（`terminator` / `element_field_idx` /
-/// `index_field_indices`）传入——程序格式不变；`loop_slots = [Index, Element]` 仅声明。
+/// 终止表达式按站点程序直取；Element/Index 字段索引由 Python 侧 `set_compiled_expr_params`
+/// 注入该描述符自身的 `_expr_params`；`loop_slots = [Index, Element]` 仅声明。
 pub fn build_repeat_until(
     c: &mut Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
@@ -112,10 +110,22 @@ pub fn build_repeat_until(
     let subcon_desc = required_attr(c, i.desc, "RepeatUntilDescriptor", "subcon")?;
     let inner_node = (c.compile_child)(c, &subcon_desc, false)?;
 
-    let field_exprs = c
-        .expr_programs
-        .get(field_index)
-        .and_then(Option::as_ref)
+    // 绑定元数据（terminator/element_field_idx/index_field_indices）由该 RepeatUntil 自身的 `_expr_params`
+    // 提供（Python `set_compiled_expr_params` 注入）：同字段多个 RU / Sequence / 嵌套时各循环互不串扰。
+    let field_exprs_dict = i
+        .desc
+        .getattr("_expr_params")
+        .ok()
+        .and_then(|p| p.downcast_into::<PyDict>().ok())
+        .ok_or_else(|| ConstructError::Compilation {
+            message: format!(
+                "RepeatUntil is missing its compiled binding metadata (field index {}); \
+                 terminator expression is required",
+                field_index
+            ),
+        })?;
+    // 终止表达式按站点程序（消费描述符身份 + site_id）直取。
+    let terminator = crate::compile::sites::current_site_program(i.desc, "terminator")?
         .ok_or_else(|| ConstructError::Compilation {
             message: format!(
                 "RepeatUntil field has no expression program (field index {}); \
@@ -123,47 +133,6 @@ pub fn build_repeat_until(
                 field_index
             ),
         })?;
-    let flat_dict =
-        field_exprs
-            .bind(py)
-            .downcast::<PyDict>()
-            .map_err(|_| ConstructError::Compilation {
-                message: "RepeatUntil expression program must be a dict".to_string(),
-            })?;
-    // 绑定元数据（terminator/element_field_idx/index_field_indices）按**该 RepeatUntil 自身**的
-    // `_expr_params` 读取（Python `set_compiled_expr_params` 注入），不读字段级扁平字典——同字段多个 RU /
-    // Sequence / 嵌套时扁平字典只保留最后一个循环的绑定。测试桩无自身元数据时回退扁平字典。
-    let own_params = i
-        .desc
-        .getattr("_expr_params")
-        .ok()
-        .and_then(|p| p.downcast_into::<PyDict>().ok())
-        .filter(|d| d.contains("element_field_idx").unwrap_or(false));
-    let field_exprs_dict = own_params.unwrap_or_else(|| flat_dict.clone());
-
-    // 2a. 取终止表达式 ExprOp 列表（必填）。
-    let ops_obj = field_exprs_dict
-        .get_item("terminator")
-        .map_err(|e| ConstructError::Compilation {
-            message: format!(
-                "failed to get 'terminator' from RepeatUntil expression programs: {} (field index {})",
-                e, field_index
-            ),
-        })?
-        .ok_or_else(|| ConstructError::Compilation {
-            message: format!(
-                "RepeatUntil missing 'terminator' in expression programs (field index {})",
-                field_index
-            ),
-        })?;
-    // 终止表达式优先按站点程序（消费描述符身份 + site_id）直取；元数据键仍由旧扁平字典提供。
-    let terminator = crate::compile::sites::current_site_program(i.desc, "terminator")?
-        .unwrap_or_else(|| {
-            ExprProgram::new(
-                parse_expr_ops_from_py(&ops_obj).expect("terminator ops parsed by site table"),
-            )
-        });
-    let _ = &ops_obj;
 
     // 2b. 取 Element 字段索引（必填）。
     let element_field_idx_obj = field_exprs_dict
@@ -292,7 +261,6 @@ pub fn build_stop_if(
     c: &mut Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
-    let py = c.py;
     let field_index = c.field_index;
     let cond_obj = required_attr(c, i.desc, "StopIfDescriptor", "condfunc")?;
     if let Ok(b) = compile_bool(&cond_obj) {
@@ -313,45 +281,13 @@ pub fn build_stop_if(
             meta: control(),
         });
     }
-    let field_exprs = c
-        .expr_programs
-        .get(field_index)
-        .and_then(Option::as_ref)
-        .ok_or_else(|| ConstructError::Compilation {
-            message: format!(
-                "StopIf field has non-constant condfunc but no expression program was provided \
-                 (field index {})",
-                field_index
-            ),
-        })?;
-    let field_exprs_dict =
-        field_exprs
-            .bind(py)
-            .downcast::<PyDict>()
-            .map_err(|_| ConstructError::Compilation {
-                message: "StopIf expression program must be a dict".to_string(),
-            })?;
-    let ops_list = field_exprs_dict
-        .get_item("cond")
-        .map_err(|e| ConstructError::Compilation {
-            message: format!(
-                "failed to get 'cond' from StopIf expression programs: {} (field index {})",
-                e, field_index
-            ),
-        })?
-        .ok_or_else(|| ConstructError::Compilation {
-            message: format!(
-                "StopIf field has non-constant condfunc but 'cond' key missing in expression \
-                 program (field index {})",
-                field_index
-            ),
-        })?;
-    let ops = parse_expr_ops_from_py(&ops_list)?;
-    Ok(BuiltNode {
-        node: Node::StopIf(StopIfNode::new(StopIfCondition::Expr(ExprProgram::new(
-            ops,
-        )))),
-        meta: control(),
+    // 站点程序缺失即为编译错误（收集器对非常量 condfunc 必定输出站点程序）。
+    Err(ConstructError::Compilation {
+        message: format!(
+            "StopIf field has non-constant condfunc but no expression program was provided \
+             (field index {})",
+            field_index
+        ),
     })
 }
 
@@ -360,10 +296,8 @@ pub fn build_seek(
     c: &mut Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
-    let py = c.py;
     let field_index = c.field_index;
-    let (const_at, expr_at) =
-        build_seek_or_pointer_offset(py, i.desc, "at", field_index, c.expr_programs)?;
+    let (const_at, expr_at) = build_seek_or_pointer_offset(i.desc, "at", field_index)?;
     let at = match (const_at, expr_at) {
         (Some(n), None) => SeekOffset::Const(n),
         (None, Some(prog)) => SeekOffset::Expr(prog),
@@ -390,15 +324,13 @@ pub fn build_seek(
     })
 }
 
-/// `streams.pointer`：offset（静态或站点）+ relativeOffset + subcon 子槽位。值策略 `Instance`（旧 classify 未列入 Control）。
+/// `streams.pointer`：offset（静态或站点）+ relativeOffset + subcon 子槽位。值策略 `Instance`。
 pub fn build_pointer(
     c: &mut Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
-    let py = c.py;
     let field_index = c.field_index;
-    let (const_off, expr_off) =
-        build_seek_or_pointer_offset(py, i.desc, "offset", field_index, c.expr_programs)?;
+    let (const_off, expr_off) = build_seek_or_pointer_offset(i.desc, "offset", field_index)?;
     let offset = match (const_off, expr_off) {
         (Some(n), None) => PointerOffset::Const(n),
         (None, Some(prog)) => PointerOffset::Expr(prog),
