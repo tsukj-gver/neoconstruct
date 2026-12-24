@@ -129,4 +129,5 @@ parse 直接填充实例，随后**无参**调用 `__post_init__()`；`@dataclas
 - **注解不校验**：`x: str = field(Int8ub)` 可编译、可 parse/build，`parse` 返回 `int`；`Enum` 字段写 Enum 类名注解在类型上不正确（parse 输出是 `str`/`int` 子类）。建议写法见 [struct.md](struct.md#annotations)。
 - **`None` 不是可选值**：`field(Int8ub, default=None)` 可编译，但 `build` 时 `None` 报 `FieldValueMissingError`（缺值，不是 Mismatch）；`default=None` 只影响 `__init__` 签名。
 - **`Const` 与 `Bytes` 的 bytes-like 差异**：`Bytes` 字段 build 接受 `bytearray`/`memoryview`/`__bytes__` 对象；`Const(b"\x01", …)` 的 build 比较要求精确内置，`bytearray`/`memoryview` → `ConstError`（int 侧接受 `int` 子类/`IntEnum`/`__index__`，float 侧只接受精确 `float`，归一化后比较）。
+- **构造器按 ID 分派**：编译器只接受 `Adapter` 子类（或声明 `__constructor_id__` 的描述符）作为 `subcon`；仅带 `_decode/_encode` 的“鸭子”对象 → `CompilationError`。嵌套结构字段只按真实 `StructMixin`/`BitStructMixin` 类型识别；与内置描述符同名的无关类不再被误认。详见 [compatibility.md](compatibility.md)。
 - **`Enum` build 的未知整数直通**：只有未知 label 报 `MappingError`，未知整数按 raw 编码；`Mapping` 对两者都报 `MappingError`。

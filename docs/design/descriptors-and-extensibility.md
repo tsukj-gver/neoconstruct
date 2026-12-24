@@ -476,3 +476,5 @@ fn compile_schema(schema: SchemaInput) -> Result<ExecutionPlan, CompileError>;
 ## 附录 A（非规范）：实现证据（已迁出）
 
 本特性原来的现状差距、迁移步骤与测量证据已整体迁至[架构与设计实现证据](../architecture-evidence.md#descriptors-evidence)（非规范）。本设计的规范正文（第 1–14 章）与第 13 章的设计级风险/开放问题仍在本文；实现现状、失败证据与测量只在 evidence。实现与测试遵循目标设计；**不得从证据反推设计**。
+
+**实现状态注记（非规范）**：`ConstructorId` 注册表分派（60 条、全 builder）、类名/`extract`/duck 分支删除、Adapter 以根类 `__constructor_id__` 识别、StructRef 按 PyType MRO 身份、`Renamed` 按 ID/name 识别均已落地；`ValueKind::classify` 的 `SequenceField::new_*` 生产调用、`Node::has_expressions` 手写汇总、Python 收集器 `_EXPR_SLOT_NAMES` 镜像、`compile/` 按族拆文件与显式 `ExprSite`/`NodeMeta` 派生仍是目标（FR-DESC-05/06/10 未完全满足）。AC-DESC-01/02 已可达；AC-DESC-05/08/09/10 部分可达。当前状态与测试证据见实现证据 AR-02/07/21。

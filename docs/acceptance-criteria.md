@@ -84,7 +84,7 @@
 
 ### 3.1 新增描述符 / 构造器
 
-1. **内核**：`src/nodes/<name>.rs` 实现节点 parse / build，并在同文件写 `#[cfg(test)]`；在 `src/nodes/mod.rs` 注册；`src/compile/mod.rs` 的编译分派能识别该 pyclass；`src/descriptors/mod.rs` 暴露 pyclass，`__module__` 为规范名 `neoconstruct`。
+1. **内核**：`src/nodes/<name>.rs` 实现节点 parse / build，并在同文件写 `#[cfg(test)]`；在 `src/nodes/mod.rs` 注册；Python 描述符声明 `__constructor_id__` 并在 `ConstructorSpec` 注册表登记对应族 builder（`src/constructors/`）；`src/descriptors/mod.rs` 暴露 pyclass，`__module__` 为规范名 `neoconstruct`。
 2. **Python 用户面**：Python 侧描述符（如 Conditional 系列）在 `_conditional.py` 或 `_descriptors.py` 定义类与工厂函数，并实现 `_expr_params` 协议。
 3. **导出**：[python/neoconstruct/__init__.py](../python/neoconstruct/__init__.py) 的导入块与 `__all__` **两处同步**（工厂函数与 `*Descriptor` 类）。
 4. **表达式参数**（length / count / pad 等）：`_mixin.py` 的表达式收集能拿到该参数；编译期拒绝路径（引用 WO 字段、前向引用、float / bool、lambda）有测试。

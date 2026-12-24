@@ -86,9 +86,10 @@
 
 1. `neoconstruct.__all__` 的每一个名字都有文档覆盖；`docs/api` 内所有相对 Markdown 链接指向存在的文件（锚点若是显式 `<a id=...>` 也应存在）。
 2. 上表每行的测试文件存在且对应契约通过；改动异常映射、字段默认、表达式作用域或构造器参数时必须同步改表和测试。
-3. `neoconstruct.lib` 是 `Hex`/`HexDump` 运行期按名导入的兼容子包（parity `construct.lib`），不属于 `__all__`（195 为顶层 API 名），不应作为公开接口依赖；测试只允许引用该已知子包模块。
-4. 不将“未验证/已知缺陷”表述为支持：尤其是 `Timestamp` msdos build、`FlagsEnum` IntEnum merge、`Union parsefrom` 表达式、`AdapterDescriptor` 直接使用、`StringEncoded`，以及 [known-issues.md](known-issues.md) 中的表达式透传、VM 深度、`sizeof` 等（错误边界、GC 回收、声明协议、常量参数、内部类型单源、Context 单权威/回滚/按名解析已修复并带回归测试）。
-4. 错误断言优先检查异常类和 `path`；完整错误文案不是稳定 API。新增/修复已知问题时，把当前探针场景转成回归测试。
+3. **构造器分派的用户可见变化（有意）**：编译器按 `ConstructorId` 注册表分派（不再按类名/属性猜测）。① 字段 `subcon` 只接受 `Adapter` 子类（含 `SymmetricAdapter`/`Validator`/`AdapterDescriptor` 与用户子类，经 MRO 继承根类 ID）或声明 `__constructor_id__` 的描述符；仅实现 `_decode/_encode` 的非 `Adapter` 对象 → `CompilationError`（未知描述符）。② `StructRef` 只按真实 `StructMixin`/`BitStructMixin` 类型身份（MRO）识别，不再按 `_construct_compiled` 属性/名称/module 猜测。③ 描述符类重命名、别名、子类经继承 ID 仍正确分派；与内置描述符同名的无关类不再被劫持。④ `Renamed`（含别名/子类）按 ID 与 `name` 识别，`Union`/`Sequence` 局部名收集不再用类名/`__module__` 判定。
+4. `neoconstruct.lib` 是 `Hex`/`HexDump` 运行期按名导入的兼容子包（parity `construct.lib`），不属于 `__all__`（195 为顶层 API 名），不应作为公开接口依赖；测试只允许引用该已知子包模块。
+5. 不将“未验证/已知缺陷”表述为支持：尤其是 `Timestamp` msdos build、`FlagsEnum` IntEnum merge、`Union parsefrom` 表达式、`AdapterDescriptor` 直接使用、`StringEncoded`，以及 [known-issues.md](known-issues.md) 中的表达式透传、VM 深度、`sizeof` 等（错误边界、GC 回收、声明协议、常量参数、内部类型单源、Context 单权威/回滚/按名解析已修复并带回归测试）。
+6. 错误断言优先检查异常类和 `path`；完整错误文案不是稳定 API。新增/修复已知问题时，把当前探针场景转成回归测试。
 
 ### 测试文件地图
 

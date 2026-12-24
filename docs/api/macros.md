@@ -124,7 +124,7 @@ assert Packet(value="0x10").build() == b"\x10"
 - `context` 是只读 `MappingProxyType` 快照（`neoconstruct.ContextView`）：所有路径形态一致且不为 `None`。在回调中写入 `context["x"]` 抛 `TypeError`（经回调边界分类为 User）；表达式读 owned 槽位，不受回调影响。详见 [known-issues.md](known-issues.md#context)。
 - `path` 是错误追踪路径字符串（嵌入字段的路径，如 `root.x`）。
 - `Adapter.__init__` 只要求 `subcon` 非 `None`（否则 `TypeError`）；不保证它是合法描述符，实际错误延迟到类编译或运行期。
-- 普通 `Adapter` 子类可直接作为 `field(MyAdapter(Int8ub))` 的 `subcon`；**无需**修改 `__name__` 或继承 `AdapterDescriptor`。编译器对 `AdapterDescriptor` 保留类型名分支，对其它对象用 `is_adapter_like` duck typing（读取类型命名空间 MRO `__dict__`，要求 `_decode`/`_encode` 为 callable），因此普通 `Adapter` 子类无需依赖类型名。
+- 普通 `Adapter` 子类可直接作为 `field(MyAdapter(Int8ub))` 的 `subcon`；**无需**修改 `__name__` 或继承 `AdapterDescriptor`。编译器按 `ConstructorId` 分派：`Adapter` 根类声明 `__constructor_id__ = "adapter.callback"`，所有子类经 MRO 继承该 ID，因此普通 `Adapter` 子类无需依赖类型名；仅实现 `_decode/_encode` 但不是 `Adapter` 子类、也未声明 ID 的对象不再被接受（`CompilationError`：未知描述符）。
 - 在 Struct 内回调抛普通异常或签名错误 → `GenericConstructError`（带字段 `path`、`__cause__` 为原异常、`call_site` 为 `adapter_decode`/`adapter_encode`）。`ExplicitError` / `CancelParsing`（含用户子类）保留控制流语义：`ExplicitError` 在 Select/Peek/GreedyRange 透传，`CancelParsing` 在 parse 顶层变成 `None`；`KeyboardInterrupt`/`SystemExit` 原样传播。见 [errors.md](errors.md#special-control-flow)。
 
 ### 独立调用不受支持
