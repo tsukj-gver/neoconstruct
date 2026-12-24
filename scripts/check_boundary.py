@@ -23,6 +23,21 @@ R-b  No ``impl From<PyErr> for ConstructError`` anywhere in ``src/`` (implicit
      ``src/nodes/**``.
 R-c  No quoted protocol-name string literals (``"__index__"`` etc.) anywhere
      in ``src/`` — runtime probing of user protocols by name is banned.
+R-07d  BL-07d deletion regression gate (constructor dispatch stays ID/spec-
+     based): deleted adapter-duck/legacy symbols (``is_adapter_like``,
+     ``build_node_legacy``, ``STRUCTMIXIN_COMPILED_ATTR``,
+     ``SHADOW_NAME_TO_ID``, ``hasattr(..., "_decode"/"_encode")`` probing)
+     must not reappear in ``src/`` production; ``src/compile/**`` must not
+     call ``ValueKind::classify(...)`` (builders own value policy; the
+     definition and SequenceField's internal use are outside this rule);
+     quoted name-dispatch literals (``"Renamed"``, ``"__module__"``,
+     ``"StructMixin"``, ``"BitStructMixin"``) are banned with a tiny
+     file+anchor allowlist for real type-identity lookups and error labels;
+     the registry must hold exactly EXPECTED_REGISTRY_IDS entries with no
+     production ``builder: None``. NOT gated (open by decision): the
+     classify definition / SequenceField internal use, the Python-side
+     collector mirror in ``python/neoconstruct``, the compile family-file
+     split, R-d/R-e.
 
 Exceptions must be explicit, fixed and documented:
 - File-level: only ``src/value_gate.rs`` and ``src/call_user.rs`` (excluded
@@ -124,6 +139,77 @@ FN_ALLOWLIST = {
     ("src/nodes/hex.rs", "load_hexdump_display_classes"),
 }
 ALLOW_MARKER = re.compile(r"boundary-allow\((R-[abc])\)")
+# R-07d violations are NOT line-marker exemptible: the deleted-symbol and
+# name-dispatch bans are structural, so exceptions go through the fixed
+# allowlists above only. (ALLOW_MARKER deliberately covers R-a/R-b/R-c only;
+# "boundary-allow(R-07d)" is treated as plain text.)
+
+# --------------------------------------------------------------- R-07d ----
+# Regression gate for the BL-07d deletions (HEAD 123664a): constructor
+# dispatch must stay ID/spec-based. These rules cover what 07d ACTUALLY
+# deleted; items explicitly left open (ValueKind::classify definition and
+# SequenceField's internal use, the Python-side collector mirror in
+# python/neoconstruct, the compile family-file split, R-d/R-e) are NOT
+# gated here.
+#
+# R-07d-a  Deleted adapter-duck / legacy symbols must not reappear anywhere
+#          in ``src/`` production code: ``is_adapter_like``,
+#          ``build_node_legacy``, ``STRUCTMIXIN_COMPILED_ATTR``,
+#          ``SHADOW_NAME_TO_ID``, and duck probing of the Adapter protocol
+#          (``hasattr(..., "_decode"/"_encode")``). Explicit Adapter
+#          attribute READS remain governed by R-a (the two compile/mod.rs
+#          boundary-allow sites).
+# R-07d-b  The compile entry path (``src/compile/**``) must not call
+#          ``ValueKind::classify(...)`` — builders own value policy. The
+#          definition (``fn classify``) and SequenceField's internal use
+#          (src/nodes/sequence.rs, outside this scope) are allowed.
+# R-07d-c  Name-based type dispatch must not reappear: quoted literals
+#          ``"Renamed"``, ``"__module__"``, ``"StructMixin"``,
+#          ``"BitStructMixin"`` are banned in ``src/`` production code
+#          (comments and tests are stripped/skipped), with a tiny reasoned
+#          anchor allowlist for REAL type-identity lookups from our own
+#          package module and error-message labels.
+# R-07d-d  Registry invariants: production ``builder: None`` is banned in
+#          src/constructors/registry.rs (test overlay helpers are skipped),
+#          and the REGISTRY slice must hold exactly EXPECTED_REGISTRY_IDS
+#          entries (currently 60; init_check enforces Some-builders at
+#          runtime, this is the static mirror).
+FORBIDDEN_07D_TOKENS = [
+    # Identifier tokens: searched on the strings-blanked depth view so a
+    # mention inside a string literal does not trigger (comments are
+    # already stripped).
+    (re.compile(r"\bis_adapter_like\b"), True, "deleted adapter duck-type helper"),
+    (re.compile(r"\bbuild_node_legacy\b"), True, "deleted legacy build dispatch"),
+    (re.compile(r"\bSTRUCTMIXIN_COMPILED_ATTR\b"), True, "deleted compiled-attr marker"),
+    (re.compile(r"\bSHADOW_NAME_TO_ID\b"), True, "deleted shadow name->id table"),
+]
+RULE_07D_HASATTR_TOKEN = re.compile(r"\bhasattr\s*\(")
+RULE_07D_HASATTR_LIT = re.compile(r'"(?:_decode|_encode)"')
+RULE_07D_CLASSIFY = re.compile(r"\bValueKind\s*::\s*classify\s*\(")
+RULE_07D_NAME_DISPATCH = re.compile(
+    '"(Renamed|__module__|StructMixin|BitStructMixin)"'
+)
+# Anchor allowlist for R-07d-c (task-126 follow-up: precise, per-literal):
+# (file, literal, context_regex). A quoted literal occurrence is exempted
+# ONLY when its file matches AND the surrounding code window matches the
+# context regex. Each entry exempts exactly one known call shape; a
+# different literal on the same line (e.g. "Renamed" next to an allowed
+# getattr("StructMixin")) is still flagged.
+NAME_DISPATCH_ALLOW = [
+    ("src/compile/mod.rs", "StructMixin",
+     re.compile(r'getattr\(\s*"StructMixin"\s*\)'),
+     "real type identity: fetch our own package's StructMixin type object "
+     "for identity comparison (not name matching)"),
+    ("src/compile/mod.rs", "BitStructMixin",
+     re.compile(r'getattr\(\s*"BitStructMixin"\s*\)'),
+     "real type identity: fetch our own package's BitStructMixin type object "
+     "for identity comparison (not name matching)"),
+    ("src/constructors/family_c4.rs", "Renamed",
+     re.compile(r'required_attr\([^)]*"Renamed",\s*"subcon"\)'),
+     "error-message constructor label in required_attr, not a type-name check"),
+]
+REGISTRY_FILE = "src/constructors/registry.rs"
+EXPECTED_REGISTRY_IDS = 60
 
 # ------------------------------------------------------------ line model ---
 
@@ -270,6 +356,19 @@ def in_scope(rel: str, files: tuple[str, ...], dirs: tuple[str, ...]) -> bool:
 # ----------------------------------------------------------------- rules ---
 
 
+def _matching_paren(text: str, open_pos: int) -> int:
+    """Index of the paren matching text[open_pos]=='(', or -1 (unbalanced)."""
+    depth = 0
+    for i in range(open_pos, len(text)):
+        if text[i] == "(":
+            depth += 1
+        elif text[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
 def check(rel: str, path: Path, hits: list[Hit], allowed: list[Hit]) -> None:
     def add(rule, line_no, code, raw, reason):
         hit = Hit(rule, rel, line_no, raw.strip(), reason)
@@ -294,7 +393,60 @@ def check(rel: str, path: Path, hits: list[Hit], allowed: list[Hit]) -> None:
     # `depth_view` (string contents blanked) is used for paren/brace depth
     # and token positions so parens/identifiers inside string literals
     # cannot corrupt the scope trackers.
-    for line_no, code, depth_view, raw, allow_rules in scan(rel, path):
+    scan_lines = list(scan(rel, path))
+    # Whole-file two-view text (lines joined with "\n"; views stay the same
+    # length per line, so offsets map 1:1). Used for token rules whose call
+    # may span lines (hasattr(...), ValueKind::classify(...)).
+    matched_full = "\n".join(l[1] for l in scan_lines)
+    depth_full = "\n".join(l[2] for l in scan_lines)
+    line_offsets: list[int] = []
+    off = 0
+    for l in scan_lines:
+        line_offsets.append(off)
+        off += len(l[1]) + 1
+
+    def line_of(pos: int) -> int:
+        """scan() line_no for a whole-file offset (last line started <= pos)."""
+        lo, hi = 0, len(line_offsets) - 1
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if line_offsets[mid] <= pos:
+                lo = mid
+            else:
+                hi = mid - 1
+        return scan_lines[lo][0] if scan_lines else 1
+
+    # R-07d whole-file scans ----------------------------------------------
+    # Adapter duck probing: find every real `hasattr (` call (whitespace and
+    # newlines allowed between token and paren) in the strings-blanked view,
+    # take the balanced-paren span, and inspect the literal argument text in
+    # the matched view.
+    def _report_07d(line_no: int, reason: str) -> None:
+        entries = [l for l in scan_lines if l[0] == line_no]
+        raw_text = entries[0][3].strip() if entries else ""
+        hits.append(Hit("R-07d", rel, line_no, raw_text, reason))
+
+    for m in RULE_07D_HASATTR_TOKEN.finditer(depth_full):
+        open_pos = m.end() - 1
+        close = _matching_paren(depth_full, open_pos)
+        if close < 0:
+            continue
+        if RULE_07D_HASATTR_LIT.search(matched_full[open_pos + 1:close]):
+            _report_07d(
+                line_of(m.start()),
+                "adapter duck fallback (hasattr _decode/_encode probing)")
+    # Value policy: classify calls searched on the strings-blanked view
+    # (whitespace/newlines around `::` and before `(` allowed); a mention
+    # inside a string literal must not trigger; definition (`fn classify`)
+    # does not match.
+    if in_scope(rel, (), ("src/compile",)):
+        for m in RULE_07D_CLASSIFY.finditer(depth_full):
+            _report_07d(
+                line_of(m.start()),
+                "ValueKind::classify call in compile path "
+                "(builders own value policy)")
+
+    for line_no, code, depth_view, raw, allow_rules in scan_lines:
         # Allowlisted fn scope ends when its body braces close.
         if fn_allow_active and fn_body_depth is not None and brace_depth <= fn_body_depth:
             fn_allow_active = False
@@ -404,6 +556,36 @@ def check(rel: str, path: Path, hits: list[Hit], allowed: list[Hit]) -> None:
             add("R-c", line_no, code, raw,
                 "quoted protocol-name literal (runtime protocol probing)")
 
+        # --- R-07d: BL-07d deletion regression rules -----------------------
+        # Identifier tokens: searched on the strings-blanked depth view so a
+        # mention inside a string literal does not trigger (comments are
+        # already stripped).
+        for pattern, on_depth_view, reason in FORBIDDEN_07D_TOKENS:
+            haystack = depth_view if on_depth_view else code
+            if pattern.search(haystack):
+                add("R-07d", line_no, code, raw, reason)
+        # Adapter duck probing / compile-path classify: token rules whose
+        # calls may span lines run as whole-file scans above (whitespace/
+        # newline tolerant, string/comment safe).
+        # Name-based dispatch: quoted literals verified as REAL string
+        # literals (same span in depth_view must be quotes + blanks), and
+        # exempted only by a precise (file, literal, context) allow spec.
+        for m in RULE_07D_NAME_DISPATCH.finditer(code):
+            span = depth_view[m.start():m.end()]
+            if not (span.startswith('"') and span.endswith('"')
+                    and span[1:-1] == " " * (len(span) - 2)):
+                continue  # mention inside a larger string, not a literal
+            literal = m.group(1)
+            window = code[max(0, m.start() - 60):m.end() + 60]
+            allowed = any(
+                f == rel and lit == literal and ctx.search(window)
+                for f, lit, ctx, _ in NAME_DISPATCH_ALLOW
+            )
+            if not allowed:
+                add("R-07d", line_no, code, raw,
+                    "name-based type dispatch literal (Renamed/__module__/"
+                    "StructMixin/BitStructMixin)")
+
 
 # ------------------------------------------------------------------ main ---
 
@@ -431,7 +613,7 @@ def main(argv: list[str] | None = None) -> int:
             continue  # compiled only under #[cfg(test)] (see CFG_TEST_OUTLINE_MOD)
         check(rel.replace("\\", "/"), path, hits, allowed)
 
-    for rule in ("R-a", "R-b", "R-c"):
+    for rule in ("R-a", "R-b", "R-c", "R-07d"):
         rule_hits = [h for h in hits if h.rule == rule]
         rule_allowed = [h for h in allowed if h.rule == rule]
         status = "clean" if not rule_hits else f"{len(rule_hits)} violation(s)"
@@ -442,6 +624,35 @@ def main(argv: list[str] | None = None) -> int:
         if args.verbose:
             for h in rule_allowed:
                 print(f"  ALLOWED {h.path}:{h.line_no}: {h.text}")
+
+    # R-07d registry invariant: count REGISTRY slice entries and check for
+    # production `builder: None` in the registry file (scan() skips the
+    # #[cfg(test)] overlay helpers, which legitimately use None).
+    registry_path = src_root / "constructors" / "registry.rs"
+    if registry_path.is_file():
+        entries, builder_none = 0, 0
+        in_registry = False
+        for line_no, code, depth_view, raw, allow_rules in scan(
+                REGISTRY_FILE, registry_path):
+            if "pub static REGISTRY" in code:
+                in_registry = True
+                continue
+            if in_registry:
+                if re.match(r"^\s*\w+,\s*$", code):
+                    entries += 1
+                elif re.match(r"^\s*\];", code):
+                    in_registry = False
+            if "builder: None" in code:
+                builder_none += 1
+                hits.append(Hit("R-07d", REGISTRY_FILE, line_no, raw.strip(),
+                                "production builder: None in registry "
+                                "(only test overlay helpers may use None)"))
+        if entries != EXPECTED_REGISTRY_IDS:
+            hits.append(Hit("R-07d", REGISTRY_FILE, 1, "",
+                            f"REGISTRY holds {entries} entries, expected "
+                            f"{EXPECTED_REGISTRY_IDS}"))
+        print(f"[R-07d registry] entries={entries} (expected "
+              f"{EXPECTED_REGISTRY_IDS}), builder:None={builder_none}")
 
     print(f"\ncheck_boundary: {len(hits)} violation(s), "
           f"{len(allowed)} allowlisted line(s)")
