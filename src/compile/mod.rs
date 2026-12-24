@@ -83,9 +83,6 @@ use crate::value_gate::{
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PyString, PyTuple, PyType};
 
-/// StructMixin 子类通过此属性标识自身（由纯 Python 的 StructMixin 设置）。
-const STRUCTMIXIN_COMPILED_ATTR: &str = "_construct_compiled";
-
 /// 编译 Schema 为执行树（一次 FFI 穿越）。
 ///
 /// Python 可见签名（向后兼容）：
@@ -214,7 +211,7 @@ pub fn compile_schema(
     let mut fields: Vec<StructField> = Vec::with_capacity(field_names.len());
     for (i, (name, desc)) in field_names.iter().zip(descriptors.iter()).enumerate() {
         let desc_bound = desc.bind(py);
-        let (node, migrated_kind) = build_node_with_meta(
+        let (node, kind) = build_node_with_meta(
             py,
             desc_bound,
             i,
@@ -223,10 +220,15 @@ pub fn compile_schema(
             bitwise,
         )
         .map_err(|e| with_field_context(e, name))?;
-        // 值来源分类：已迁移族用 builder 返回的 ValueKind（值策略单一源，expr_derived 已回填）；
-        // 其余族按根节点单点判定；expr_derived = 该字段的表达式程序非空 → Instance 降为 Optional。
+        // 值来源分类：全部由 builder 的 NodeMeta 返回（值策略单一源；expr_derived 已按该字段表达式程序回填）。
+        // 07d 起编译路径不再调用 `ValueKind::classify`。例外（Lead 批准）：`SequenceField::new_*` 仍用
+        // `classify` 推导成员值策略（nodes 生产遗留，正式归 BL-09 09b 删除）；nodes 单测亦在用。
+        // StructRef（唯一非 builder 路径）按该字段表达式程序回填 expr_derived（与 pilot::finish_meta 同口径）。
         let expr_derived = expr_programs_slice.get(i).is_some_and(|p| p.is_some());
-        let kind = migrated_kind.unwrap_or_else(|| ValueKind::classify(py, &node, expr_derived));
+        let kind = match kind {
+            ValueKind::Instance { .. } => ValueKind::Instance { expr_derived },
+            other => other,
+        };
         // FieldName::new 创建 interned PyString 缓存。
         // mode 从解析后的 modes_resolved 取。
         let field = StructField {
@@ -359,94 +361,27 @@ impl Drop for LocalsGuard {
         });
     }
 }
-
-/// 编译期解析按名引用：先同时收集 host + locals 命中，再判定（§4.1）。
-fn resolve_context_name(
-    py: Python<'_>,
-    name: &str,
-    consumer_index: usize,
-) -> Result<crate::expr::ResolvedRef, ConstructError> {
-    let compile_err = |msg: String| ConstructError::Compilation { message: msg };
-    let host = current_host_fields().and_then(|fields| {
-        fields
-            .iter()
-            .enumerate()
-            .find(|(_, (n, _))| n == name)
-            .map(|(idx, (_, wo))| (idx, *wo))
-    });
-    let local_hits: Vec<usize> = LOCALS_STACK.with(|s| {
-        s.borrow()
-            .iter()
-            .enumerate()
-            .filter(|(_, names)| names.iter().any(|n| n == name))
-            .map(|(level, _)| level)
-            .collect()
-    });
-    if host.is_some() && !local_hits.is_empty() {
-        return Err(compile_err(format!(
-            "ambiguous context reference '{}': struct field and wrapper-local name",
-            name
-        )));
-    }
-    if local_hits.len() >= 2 {
-        return Err(compile_err(format!(
-            "ambiguous context reference '{}': multiple wrapper-local names",
-            name
-        )));
-    }
-    if let Some((idx, wo)) = host {
-        if wo {
-            return Err(compile_err(format!(
-                "context reference '{}' refers to a WO (write-only) field",
-                name
-            )));
-        }
-        if idx >= consumer_index {
-            return Err(compile_err(format!(
-                "forward context reference '{}' (field index {} declared after the consumer at index {})",
-                name, idx, consumer_index
-            )));
-        }
-        return Ok(crate::expr::ResolvedRef::Frame(idx));
-    }
-    if !local_hits.is_empty() {
-        return Ok(crate::expr::ResolvedRef::Local(
-            pyo3::types::PyString::new_bound(py, name).unbind(),
-        ));
-    }
-    Err(compile_err(format!(
-        "unresolved context reference '{}': not a struct field or wrapper-local name \
-         (nested Struct classes are isolated; Probe/Checksum/bytesfunc cannot reference outer fields)",
-        name
-    )))
-}
-// 【07d 删除项·过渡】`"Renamed"` / `__module__` 元数据判定仅过渡到 07d（BL-07c-4 决定），07d 删除。
-
-/// 预扫描 subcons 中命名成员的局部名（push 到作用域后再递归编译）。
+/// 收集包装器局部名（BL-04c locals）：`Renamed(name, subcon)`（`struct.renamed`）成员的 name，
+/// 以及**已注册构造器**（内部描述符，按 `__constructor_id__` 判定）自带的 `name` 属性。
 ///
-/// 只对**内部描述符**做属性访问：类型为 `Renamed`，或类型所属模块以 `neoconstruct.` 开头
-/// 且持有精确 `str` 的 `name`（与 FocusedSeq 编译既有判定同源）。用户自定义对象不做
-/// `hasattr/getattr`（不触发用户 `__getattr__`）；类型名/模块读取是类型对象自身属性。
+/// BL-07d：不再按类型名 `"Renamed"` / `__module__` 元数据判定。`getattr("name")` 只对
+/// `struct.renamed` 或 MRO 中**未定义 `__getattr__`** 的已注册构造器执行（避免触发用户子类的
+/// `__getattr__` 副作用）；仅接受精确 str（C 级 to_cow）。
 fn collect_local_names(subcons: &Bound<'_, pyo3::types::PyList>) -> Vec<String> {
     let mut names = Vec::new();
     for sub in subcons.iter() {
         let ty = sub.get_type();
-        let type_name = ty.name().map(|n| n.to_string()).unwrap_or_default();
-        // `__module__` 经 tp_dict 直读（BL-03a `type_dict_lookup`，不派发用户 __getattribute__）。
-        let mut internal = false;
-        if let Some(module) = crate::value_gate::type_dict_lookup(&ty, "__module__") {
-            if let Ok(s) = module.downcast::<pyo3::types::PyString>() {
-                internal = s
-                    .to_cow()
-                    .map(|c| c.starts_with("neoconstruct."))
-                    .unwrap_or(false);
-            }
-        }
-        if type_name != "Renamed" && !internal {
+        let id = crate::constructors::id_of_type(&ty);
+        let is_renamed = id.as_deref() == Some(STRUCT_RENAMED_ID);
+        let registered = crate::constructors::lookup_with(
+            crate::constructors::current_overlay(),
+            &id.unwrap_or_default(),
+        )
+        .is_some();
+        if !is_renamed && !(registered && type_dict_lookup(&ty, "__getattr__").is_none()) {
             continue;
         }
         if let Ok(name_obj) = sub.getattr("name") {
-            // 只接受精确 str（C 级 to_cow，不触发用户 __str__ 协议）。
             if let Ok(s) = name_obj.downcast::<pyo3::types::PyString>() {
                 names.push(s.to_cow().map(|c| c.to_string()).unwrap_or_default());
             }
@@ -454,6 +389,9 @@ fn collect_local_names(subcons: &Bound<'_, pyo3::types::PyList>) -> Vec<String> 
     }
     names
 }
+
+/// `struct.renamed`（`Renamed(name, subcon)` 包装器）的 ConstructorId 字面量。
+pub(crate) const STRUCT_RENAMED_ID: &str = "struct.renamed";
 
 // ---------------------------------------------------------------------------
 // 描述符 → 节点
@@ -466,15 +404,23 @@ fn compile_child_from_compiler(
     desc: &Bound<'_, PyAny>,
     bitwise: bool,
 ) -> Result<Node, ConstructError> {
-    let node = build_node_with_meta(
+    Ok(compile_child_meta_from_compiler(c, desc, bitwise)?.0)
+}
+
+/// 子槽位递归编译并返回值策略（供需要传播内层 ValueKind 的 builder，如 `struct.renamed`）。
+fn compile_child_meta_from_compiler(
+    c: &mut crate::constructors::Compiler<'_>,
+    desc: &Bound<'_, PyAny>,
+    bitwise: bool,
+) -> Result<(Node, crate::nodes::struct_node::ValueKind), ConstructError> {
+    build_node_with_meta(
         c.py,
         desc,
         c.field_index,
         c.expr_programs,
         c.field_names,
         bitwise,
-    )?;
-    Ok(node.0)
+    )
 }
 
 /// BL-07b：`ConstructorId` 分派——类型 MRO 读 `__constructor_id__` → `lookup_with(overlay)` →
@@ -523,6 +469,7 @@ fn build_node_by_constructor_id(
         field_names,
         bitwise,
         compile_child: compile_child_from_compiler,
+        compile_child_meta: compile_child_meta_from_compiler,
     };
     let input = crate::constructors::DescriptorInput { desc };
     let built = builder(&mut compiler, &input)?;
@@ -532,7 +479,7 @@ fn build_node_by_constructor_id(
 }
 
 /// 带值策略的节点构建：已迁移族直接用 builder 返回的 `ValueKind`（值策略单一源），
-/// 其余族由调用方按旧 `ValueKind::classify` 分类。
+/// 非 builder 路径（StructRef 窄例外）由调用方按字段表达式程序回填 `expr_derived`。
 fn build_node_with_meta(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
@@ -540,14 +487,41 @@ fn build_node_with_meta(
     expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
     bitwise: bool,
-) -> Result<(Node, Option<crate::nodes::struct_node::ValueKind>), ConstructError> {
+) -> Result<(Node, crate::nodes::struct_node::ValueKind), ConstructError> {
     if let Some((node, kind)) =
         build_node_by_constructor_id(py, desc, field_index, expr_programs, field_names, bitwise)?
     {
-        return Ok((node, Some(kind)));
+        return Ok((node, kind));
     }
-    let node = build_node_legacy(py, desc, field_index, expr_programs, field_names, bitwise)?;
-    Ok((node, None))
+    build_node_struct_ref_or_unknown(py, desc, field_index)
+}
+
+/// 唯一的非 ConstructorId 路径（07d 收口）：StructMixin **类引用**窄例外 → `Node::StructRef`；
+/// 其余一律 CompilationError（未知描述符）。旧类名臂 / extract / Adapter duck typing 均已删除
+///（无 `__constructor_id__` 的 `_decode`/`_encode` 对象不再被接受——BL-07d 兼容变化，见 tests）。
+/// StructRef 的值策略为 `Instance{expr_derived}`（由调用方按字段表达式程序回填）。
+fn build_node_struct_ref_or_unknown(
+    py: Python<'_>,
+    desc: &Bound<'_, PyAny>,
+    _field_index: usize,
+) -> Result<(Node, crate::nodes::struct_node::ValueKind), ConstructError> {
+    if let Ok(cls_type) = desc.downcast::<PyType>() {
+        if is_structmixin_subclass(cls_type) {
+            let cls: Py<PyType> = cls_type.clone().unbind();
+            return Ok((
+                Node::StructRef(StructRefNode::new(cls)),
+                crate::nodes::struct_node::ValueKind::Instance {
+                    expr_derived: false,
+                },
+            ));
+        }
+    }
+    // 全部失败 → Compilation error
+    // 用户描述符 __repr__ 经 L7 边界（Repr）：Host/Control 原样、普通异常 → User.
+    let repr_str = repr_user(py, desc, &crate::path::Path::new())?;
+    Err(ConstructError::Compilation {
+        message: format!("未知的字段描述符类型: {}", repr_str),
+    })
 }
 
 /// 将单个描述符转换为执行树节点。
@@ -575,55 +549,6 @@ fn build_node_from_descriptor(
     bitwise: bool,
 ) -> Result<Node, ConstructError> {
     build_node_with_meta(py, desc, field_index, expr_programs, field_names, bitwise).map(|(n, _)| n)
-}
-
-/// 旧路径（07c 前其余族）：纯 Python 描述符按类型名/属性识别。**不做** ConstructorId 分派。
-fn build_node_legacy(
-    py: Python<'_>,
-    desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
-    field_names: &[String],
-    _bitwise: bool,
-) -> Result<Node, ConstructError> {
-    // 旧路径：FormatFieldDescriptor / BytesDescriptor 的 extract 分支与 "ArrayDescriptor" 类名臂已删除
-    //（由 ConstructorId 分派，见 build_node_with_meta）。
-    // BL-07c-1：GreedyBytesDescriptor / BytesIntegerDescriptor 的 extract 分支已删除
-    //（由 ConstructorId "primitive.greedy_bytes" / "primitive.bytes_integer" 分派）。
-
-    // 4. StructMixin 子类引用 → Node::StructRef
-    //    【07d 窄例外·保留】这是 StructMixin **类引用**，不是描述符实例/ConstructorSpec（无 __constructor_id__），
-    //    不进入注册表；识别条件保持 `is_structmixin_subclass`（hasattr `_construct_compiled`）。
-    //    对方可能尚未编译（延迟桩），此时仍构建 StructRef（存类引用），
-    //    运行时通过 resolve_schema 动态解析。
-    if let Ok(cls_type) = desc.downcast::<PyType>() {
-        if is_structmixin_subclass(cls_type)? {
-            let cls: Py<PyType> = cls_type.clone().unbind();
-            return Ok(Node::StructRef(StructRefNode::new(cls)));
-        }
-    }
-
-    // 5. 【07d 删除项·过渡】BL-07c-4：全部按类型名识别的 match 臂已迁移到 ConstructorId 分派（见 build_node_with_meta），
-    //    此处只剩 Adapter duck typing：识别**未声明 `__constructor_id__`** 的用户对象（同时具备可调用
-    //    `_decode` / `_encode`）。AdapterDescriptor 子类携带 ID，不会到达此处。
-    //    Lead 决定（task-242）：此 duck fallback **仅过渡到 07d**，07d 必须删除并登记兼容变化。
-    //    BL-07a 起的其它 duck 判定（`"Renamed"` / `__module__`）见 collect_local_names（07d 处理）。
-    if is_adapter_like(desc) {
-        return Ok(Node::AdapterCallback(build_adapter_callback_node(
-            py,
-            desc,
-            field_index,
-            expr_programs,
-            field_names,
-        )?));
-    }
-
-    // 6. 全部失败 → Compilation error
-    // 用户描述符 __repr__ 经 L7 边界（Repr）：Host/Control 原样、普通异常 → User.
-    let repr_str = repr_user(py, desc, &crate::path::Path::new())?;
-    Err(ConstructError::Compilation {
-        message: format!("未知的字段描述符类型: {}", repr_str),
-    })
 }
 
 /// 构造编译期错误使用的字段路径字符串（"field {index}"）。
@@ -1853,46 +1778,103 @@ pub(crate) fn parse_expr_ops_from_py(
     }
     Ok(ops)
 }
-
-/// 判断给定的 Python 类型对象是否为 StructMixin 子类。
-///
-/// 识别条件：该类型拥有 [`STRUCTMIXIN_COMPILED_ATTR]（`_construct_compiled`）属性。
-/// 该属性由纯 Python 的 StructMixin 在 `__init_subclass__` 中设置，存在即表示
-/// 该类型已被编译系统接管（可能是已编译的 schema，或尚未编译的延迟桩）。
-///
-/// # 错误
-///
-/// - [`ConstructError::Generic`]：检查属性时 Python 侧抛出异常（如属性查询失败）。
-fn is_structmixin_subclass(cls: &Bound<'_, PyType>) -> Result<bool, ConstructError> {
-    cls.hasattr(STRUCTMIXIN_COMPILED_ATTR)
-        .map_err(|e| ConstructError::Generic {
-            message: format!(
-                "failed to check '{}' attribute on descriptor: {}",
-                STRUCTMIXIN_COMPILED_ATTR, e
-            ),
-            path: String::new(),
-        })
+/// 编译期解析按名引用：先同时收集 host + locals 命中，再判定（§4.1）。
+fn resolve_context_name(
+    py: Python<'_>,
+    name: &str,
+    consumer_index: usize,
+) -> Result<crate::expr::ResolvedRef, ConstructError> {
+    let compile_err = |msg: String| ConstructError::Compilation { message: msg };
+    let host = current_host_fields().and_then(|fields| {
+        fields
+            .iter()
+            .enumerate()
+            .find(|(_, (n, _))| n == name)
+            .map(|(idx, (_, wo))| (idx, *wo))
+    });
+    let local_hits: Vec<usize> = LOCALS_STACK.with(|s| {
+        s.borrow()
+            .iter()
+            .enumerate()
+            .filter(|(_, names)| names.iter().any(|n| n == name))
+            .map(|(level, _)| level)
+            .collect()
+    });
+    if host.is_some() && !local_hits.is_empty() {
+        return Err(compile_err(format!(
+            "ambiguous context reference '{}': struct field and wrapper-local name",
+            name
+        )));
+    }
+    if local_hits.len() >= 2 {
+        return Err(compile_err(format!(
+            "ambiguous context reference '{}': multiple wrapper-local names",
+            name
+        )));
+    }
+    if let Some((idx, wo)) = host {
+        if wo {
+            return Err(compile_err(format!(
+                "context reference '{}' refers to a WO (write-only) field",
+                name
+            )));
+        }
+        if idx >= consumer_index {
+            return Err(compile_err(format!(
+                "forward context reference '{}' (field index {} declared after the consumer at index {})",
+                name, idx, consumer_index
+            )));
+        }
+        return Ok(crate::expr::ResolvedRef::Frame(idx));
+    }
+    if !local_hits.is_empty() {
+        return Ok(crate::expr::ResolvedRef::Local(
+            pyo3::types::PyString::new_bound(py, name).unbind(),
+        ));
+    }
+    Err(compile_err(format!(
+        "unresolved context reference '{}': not a struct field or wrapper-local name \
+         (nested Struct classes are isolated; Probe/Checksum/bytesfunc cannot reference outer fields)",
+        name
+    )))
 }
 
-/// 判断描述符是否"看起来像 Adapter"（duck typing 识别）。
+/// 真实 `StructMixin` / `BitStructMixin` 类型对象（惰性导入 `neoconstruct._mixin`，GILOnceCell 缓存）。
 ///
-/// 用于识别用户继承的 Adapter 子类（type name 非 "AdapterDescriptor"）。
-/// 通过同时具备可调用的 `_decode` 和 `_encode` 方法判定。
-///
-/// # 防御性
-///
-/// - 仅检查属性存在 + callable，不调用方法（无副作用）。
-/// - StructMixin 子类（同时有 _construct_compiled）已在前面分支返回，不会误判。
-/// - FormatFieldDescriptor / BytesDescriptor 等无 _decode/_encode，不会误判。
-///
-/// # 错误
-///
-/// - 只读类型命名空间（MRO tp_dict），不执行用户代码，无异常路径。
-fn is_adapter_like(desc: &Bound<'_, PyAny>) -> bool {
-    // BL-03a：只读类型命名空间（方法定义在类上），不对实例做 hasattr/getattr。
-    let ty = desc.get_type();
-    type_dict_lookup(&ty, "_decode").is_some_and(|d| d.is_callable())
-        && type_dict_lookup(&ty, "_encode").is_some_and(|d| d.is_callable())
+/// `compile_schema` 只在 Python 包已加载后被调用（`#[pymodule]` 入口），故导入不会形成循环；
+/// 导入失败（如 cargo 单测无包）返回 `None` → 一切类引用都不被识别为 StructRef。
+fn structmixin_bases(py: Python<'_>) -> Option<(Bound<'_, PyType>, Bound<'_, PyType>)> {
+    use pyo3::sync::GILOnceCell;
+    static BASES: GILOnceCell<(Py<PyType>, Py<PyType>)> = GILOnceCell::new();
+    #[cfg(test)]
+    if let Some(b) = crate::compile::tests::structmixin_test_bases(py) {
+        return Some(b);
+    }
+    let (s, b) = BASES
+        .get_or_try_init(py, || -> PyResult<(Py<PyType>, Py<PyType>)> {
+            let m = py.import_bound("neoconstruct._mixin")?;
+            Ok((
+                m.getattr("StructMixin")?
+                    .downcast_into::<PyType>()?
+                    .unbind(),
+                m.getattr("BitStructMixin")?
+                    .downcast_into::<PyType>()?
+                    .unbind(),
+            ))
+        })
+        .ok()?;
+    Some((s.bind(py).clone(), b.bind(py).clone()))
+}
+
+/// 【07d 窄例外·保留】StructMixin **类引用**识别：PyType 的 MRO 中含真实 `StructMixin` /
+/// `BitStructMixin` 类型对象（**类型身份比较**，不按类名/`__module__`/`_construct_compiled` 属性——
+/// 那些 spoof 一个 `__name__`/`__module__` 即可伪造）。
+fn is_structmixin_subclass(cls: &Bound<'_, PyType>) -> bool {
+    use pyo3::types::PyTypeMethods;
+    let Some((sm, bsm)) = structmixin_bases(cls.py()) else {
+        return false;
+    };
+    cls.mro().iter().any(|k| k.is(&sm) || k.is(&bsm))
 }
 
 /// 为编译期错误附加字段名上下文。
@@ -2816,7 +2798,10 @@ pub(crate) fn build_union_node(
         let (name_opt, inner_desc) = if sub_desc
             .get_type()
             .name()
-            .map(|s| s == "Renamed")
+            .map(|_| {
+                crate::constructors::id_of_type(&sub_desc.get_type()).as_deref()
+                    == Some(STRUCT_RENAMED_ID)
+            })
             .unwrap_or(false)
         {
             let n: String = sub_desc
@@ -2918,7 +2903,10 @@ pub(crate) fn build_sequence_node(
         let (name_opt, inner_desc, kind) = if sub_desc
             .get_type()
             .name()
-            .map(|s| s == "Renamed")
+            .map(|_| {
+                crate::constructors::id_of_type(&sub_desc.get_type()).as_deref()
+                    == Some(STRUCT_RENAMED_ID)
+            })
             .unwrap_or(false)
         {
             let n: String = sub_desc

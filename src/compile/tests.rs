@@ -34,11 +34,75 @@ fn make_dummy_class<'py>(py: Python<'py>, _name: &str) -> Bound<'py, PyType> {
         .expect("is PyType")
 }
 
+// 测试用 StructMixin 基类桩：BL-07d 起 StructRef 按**真实类型对象身份**（MRO 含 `neoconstruct._mixin`
+// 的 StructMixin/BitStructMixin）识别；cargo 单测无法导入 Python 包，故把同一基类对象注入 `structmixin_bases`。
+// 测试注入的 StructMixin/BitStructMixin 类型身份（07d：StructRef 按真实类型对象身份比较；
+// cargo 单测无法导入 Python 包，故用同一基类对象注入 `structmixin_bases`）。
+thread_local! {
+    static TEST_STRUCT_BASES: std::cell::RefCell<Option<(Py<PyType>, Py<PyType>)>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+/// 读取测试注入的基类（无则 None）。
+pub(super) fn structmixin_test_bases(
+    py: Python<'_>,
+) -> Option<(Bound<'_, PyType>, Bound<'_, PyType>)> {
+    let pair = TEST_STRUCT_BASES.with(|b| {
+        b.borrow()
+            .as_ref()
+            .map(|(s, m)| (s.clone_ref(py), m.clone_ref(py)))
+    });
+    pair.map(|(s, m)| (s.bind(py).clone(), m.bind(py).clone()))
+}
+
+/// 测试用 StructMixin 基类桩：首次调用定义 `StructMixin`（及 `BitStructMixin(StructMixin)`）并注入。
+fn structmixin_test_base(py: Python<'_>) -> Bound<'_, PyType> {
+    if structmixin_test_bases(py).is_some() {
+        return TEST_STRUCT_BASES.with(|b| b.borrow().as_ref().unwrap().0.bind(py).clone());
+    }
+    let globals = pyo3::types::PyDict::new_bound(py);
+    py.run_bound(
+        "class StructMixin:\n    pass\nclass BitStructMixin(StructMixin):\n    pass\n",
+        Some(&globals),
+        None,
+    )
+    .expect("define StructMixin base");
+    let sm = globals
+        .get_item("StructMixin")
+        .unwrap()
+        .unwrap()
+        .downcast_into::<PyType>()
+        .unwrap();
+    let bsm = globals
+        .get_item("BitStructMixin")
+        .unwrap()
+        .unwrap()
+        .downcast_into::<PyType>()
+        .unwrap();
+    TEST_STRUCT_BASES.with(|b| *b.borrow_mut() = Some((sm.clone().unbind(), bsm.unbind())));
+    sm
+}
+
 /// 创建一个 StructMixin 子类模拟类（有 `_construct_compiled` 属性）。
-fn make_structmixin_like_class<'py>(py: Python<'py>, _name: &str) -> Bound<'py, PyType> {
-    let code = format!("type('{}', (), {{'_construct_compiled': None}})", _name);
-    py.eval_bound(&code, None, None)
-        .expect("create type")
+fn make_structmixin_like_class<'py>(py: Python<'py>, name: &str) -> Bound<'py, PyType> {
+    let globals = pyo3::types::PyDict::new_bound(py);
+    globals
+        .set_item("StructMixin", structmixin_test_base(py))
+        .unwrap();
+    py.run_bound(
+        &format!(
+            "{name} = type('{name}', (StructMixin,), {{'_construct_compiled': None}})",
+            name = name,
+        ),
+        Some(&globals),
+        None,
+    )
+    .expect("create type");
+    globals
+        .get_item(name)
+        .unwrap()
+        .unwrap()
         .downcast_into::<PyType>()
         .expect("is PyType")
 }
@@ -51,7 +115,7 @@ fn make_structmixin_like_class<'py>(py: Python<'py>, _name: &str) -> Bound<'py, 
 fn make_structmixin_class_with_init<'py>(py: Python<'py>, name: &str) -> Bound<'py, PyType> {
     let code = format!(
         r#"
-class {name}:
+class {name}(StructMixin):
     def __init__(self, **kwargs):
         for k, v in kwargs.items():
             setattr(self, k, v)
@@ -64,6 +128,9 @@ class {name}:
         name = name,
     );
     let globals = pyo3::types::PyDict::new_bound(py);
+    globals
+        .set_item("StructMixin", structmixin_test_base(py))
+        .unwrap();
     py.run_bound(&code, Some(&globals), None)
         .unwrap_or_else(|e| panic!("failed to define class: {}", e));
     globals
@@ -3396,7 +3463,7 @@ fn constructor_id_dispatch_overlay_overrides_and_adds() {
         let (node, kind) =
             build_node_with_meta(py, &array_desc, 0, no_exprs, &names, false).unwrap();
         assert!(matches!(node, Node::Array(_)));
-        assert!(matches!(kind, Some(ValueKind::Instance { .. })));
+        assert!(matches!(kind, ValueKind::Instance { .. }));
 
         // overlay：新增 wrappers.custom + 覆盖 arrays.array（同 ID 以 overlay 为准）。
         let mut overlay: RegistryOverlay = HashMap::new();
@@ -3414,7 +3481,7 @@ fn constructor_id_dispatch_overlay_overrides_and_adds() {
             assert!(lookup_with(current_overlay(), "wrappers.custom").is_some());
             let (node, kind) =
                 build_node_with_meta(py, &custom_desc, 0, no_exprs, &names, false).unwrap();
-            assert!(matches!(node, Node::Pass(_)) && matches!(kind, Some(ValueKind::Void)));
+            assert!(matches!(node, Node::Pass(_)) && matches!(kind, ValueKind::Void));
             let (node, _) =
                 build_node_with_meta(py, &array_desc, 0, no_exprs, &names, false).unwrap();
             assert!(
@@ -3602,5 +3669,116 @@ fn pilot_error_texts_match_legacy_branches() {
         assert!(m.contains("Array field has non-constant count but 'count' key missing in expression program (field index 0)"), "{}", m);
         let m = msg(compile_one("A5", full(), None));
         assert!(m.contains("Array field has non-constant count but no expression program was provided (field index 0)"), "{}", m);
+    });
+}
+
+// ---------------------------------------------------------------------------
+// BL-07d：删除收口——duck typing / 类名臂不再接受；StructRef 仅按 MRO 识别
+// ---------------------------------------------------------------------------
+
+#[test]
+fn d07_duck_typed_adapter_without_id_is_rejected() {
+    // 兼容变化（BL-07d）：无 __constructor_id__ 的 _decode/_encode 对象不再被当作 Adapter。
+    with_py(|py| {
+        let cls = make_dummy_class(py, "Duck");
+        let duck = py
+            .eval_bound(
+                "type('Duck', (), {'__init__': lambda self, subcon: setattr(self, 'subcon', subcon), '_decode': lambda self, o, c: o, '_encode': lambda self, o, c: o})(None)",
+                None,
+                None,
+            )
+            .unwrap();
+        let err = compile_schema(
+            py,
+            &cls,
+            vec!["a".to_string()],
+            vec![duck.unbind()],
+            None,
+            None,
+            false,
+        )
+        .err()
+        .unwrap();
+        assert!(err.to_string().contains("未知的字段描述符类型"), "{}", err);
+    });
+}
+
+#[test]
+fn d07_class_with_compiled_attr_but_not_structmixin_is_rejected() {
+    // 仅带 `_construct_compiled` 的无关类不再是 Struct 引用。
+    with_py(|py| {
+        let cls = make_dummy_class(py, "Outer");
+        let not_struct = py
+            .eval_bound(
+                "type('NotStruct', (), {'_construct_compiled': None})",
+                None,
+                None,
+            )
+            .unwrap();
+        let err = compile_schema(
+            py,
+            &cls,
+            vec!["x".to_string()],
+            vec![not_struct.unbind()],
+            None,
+            None,
+            false,
+        )
+        .err()
+        .unwrap();
+        assert!(err.to_string().contains("未知的字段描述符类型"), "{}", err);
+    });
+}
+
+#[test]
+fn d07_collect_local_names_ignores_unrelated_renamed_and_module_names() {
+    with_py(|py| {
+        let subcons = py
+            .eval_bound(
+                concat!(
+                    "[\n",
+                    "    type('Renamed', (), {'__module__': 'neoconstruct._descriptors', 'name': 'evil'})(),\n",
+                    "    type('User', (), {'name': 'user'})(),\n",
+                    "]\n",
+                ),
+                None,
+                None,
+            )
+            .unwrap();
+        let names = collect_local_names(subcons.downcast::<pyo3::types::PyList>().unwrap());
+        assert!(names.is_empty(), "{:?}", names);
+    });
+}
+
+#[test]
+fn d07_spoofed_structmixin_name_and_module_is_rejected() {
+    // 名称/模块 spoof（`__name__`/`__module__` 伪装成 StructMixin / neoconstruct.*）不再被识别为 Struct 引用。
+    with_py(|py| {
+        let cls = make_dummy_class(py, "Outer");
+        let spoof = py
+            .eval_bound(
+                "type('Fake', (), {'__module__': 'neoconstruct._mixin', '_construct_compiled': None, '__name__': 'StructMixin'})",
+                None,
+                None,
+            )
+            .unwrap();
+        let err = compile_schema(
+            py,
+            &cls,
+            vec!["x".to_string()],
+            vec![spoof.unbind()],
+            None,
+            None,
+            false,
+        )
+        .err()
+        .unwrap();
+        assert!(err.to_string().contains("未知的字段描述符类型"), "{}", err);
+        // 真实基类对象身份：StructMixin/BitStructMixin 子类仍被识别（注入基类桩后）。
+        let _ = structmixin_test_base(py);
+        let bases = structmixin_test_bases(py).unwrap();
+        assert!(!bases.0.is(&bases.1));
+        let bit = make_structmixin_like_class(py, "BitLike");
+        assert!(is_structmixin_subclass(&bit));
     });
 }

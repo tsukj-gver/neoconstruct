@@ -397,3 +397,18 @@ pub fn build_named_tuple(
 ) -> Result<BuiltNode, ConstructError> {
     via_nf(c, i, build_named_tuple_node, Node::NamedTuple, instance())
 }
+
+/// `struct.renamed`：`Renamed(name, subcon)` 包装器——编译 subcon 子槽位并**透传节点与值策略**
+///（内层 Const/Default/Rebuild/Computed/Tell 等的策略原样传播，单一源，不用 `classify`）。
+/// 局部名由包装器 Union/Sequence/FocusedSeq 经 `collect_local_names` 读取。
+pub fn build_renamed(
+    c: &mut Compiler<'_>,
+    i: &DescriptorInput<'_, '_>,
+) -> Result<BuiltNode, ConstructError> {
+    let sub_desc = required_attr(c, i.desc, "Renamed", "subcon")?;
+    let (node, value) = (c.compile_child_meta)(c, &sub_desc, false)?;
+    Ok(BuiltNode {
+        node,
+        meta: NodeMeta { value },
+    })
+}

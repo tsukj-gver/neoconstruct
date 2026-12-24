@@ -1341,6 +1341,31 @@ const TERMINATED: ConstructorEntry = no_params(
     super::family_c4::build_terminated,
 );
 
+/// `struct.renamed`：`Renamed(name, subcon)` 局部名包装器（name 静态 + subcon 子槽位）；
+/// 仅作为 Union/Sequence/FocusedSeq 成员或字段包装使用，builder 透传 subcon 节点。
+const RENAMED: ConstructorEntry = entry(
+    "struct.renamed",
+    Family::Struct,
+    &[
+        ParamSpec {
+            name: "name",
+            kind: ParamKind::Static,
+            required: true,
+        },
+        ParamSpec {
+            name: "subcon",
+            kind: ParamKind::Child,
+            required: true,
+        },
+    ],
+    &[],
+    &[ChildSlotSpec {
+        attr: "subcon",
+        shape: ChildShape::Single,
+    }],
+    super::family_c4::build_renamed,
+);
+
 /// 全量注册表（**必须**按 `ConstructorId.as_str()` 字典序排列，`lookup` 依赖此不变量）。
 pub static REGISTRY: &[ConstructorEntry] = &[
     ADAPTER,
@@ -1385,6 +1410,7 @@ pub static REGISTRY: &[ConstructorEntry] = &[
     PADDED_STRING,
     PASCAL_STRING,
     NAMED_TUPLE,
+    RENAMED,
     SEQUENCE,
     UNION,
     ALIGNED,
@@ -1825,13 +1851,13 @@ mod tests {
         );
         // 生产 lookup/all 不受影响。
         assert!(lookup("wrappers.custom").is_none());
-        assert_eq!(all().len(), 59);
+        assert_eq!(all().len(), 60);
         // lookup_with / all_with 看见 overlay；同 ID 覆盖以 overlay 为准。
         assert!(lookup_with(Some(&overlay), "wrappers.custom").is_some());
         assert!(lookup_with(Some(&overlay), "primitive.bytes").is_some());
         assert!(lookup_with(None, "wrappers.custom").is_none());
         let all_o = all_with(Some(&overlay));
-        assert_eq!(all_o.len(), 60);
+        assert_eq!(all_o.len(), 61);
         check_entries(all_o).expect("overlay entries consistent");
         overlay.insert(
             "primitive.bytes",

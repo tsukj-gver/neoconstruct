@@ -16,70 +16,6 @@ import pytest
 import neoconstruct
 from neoconstruct import _constructors as C
 
-# 旧分派路径的描述符类型名 → 注册表 ID（影子对账表；对应旧分支已删除，07d 删除本表）。
-SHADOW_NAME_TO_ID = {
-    "FormatFieldDescriptor": "primitive.format_field",  # 原 pyclass extract 分支（已删）
-    "BytesDescriptor": "primitive.bytes",  # 原 pyclass extract 分支（已删）
-    "ArrayDescriptor": "arrays.array",  # 原类名 match 臂（已删）
-    "BitsIntegerDescriptor": "primitive.bits_integer",  # 07c-1
-    "BytesIntegerDescriptor": "primitive.bytes_integer",  # 07c-1（pyclass extract，已删）
-    "GreedyBytesDescriptor": "primitive.greedy_bytes",  # 07c-1（pyclass extract，已删）
-    "VarIntDescriptor": "primitive.varint",  # 07c-1
-    "ZigZagDescriptor": "primitive.zigzag",  # 07c-1
-    "CStringDescriptor": "strings.cstring",  # 07c-1
-    "GreedyStringDescriptor": "strings.greedy_string",  # 07c-1
-    "PaddedStringDescriptor": "strings.padded_string",  # 07c-1
-    "PascalStringDescriptor": "strings.pascal_string",  # 07c-1
-    "NullTerminatedDescriptor": "strings.null_terminated",  # 07c-1
-    "NullStrippedDescriptor": "strings.null_stripped",  # 07c-1
-    "GreedyRangeDescriptor": "arrays.greedy_range",  # 07c-2
-    "PrefixedArrayDescriptor": "arrays.prefixed_array",  # 07c-2
-    "IndexDescriptor": "arrays.index",  # 07c-2
-    "ElementDescriptor": "arrays.element",  # 07c-2
-    "RepeatUntilDescriptor": "arrays.repeat_until",  # 07c-2
-    "StopIfDescriptor": "arrays.stop_if",  # 07c-2
-    "SeekDescriptor": "streams.seek",  # 07c-2
-    "PointerDescriptor": "streams.pointer",  # 07c-2
-    "PrefixedDescriptor": "streams.prefixed",  # 07c-2
-    "BitwiseDescriptor": "wrappers.bitwise",  # 07c-3
-    "BytewiseDescriptor": "wrappers.bytewise",  # 07c-3
-    "BitsSwappedDescriptor": "wrappers.bits_swapped",  # 07c-3
-    "ByteSwappedDescriptor": "wrappers.byte_swapped",  # 07c-3
-    "PaddingDescriptor": "wrappers.padding",  # 07c-3
-    "SubconstructDescriptor": "wrappers.subconstruct",  # 07c-3
-    "PeekDescriptor": "wrappers.peek",  # 07c-3
-    "RawCopyDescriptor": "wrappers.raw_copy",  # 07c-3
-    "RebuildDescriptor": "wrappers.rebuild",  # 07c-3
-    "PassDescriptor": "wrappers.pass",  # 07c-3
-    "AlignedDescriptor": "wrappers.aligned",  # 07c-3
-    "HexDescriptor": "wrappers.hex",  # 07c-3
-    "HexDumpDescriptor": "wrappers.hex_dump",  # 07c-3
-    "ProcessXorDescriptor": "wrappers.process_xor",  # 07c-3
-    "ProcessRotateLeftDescriptor": "wrappers.process_rotate_left",  # 07c-3
-    "IfThenElseDescriptor": "conditional.if_then_else",  # 07c-4
-    "SwitchDescriptor": "conditional.switch",  # 07c-4
-    "SelectDescriptor": "conditional.select",  # 07c-4
-    "FocusedSeqDescriptor": "conditional.focused_seq",  # 07c-4
-    "AdapterDescriptor": "adapter.callback",  # 07c-4
-    "EnumDescriptor": "lookup.enum",  # 07c-4
-    "FlagsEnumDescriptor": "lookup.flags_enum",  # 07c-4
-    "MappingDescriptor": "lookup.mapping",  # 07c-4
-    "OneOfDescriptor": "lookup.one_of",  # 07c-4
-    "NoneOfDescriptor": "lookup.none_of",  # 07c-4
-    "UnionDescriptor": "struct.union",  # 07c-4
-    "SequenceDescriptor": "struct.sequence",  # 07c-4
-    "NamedTupleDescriptor": "struct.named_tuple",  # 07c-4
-    "ConstDescriptor": "readonly.const",  # 07c-4
-    "DefaultDescriptor": "readonly.default",  # 07c-4
-    "CheckDescriptor": "readonly.check",  # 07c-4
-    "TerminatedDescriptor": "readonly.terminated",  # 07c-4
-    "ProbeDescriptor": "readonly.probe",  # 07c-4
-    "ChecksumDescriptor": "readonly.checksum",  # 07c-4
-    "TellDescriptor": "readonly.tell",  # 07c-4（_mixin）
-    "ComputedDescriptor": "readonly.computed",  # 07c-4（_mixin）
-}
-
-# BL-07a 已声明 ID 的公开描述符类（按名排序）。
 DECLARED = [
     "AdapterDescriptor", "AlignedDescriptor", "ArrayDescriptor", "BitsIntegerDescriptor",
     "BitsSwappedDescriptor", "BitwiseDescriptor", "ByteSwappedDescriptor", "BytesDescriptor",
@@ -110,8 +46,7 @@ def _public_descriptor_classes():
 
 def test_constructor_ids_sorted_unique_and_match_registry():
     ids = C.constructor_ids()
-    assert list(ids) == sorted(ids) and len(set(ids)) == len(ids)
-    assert set(ids) == set(SHADOW_NAME_TO_ID.values())
+    assert list(ids) == sorted(ids) and len(set(ids)) == len(ids) and len(ids) == 60  # 59 构造器 + struct.renamed
     for i in ids:
         assert i.count(".") == 1 and i.split(".")[0] in {
             "primitive", "strings", "arrays", "streams", "wrappers", "lookup",
@@ -124,7 +59,7 @@ def test_bidirectional_coverage_between_python_ids_and_registry():
     with_id = {name: cls.__constructor_id__ for name, cls in classes if hasattr(cls, "__constructor_id__")}
     assert sorted(with_id) == sorted(set(DECLARED)) and len(with_id) == 57
     assert set(with_id.values()) <= set(C.constructor_ids())
-    assert set(C.constructor_ids()) - set(with_id.values()) == {"readonly.tell", "readonly.computed"}
+    assert set(C.constructor_ids()) - set(with_id.values()) == {"readonly.tell", "readonly.computed", "struct.renamed"}
     # 无未知 ID：每个 Python 侧 ID 都能在注册表查到。
     for name, cid in with_id.items():
         assert C.spec_of(dict(classes)[name]).id == cid
@@ -148,7 +83,9 @@ def test_spec_view_schema_is_fixed_shape():
 def _cls_by_id(cid):
     from neoconstruct._mixin import ComputedDescriptor, TellDescriptor
 
-    extra = {"readonly.tell": TellDescriptor, "readonly.computed": ComputedDescriptor}
+    from neoconstruct import Renamed
+
+    extra = {"readonly.tell": TellDescriptor, "readonly.computed": ComputedDescriptor, "struct.renamed": Renamed}
     if cid in extra:
         return extra[cid]
     for name, cls in _public_descriptor_classes():
@@ -184,17 +121,6 @@ def test_pilot_specs_match_python_collector_rules():
         items: Any = field(neoconstruct.Array(count, Byte))
 
     assert list(neoconstruct.Array(dict(H._cached_descriptors)["count"], Byte)._expr_params) == ["count"]
-
-
-def test_shadow_reconciliation_old_dispatch_names_match_ids():
-    """【07d 删除项】影子表仅用于测试对账；07d 清理旧分派残余时一并删除本表与本测试。"""
-    from neoconstruct._mixin import ComputedDescriptor, TellDescriptor
-
-    for type_name, cid in SHADOW_NAME_TO_ID.items():
-        cls = {"TellDescriptor": TellDescriptor, "ComputedDescriptor": ComputedDescriptor}.get(type_name) or getattr(neoconstruct, type_name)
-        assert cls.__name__ == type_name
-        assert cls.__constructor_id__ == cid
-        assert cid in C.constructor_ids()
 
 
 def test_id_is_class_level_and_factory_results_resolve():
@@ -309,7 +235,7 @@ def test_instance_attribute_cannot_override_class_id():
 def test_no_builder_placeholder_set_is_explicit():
     """Rust 单测 no_builder_is_only_an_07a_placeholder 守护：07b 切分派时必须翻转。"""
     # Python 侧只能观察 ID 集合；占位集合在 Rust 测试中显式列出。
-    assert len(C.constructor_ids()) == 59
+    assert len(C.constructor_ids()) == 60
 
 
 # ---------------------------------------------------------------------------
@@ -991,3 +917,185 @@ def test_07c4_optional_params_compile_and_behave():
     assert hh.n == 7 and hh.build() == b"IHDR\x07"
     with pytest.raises(neoconstruct.ConstError):
         H.parse(b"XXXX\x07")
+
+
+# ---------------------------------------------------------------------------
+# BL-07d：删除收口（兼容变化登记）
+# ---------------------------------------------------------------------------
+
+
+def test_07d_adapter_subclass_by_id_still_compiles_and_duck_typed_is_rejected():
+    """兼容变化：无 __constructor_id__ 的 _decode/_encode 对象不再被当作 Adapter（07c-4 前经 duck typing 接受）。"""
+    from dataclasses import dataclass
+    from typing import Any
+
+    from neoconstruct import Adapter, Byte, CompilationError, StructMixin, field
+
+    class AddOne(Adapter):
+        def _decode(self, obj, ctx, path):
+            return obj + 1
+
+        def _encode(self, obj, ctx, path):
+            return obj - 1
+
+    @dataclass
+    class P(StructMixin):
+        a: int = field(AddOne(Byte))
+
+    assert P.parse(b"\x06").a == 7 and P(a=7).build() == b"\x06"
+
+    class DuckAdapter:  # 非 Adapter 子类：07d 起编译错误（不再 duck typing）
+        def __init__(self, subcon):
+            self.subcon = subcon
+
+        def _decode(self, obj, ctx):
+            return obj
+
+        def _encode(self, obj, ctx):
+            return obj
+
+    with pytest.raises(CompilationError, match="未知的字段描述符类型"):
+
+        @dataclass
+        class Q(StructMixin):
+            a: Any = field(DuckAdapter(Byte))
+
+
+def test_07d_struct_ref_only_by_mro_and_renamed_by_id():
+    from dataclasses import dataclass
+    from typing import Any
+
+    from neoconstruct import Byte, CompilationError, Renamed, Sequence, StructMixin, Union, field
+
+    # 正例：StructMixin 子类引用。
+    @dataclass
+    class Inner(StructMixin):
+        x: int = field(Byte)
+
+    @dataclass
+    class Outer(StructMixin):
+        i: Any = field(Inner)
+
+    assert Outer.parse(b"\x03").i.x == 3
+
+    # 负例：仅带 _construct_compiled 属性的无关类不再是 Struct 引用。
+    class NotStruct:
+        _construct_compiled = None
+
+    with pytest.raises(CompilationError, match="未知的字段描述符类型"):
+
+        @dataclass
+        class Bad(StructMixin):
+            n: Any = field(NotStruct)
+
+    # Renamed 按 ID：局部名包装仍可见；用户无关同名类不被读取 name。
+    assert C.spec_of(Renamed).id == "struct.renamed"
+
+    @dataclass
+    class S(StructMixin):
+        u: Any = field(Union(0, Renamed("a", Byte)))
+
+    assert S.parse(b"\x05").u["a"] == 5
+
+    class Renamed:  # noqa: F811 - 用户恰好命名为 Renamed 的无关类
+        def __init__(self):
+            self.name = "evil"
+
+    with pytest.raises(CompilationError):
+
+        @dataclass
+        class T(StructMixin):
+            u: Any = field(Union(0, Renamed()))
+
+
+# ---------------------------------------------------------------------------
+# BL-07d 复审补项：Renamed 值策略传播 / StructRef 身份 / locals 收紧 / 07e 登记项
+# ---------------------------------------------------------------------------
+#
+# 07e 文档登记项（docs 由 07e 更新）：
+#   1. 兼容变化：无 ``__constructor_id__`` 的 ``_decode``/``_encode`` 对象（非 ``Adapter`` 子类）不再被编译，
+#      改报 ``CompilationError("未知的字段描述符类型: …")``；用户须继承 ``neoconstruct.Adapter``。
+#   2. 兼容变化：StructMixin 类引用仅按真实 ``StructMixin``/``BitStructMixin`` 类型身份识别；仅带
+#      ``_construct_compiled`` 或伪装 ``__name__``/``__module__`` 的类不再被当作 Struct 引用。
+#   3. Renamed/局部名：仅 ``struct.renamed`` 与无 ``__getattr__`` 的已注册构造器会被读取 ``name``。
+#   4. 例外（BL-09 09b 删除）：``SequenceField::new_*`` 仍用 ``ValueKind::classify`` 推导成员值策略。
+
+
+def test_07d_renamed_propagates_inner_value_policy():
+    from dataclasses import dataclass
+    from typing import Any
+
+    from neoconstruct import Byte, Const, Default, Renamed, StructMixin, field
+
+    @dataclass
+    class P(StructMixin):
+        a: int = field(Renamed("a", Default(Byte, 7)))
+        b: bytes = field(Renamed("b", Const(9, Byte)))
+        c: int = field(Byte)
+
+    # Default 策略传播：省略 a 时实例化默认值 7；Const 策略传播：省略 b 时取常量 9（build 写 9）。
+    p = P(c=1)
+    assert p.a == 7 and p.b == 9
+    assert P.parse(bytes([7, 9, 1])) == P(a=7, b=9, c=1)
+    assert p.build() == bytes([7, 9, 1])
+
+
+def test_07d_struct_ref_identity_positive_and_spoof_negative():
+    from dataclasses import dataclass
+    from typing import Any
+
+    # 注：`AlignedStruct` 是工厂函数（非 Mixin 类）；Mixin 根类仅 StructMixin / BitStructMixin。
+    from neoconstruct import BitStructMixin, Byte, CompilationError, Nibble, StructMixin, field
+
+    @dataclass
+    class A(StructMixin):
+        x: int = field(Byte)
+
+    @dataclass
+    class B(BitStructMixin):
+        y: int = field(Nibble())
+        z: int = field(Nibble())
+
+    @dataclass
+    class Outer(StructMixin):
+        a: Any = field(A)
+        b: Any = field(B)
+
+    pkt = Outer.parse(bytes([0x10, 0x12]))
+    assert pkt.a.x == 0x10 and (pkt.b.y, pkt.b.z) == (1, 2)
+    assert Outer(a=A(x=0x10), b=B(y=1, z=2)).build() == bytes([0x10, 0x12])
+
+    # spoof：__name__/__module__ 伪装成 StructMixin → 不再被识别。
+    Spoof = type("StructMixin", (), {"__module__": "neoconstruct._mixin", "_construct_compiled": None})
+    with pytest.raises(CompilationError, match="未知的字段描述符类型"):
+
+        @dataclass
+        class Bad(StructMixin):
+            s: Any = field(Spoof)
+
+
+def test_07d_local_names_do_not_trigger_user_getattr():
+    from dataclasses import dataclass
+    from typing import Any
+
+    from neoconstruct import Byte, Renamed, StructMixin, Union, field
+    from neoconstruct._descriptors import Renamed as RenamedCls
+
+    calls = []
+
+    class Spy(RenamedCls):  # 已注册构造器子类定义 __getattr__：collect_local_names 不得触发
+        def __getattr__(self, item):
+            calls.append(item)
+            raise AttributeError(item)
+
+    spy = Spy.__new__(Spy)
+    spy.name = "ok"
+    spy.subcon = Byte
+
+    @dataclass
+    class U(StructMixin):
+        u: Any = field(Union(0, Renamed("a", Byte), spy))
+
+    assert "a" in U.parse(b"\x05").u
+    # Python 侧收集器会探测 _expr_params 等协议属性（既有行为）；Rust collect_local_names 不得触发 `name`。
+    assert "name" not in calls

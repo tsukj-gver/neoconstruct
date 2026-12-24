@@ -52,6 +52,14 @@ pub struct BuiltNode {
 pub type CompileChildFn =
     for<'b> fn(&mut Compiler<'_>, &'b Bound<'b, PyAny>, bool) -> Result<Node, ConstructError>;
 
+/// 子槽位递归编译并返回 `(Node, ValueKind)`（值策略单一源；需要传播内层策略的 builder 使用）。
+pub type CompileChildMetaFn =
+    for<'b> fn(
+        &mut Compiler<'_>,
+        &'b Bound<'b, PyAny>,
+        bool,
+    ) -> Result<(Node, crate::nodes::struct_node::ValueKind), ConstructError>;
+
 // 测试专用注册表 overlay 的编译期接线（AC-DESC-11）：`with_overlay` 作用域内，所有
 // `lookup_with` / `Compiler.overlay` 看见该 overlay；生产路径恒 `None`（无 mutable registry）。
 // 用 thread_local 而非给 ~60 个递归调用点透传新参数；只在编译期读取。
@@ -83,6 +91,7 @@ pub struct Compiler<'a> {
     pub field_names: &'a [String],
     pub bitwise: bool,
     pub compile_child: CompileChildFn,
+    pub compile_child_meta: CompileChildMetaFn,
 }
 
 /// builder 输入：描述符对象引用（07b 起按 spec 的 params/children 读取属性）。

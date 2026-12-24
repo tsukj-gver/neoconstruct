@@ -3618,6 +3618,8 @@ class Renamed:
     :param name: 字段名（str）。
     :param subcon: 被包装的子构造器。
     """
+    #: BL-07d：构造器 ID（Rust 注册表 ``struct.renamed`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "struct.renamed"
 
     __slots__ = ("name", "subcon")
 

@@ -137,6 +137,9 @@ class Adapter:
     ``Node::AdapterCallback``；用户子类无需改 ``__name__``。详见
     :class:`AdapterDescriptor`。
     """
+    #: BL-07c-4/07d：构造器 ID（Rust 注册表 ``adapter.callback`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 放在用户面根类 ``Adapter`` 上：SymmetricAdapter / Validator / AdapterDescriptor 及所有用户子类经 MRO 继承。
+    __constructor_id__ = "adapter.callback"
 
     def __init__(self, subcon):
         """初始化 Adapter。
@@ -323,8 +326,6 @@ class Validator(SymmetricAdapter):
 
 
 class AdapterDescriptor(Adapter):
-    #: BL-07c-4：构造器 ID（Rust 注册表 ``adapter.callback`` 的唯一事实源派生视图；分派只看此 ID）。
-    __constructor_id__ = "adapter.callback"
     """Adapter 的显式类型名标识（``AdapterDescriptor``）。
 
     ``compile_schema`` 识别 Adapter 的两条路径（``src/compile/mod.rs``）：
