@@ -486,7 +486,7 @@ class TestExtractAndCompileExprs:
     def test_descriptor_without_expr_params_returns_empty(self):
         """无 ``_expr_params`` 属性的描述符 → 空 dict。"""
         # Int8ub 是 FormatFieldDescriptor，没有 _expr_params
-        result, repeat_untils = _extract_and_compile_exprs(Int8ub, {}, "test")
+        result, repeat_untils, _sites = _extract_and_compile_exprs(Int8ub, {}, "test")
         assert result == {}
         assert repeat_untils == []
 
@@ -497,13 +497,13 @@ class TestExtractAndCompileExprs:
         字段从 Required 变成表达式派生 Optional（FR-EXPR-13）。
         """
         desc = _MockExprParamsDescriptor({"length": 4})
-        result, _ = _extract_and_compile_exprs(desc, {}, "test")
+        result, _, _sites = _extract_and_compile_exprs(desc, {}, "test")
         assert result == {}
 
     def test_expr_cond_int_constant_is_compiled_as_const(self):
         """条件参数 ``cond`` 的 int 常量按表达式 Const 编译（Rust 只把 bool 当静态）。"""
         desc = _MockExprParamsDescriptor({"cond": 1})
-        result, _ = _extract_and_compile_exprs(desc, {}, "test")
+        result, _, _sites = _extract_and_compile_exprs(desc, {}, "test")
         assert result == {"cond": [("const", 1)]}
 
     def test_descriptor_with_int_constant_zero(self):
@@ -513,13 +513,13 @@ class TestExtractAndCompileExprs:
         表达式参数（不属于 DEC-13 的静态参数）。
         """
         desc = _MockExprParamsDescriptor({"func": 0})
-        result, _ = _extract_and_compile_exprs(desc, {}, "test")
+        result, _, _sites = _extract_and_compile_exprs(desc, {}, "test")
         assert result == {"func": [("const", 0)]}
 
     def test_descriptor_with_negative_int_constant(self):
         """表达式型参数 ``value`` 的负 int 常量编译为 ``[("const", N)]``。"""
         desc = _MockExprParamsDescriptor({"value": -1})
-        result, _ = _extract_and_compile_exprs(desc, {}, "test")
+        result, _, _sites = _extract_and_compile_exprs(desc, {}, "test")
         assert result == {"value": [("const", -1)]}
 
     def test_descriptor_with_non_int_constant_returns_empty(self):
@@ -528,7 +528,7 @@ class TestExtractAndCompileExprs:
         与 int 不同，bytes/str 常量由 Rust 侧直接从描述符读取（如 ConstDescriptor.value）。
         """
         desc = _MockExprParamsDescriptor({"value": b"abc"})
-        result, _ = _extract_and_compile_exprs(desc, {}, "test")
+        result, _, _sites = _extract_and_compile_exprs(desc, {}, "test")
         assert result == {}
 
     def test_descriptor_with_field_ref_param(self):
@@ -536,7 +536,7 @@ class TestExtractAndCompileExprs:
         a = field(Int8ub)
         idx_map = {id(a): 0}
         desc = _MockExprParamsDescriptor({"length": a})
-        result, _ = _extract_and_compile_exprs(desc, idx_map, "test")
+        result, _, _sites = _extract_and_compile_exprs(desc, idx_map, "test")
         assert result == {"length": [("getint", 0)]}
 
     def test_descriptor_with_expr_ref_param(self):
@@ -545,7 +545,7 @@ class TestExtractAndCompileExprs:
         b = field(Int8ub)
         idx_map = {id(a): 0, id(b): 1}
         desc = _MockExprParamsDescriptor({"length": a + b})
-        result, _ = _extract_and_compile_exprs(desc, idx_map, "test")
+        result, _, _sites = _extract_and_compile_exprs(desc, idx_map, "test")
         assert result == {"length": [("getint", 0), ("getint", 1), ("add",)]}
 
     def test_descriptor_with_mixed_params(self):
@@ -556,7 +556,7 @@ class TestExtractAndCompileExprs:
             "length": a,
             "padding": 4,  # 静态参数上的 int 常量 → 不编译（DEC-13）
         })
-        result, _ = _extract_and_compile_exprs(desc, idx_map, "test")
+        result, _, _sites = _extract_and_compile_exprs(desc, idx_map, "test")
         assert result == {"length": [("getint", 0)]}
 
     def test_descriptor_with_multiple_expr_params(self):
@@ -568,7 +568,7 @@ class TestExtractAndCompileExprs:
             "length": a,
             "condfunc": a > b,
         })
-        result, _ = _extract_and_compile_exprs(desc, idx_map, "test")
+        result, _, _sites = _extract_and_compile_exprs(desc, idx_map, "test")
         assert "length" in result
         assert "condfunc" in result
         assert result["length"] == [("getint", 0)]
@@ -577,7 +577,7 @@ class TestExtractAndCompileExprs:
     def test_empty_expr_params_dict(self):
         """``_expr_params`` 为空 dict → 返回空 dict。"""
         desc = _MockExprParamsDescriptor({})
-        result, _ = _extract_and_compile_exprs(desc, {}, "test")
+        result, _, _sites = _extract_and_compile_exprs(desc, {}, "test")
         assert result == {}
 
 
@@ -598,7 +598,7 @@ class TestNestedExprCollection:
         idx_map = {id(a): 0}
         inner = _MockExprParamsDescriptor({"key": a})
         wrapper = _MockSubconWrapperDescriptor(inner)
-        result, repeat_untils = _extract_and_compile_exprs(wrapper, idx_map, "w")
+        result, repeat_untils, _sites = _extract_and_compile_exprs(wrapper, idx_map, "w")
         assert result == {"key": [("getint", 0)]}
         assert repeat_untils == []
 
@@ -610,7 +610,7 @@ class TestNestedExprCollection:
             {1: _MockExprParamsDescriptor({"length": a})},
             _MockExprParamsDescriptor({"func": a}),
         )
-        result, _ = _extract_and_compile_exprs(switch_like, idx_map, "w")
+        result, _, _sites = _extract_and_compile_exprs(switch_like, idx_map, "w")
         assert result == {
             "length": [("getint", 0)],
             "func": [("getint", 0)],
@@ -624,7 +624,7 @@ class TestNestedExprCollection:
         wrapper = _MockSubconWrapperDescriptor(
             _MockSubconWrapperDescriptor(_MockSubconWrapperDescriptor(inner))
         )
-        result, _ = _extract_and_compile_exprs(wrapper, idx_map, "w")
+        result, _, _sites = _extract_and_compile_exprs(wrapper, idx_map, "w")
         assert result == {"key": [("getint", 0)]}
 
     def test_same_param_same_ops_deduped(self):
@@ -634,21 +634,24 @@ class TestNestedExprCollection:
         left = _MockExprParamsDescriptor({"key": a})
         right = _MockExprParamsDescriptor({"key": a})
         container = _MockSubconsWrapperDescriptor([left, right])
-        result, _ = _extract_and_compile_exprs(container, idx_map, "w")
+        result, _, _sites = _extract_and_compile_exprs(container, idx_map, "w")
         assert result == {"key": [("getint", 0)]}
 
-    def test_same_param_different_ops_raises(self):
-        """冲突：两个同名**不同 ops** 参数 → CompilationError（诚实限制）。"""
+    def test_same_param_different_ops_kept_per_site(self):
+        """BL-08b-1（AC-EXPR-03）：两个同名**不同 ops** 参数不再报错——扁平键保留首个，
+        按站点程序 ``site_programs`` 各自保留（Rust 按消费描述符身份消歧）。"""
         a = field(Int8ub)
         b = field(Int8ub)
         idx_map = {id(a): 0, id(b): 1}
         left = _MockExprParamsDescriptor({"key": a})
         right = _MockExprParamsDescriptor({"key": b})
         container = _MockSubconsWrapperDescriptor([left, right])
-        with pytest.raises(CompilationError) as exc_info:
-            _extract_and_compile_exprs(container, idx_map, "w")
-        assert "同名表达式参数" in str(exc_info.value)
-        assert "'key'" in str(exc_info.value)
+        result, _, sites = _extract_and_compile_exprs(container, idx_map, "w")
+        assert result == {"key": [("getint", 0)]}
+        assert [(s[0], s[1], s[2]) for s in sites] == [
+            (left, "key", [("getint", 0)]),
+            (right, "key", [("getint", 1)]),
+        ]
 
     def test_leaf_values_in_slots_skipped(self):
         """槽位值是常量叶子（int/str/bytes/None/list-of-int）→ 安全跳过。"""
@@ -656,7 +659,7 @@ class TestNestedExprCollection:
             {1: 2, 3: "x"},  # cases 值是常量
             b"\x00",  # default 是 bytes
         )
-        result, _ = _extract_and_compile_exprs(desc, {}, "w")
+        result, _, _sites = _extract_and_compile_exprs(desc, {}, "w")
         assert result == {}
 
     def test_field_descriptor_in_slot_not_traversed(self):
@@ -665,7 +668,7 @@ class TestNestedExprCollection:
         # wrapper.default 碰巧是 _FieldDescriptor（防御性场景）：
         # 不收集、不遍历其 .subcon/.default 槽位、不崩溃。
         wrapper = _MockSwitchLikeDescriptor({}, a)
-        result, _ = _extract_and_compile_exprs(wrapper, {id(a): 0}, "w")
+        result, _, _sites = _extract_and_compile_exprs(wrapper, {id(a): 0}, "w")
         assert result == {}
 
     def test_class_object_not_traversed(self):
@@ -674,7 +677,7 @@ class TestNestedExprCollection:
         class Inner:
             pass
 
-        result, repeat_untils = _extract_and_compile_exprs(Inner, {}, "w")
+        result, repeat_untils, _sites = _extract_and_compile_exprs(Inner, {}, "w")
         assert result == {}
         assert repeat_untils == []
 
@@ -685,7 +688,7 @@ class TestNestedExprCollection:
             def __init__(self):
                 self.subcon = self  # 自引用
 
-        result, _ = _extract_and_compile_exprs(_Cyclic(), {}, "w")
+        result, _, _sites = _extract_and_compile_exprs(_Cyclic(), {}, "w")
         assert result == {}
 
 
@@ -704,7 +707,7 @@ class TestCompileExpressions:
             ("b", field(Int8ub)),
         ]
         idx_map = {id(d): i for i, (_, d) in enumerate(descriptors)}
-        result = _compile_expressions(descriptors, idx_map)
+        result, _sites = _compile_expressions(descriptors, idx_map)
         assert result == {}
 
     def test_single_field_with_expression(self):
@@ -714,7 +717,7 @@ class TestCompileExpressions:
         b = _FieldDescriptor(_MockExprParamsDescriptor({"length": a}))
         descriptors = [("a", a), ("b", b)]
         idx_map = {id(d): i for i, (_, d) in enumerate(descriptors)}
-        result = _compile_expressions(descriptors, idx_map)
+        result, _sites = _compile_expressions(descriptors, idx_map)
         assert 1 in result
         assert result[1] == {"length": [("getint", 0)]}
 
@@ -727,7 +730,7 @@ class TestCompileExpressions:
         d = _FieldDescriptor(_MockExprParamsDescriptor({"length": a + b}))
         descriptors = [("a", a), ("b", b), ("c", c), ("d", d)]
         idx_map = {id(d): i for i, (_, d) in enumerate(descriptors)}
-        result = _compile_expressions(descriptors, idx_map)
+        result, _sites = _compile_expressions(descriptors, idx_map)
         # c (idx=2) 引用 a (idx=0)
         assert result[2] == {"length": [("getint", 0)]}
         # d (idx=3) 引用 a+b (idx=0,1)

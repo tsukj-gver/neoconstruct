@@ -81,7 +81,7 @@ fn _neoconstruct_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", version())?;
 
     // FFI 入口
-    m.add_function(wrap_pyfunction!(compile::compile_schema, m)?)?;
+    m.add_function(wrap_pyfunction!(compile::compile_schema_py, m)?)?;
 
     // pyclass 注册
     m.add_class::<CompiledSchema>()?;

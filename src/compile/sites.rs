@@ -89,6 +89,9 @@ pub struct SiteTable {
     pub programs: HashMap<SiteKey, ExprProgram>,
     cursor: HashMap<(ConstructorId, &'static str), u16>,
     claimed: HashSet<SiteKey>,
+    /// 08b-1：按**消费描述符对象身份**（指针）+ site_id 直取程序（builder/helper 消费入口；
+    /// 同字段同名多站点由描述符身份消歧）。
+    by_desc: HashMap<(usize, String), ExprProgram>,
 }
 
 impl SiteTable {
@@ -375,19 +378,10 @@ pub fn adapt_legacy_programs(
                 param, field
             )));
         }
-        let needing: Vec<RequiredSite> = cands
+        let needing: Vec<(RequiredSite, &Bound<'_, PyAny>)> = cands
             .iter()
-            .filter(|(r, d)| {
-                // 不需要程序：参数值为精确 bool（恒静态），或精确 int 且站点 int_literal_is_expr == false。
-                d.getattr(r.key.param)
-                    .map(|v| {
-                        !(crate::value_gate::compile_bool(&v).is_ok()
-                            || (crate::value_gate::compile_int(&v).is_ok()
-                                && !r.int_literal_is_expr))
-                    })
-                    .unwrap_or(true)
-            })
-            .map(|(r, _)| *r)
+            .filter(|(r, d)| site_needs_program(r, d))
+            .map(|(r, d)| (*r, *d))
             .collect();
         if needing.is_empty() {
             return Err(compilation(format!(
@@ -406,12 +400,238 @@ pub fn adapt_legacy_programs(
                 field
             )));
         }
-        let req = needing[0];
+        let req = needing[0].0;
+        let needing_desc_ptr = needing[0].1.as_ptr() as usize;
         let ops = crate::compile::parse_expr_ops_from_py(&v)?;
         let prog = load_site_program(&req, &ops, field_index, wo, None)?;
+        table
+            .by_desc
+            .insert((needing_desc_ptr, req.site_id.to_string()), prog.clone());
         table.programs.insert(req.key, prog);
     }
     Ok(table)
+}
+
+/// 08b-1：从 Python 收集器的**按站点**输出 `[(consumer_desc, site_id, ops), …]` 构建 `SiteTable`。
+///
+/// 每条按 `(consumer_desc 对象身份, site_id)` 匹配前序推导的必需站点（无需 Python 侧复刻 ordinal）；
+/// 未知消费者/站点 → `CompilationError`；随后 `load_site_program` 校验。旧扁平 `{param: ops}` 字典
+/// 仍传入（过渡，08c 删除）：其中能被站点表唯一归属的程序用于校验，不能再归属的键报 unknown。
+#[allow(clippy::too_many_arguments)]
+pub fn build_site_table(
+    py: Python<'_>,
+    field: u32,
+    field_index: usize,
+    root: &Bound<'_, PyAny>,
+    site_programs: Option<&Bound<'_, PyAny>>,
+    legacy: Option<&Bound<'_, PyAny>>,
+    wo: &[bool],
+) -> Result<SiteTable, ConstructError> {
+    let pairs = derive_required_sites_with_descs(py, field, root)?;
+    let required: Vec<RequiredSite> = pairs.iter().map(|(r, _)| *r).collect();
+    if required.is_empty() {
+        return Ok(SiteTable::new(field, Vec::new()));
+    }
+    let mut table = SiteTable::new(field, required);
+    if let Some(sp) = site_programs {
+        let list = sp
+            .downcast::<PyList>()
+            .map_err(|_| compilation("site_programs must be a list".to_string()))?;
+        for item in list.iter() {
+            let tup = item.downcast::<PyTuple>().map_err(|_| {
+                compilation(
+                    "site program entry must be a (consumer_desc, site_id, ops) tuple".to_string(),
+                )
+            })?;
+            let consumer = tup
+                .get_item(0)
+                .map_err(|e| compilation(format!("site program entry missing consumer: {}", e)))?;
+            let site_id: String =
+                crate::value_gate::compile_str(&tup.get_item(1).map_err(|e| {
+                    compilation(format!("site program entry missing site_id: {}", e))
+                })?)
+                .map_err(|e| compilation(format!("site program site_id must be str: {}", e)))?;
+            let ops_obj = tup
+                .get_item(2)
+                .map_err(|e| compilation(format!("site program entry missing ops: {}", e)))?;
+            let cptr = consumer.as_ptr() as usize;
+            let matches: Vec<RequiredSite> = pairs
+                .iter()
+                .filter(|(r, d)| d.as_ptr() as usize == cptr && r.site_id == site_id)
+                .map(|(r, _)| *r)
+                .collect();
+            if matches.is_empty() {
+                return Err(compilation(format!(
+                    "unknown site program: no site '{}' on this consumer (field {})",
+                    site_id, field
+                )));
+            }
+            let ops = crate::compile::parse_expr_ops_from_py(&ops_obj)?;
+            // **不变量**：同一描述符实例（同 ptr + site_id）在树中出现多次（Sequence/Select 复用同实例）时，
+            // 各 ordinal 的必需站点共享同一份程序（Python 收集器按 id 去重只发一条；程序来自同一实例的
+            // 同一参数值，恒相同）。programs 对每个 RequiredSite.key 填满，保证 08b-2/08c take_site 不缺。
+            for req in &matches {
+                let prog = load_site_program(req, &ops, field_index, wo, None)?;
+                table
+                    .by_desc
+                    .insert((cptr, req.site_id.to_string()), prog.clone());
+                table.programs.insert(req.key, prog);
+            }
+        }
+    }
+    if let Some(legacy) = legacy {
+        if let Ok(dict) = legacy.downcast::<PyDict>() {
+            for (k, v) in dict.iter() {
+                let param: String = crate::value_gate::compile_str(&k).map_err(|e| {
+                    compilation(format!("expression program key must be str: {}", e))
+                })?;
+                if LEGACY_METADATA_KEYS.contains(&param.as_str()) {
+                    continue;
+                }
+                // 该 site_id 的全部必需站点已由站点表覆盖 → 跳过旧扁平键（08c 删除）。
+                // 旧扁平键归属：沿用 08a 严格规则（0 → unknown；>1 → ambiguous；bool/int_literal_is_expr 纳入判定）。
+                let cands: Vec<(RequiredSite, &Bound<'_, PyAny>)> = pairs
+                    .iter()
+                    .filter(|(r, _)| r.site_id == param)
+                    .map(|(r, d)| (*r, d))
+                    .collect();
+                if cands.is_empty() {
+                    return Err(compilation(format!(
+                        "unknown site program: no site for param '{}' (field {})",
+                        param, field
+                    )));
+                }
+                // 该 site_id 的全部必需站点已由站点表覆盖 → 跳过旧扁平键（08c 删除）。
+                if cands
+                    .iter()
+                    .all(|(r, _)| table.programs.contains_key(&r.key))
+                {
+                    continue;
+                }
+                trace_legacy_fallback(field, &param);
+                let needing: Vec<(RequiredSite, &Bound<'_, PyAny>)> = cands
+                    .iter()
+                    .filter(|(r, d)| site_needs_program(r, d))
+                    .map(|(r, d)| (*r, *d))
+                    .collect();
+                if needing.is_empty() {
+                    return Err(compilation(format!(
+                        "unknown site program: no site for param '{}' needs a program (all {} candidates are static constants) (field {})",
+                        param,
+                        cands.len(),
+                        field
+                    )));
+                }
+                if needing.len() > 1 {
+                    return Err(compilation(format!(
+                        "ambiguous site program: param '{}' has {} required sites needing a program but one legacy program (field {}); \
+                         BL-08b collector emits per-site programs",
+                        param,
+                        needing.len(),
+                        field
+                    )));
+                }
+                let (req, desc) = needing[0];
+                let ops = crate::compile::parse_expr_ops_from_py(&v)?;
+                let prog = load_site_program(&req, &ops, field_index, wo, None)?;
+                table.by_desc.insert(
+                    (desc.as_ptr() as usize, req.site_id.to_string()),
+                    prog.clone(),
+                );
+                table.programs.insert(req.key, prog);
+            }
+        }
+    }
+    Ok(table)
+}
+
+/// 旧扁平键归属判定（08a 规则）：参数值为精确 bool（恒静态），或精确 int 且站点 `int_literal_is_expr == false`
+/// → 不需要程序；否则需要。
+fn site_needs_program(r: &RequiredSite, d: &Bound<'_, PyAny>) -> bool {
+    d.getattr(r.key.param)
+        .map(|v| {
+            !(crate::value_gate::compile_bool(&v).is_ok()
+                || (crate::value_gate::compile_int(&v).is_ok() && !r.int_literal_is_expr))
+        })
+        .unwrap_or(true)
+}
+
+/// 旧扁平回退命中时的诊断（设置 `NEOCONSTRUCT_TRACE_SITES=1` 时输出；08c 删除回退后移除）。
+fn trace_legacy_fallback(field: u32, param: &str) {
+    if std::env::var_os("NEOCONSTRUCT_TRACE_SITES").is_some() {
+        eprintln!(
+            "[sites] field {}: legacy flat program '{}' used (site table did not cover it)",
+            field, param
+        );
+    }
+}
+impl SiteTable {
+    /// 按消费描述符身份 + site_id 直取程序（08b-1 builder/helper 消费入口）。
+    pub fn program_for_desc(&self, desc: &Bound<'_, PyAny>, site_id: &str) -> Option<&ExprProgram> {
+        self.by_desc
+            .get(&(desc.as_ptr() as usize, site_id.to_string()))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 08b-1：编译期"当前字段站点表"（thread_local，避免给 ~30 个递归调用点透传新参数）
+// ---------------------------------------------------------------------------
+
+thread_local! {
+    static FIELD_SITES: std::cell::RefCell<Vec<Option<SiteTable>>> = const { std::cell::RefCell::new(Vec::new()) };
+    static CURRENT_FIELD: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
+
+/// RAII：安装本 schema 的全部字段站点表；**栈式**——保存调用前的表与当前字段索引，Drop 时恢复旧值
+/// （不是清空）。用户 Adapter `__getattribute__` 可在编译中途重入 `compile_schema`（内层类编译），
+/// 内层 guard 退出后外层必须继续使用自己的站点表，不得回退到旧扁平程序。
+pub struct FieldSitesGuard {
+    prev_tables: Vec<Option<SiteTable>>,
+    prev_field: usize,
+}
+
+impl FieldSitesGuard {
+    pub fn install(tables: Vec<Option<SiteTable>>) -> Self {
+        let prev_tables = FIELD_SITES.with(|s| std::mem::replace(&mut *s.borrow_mut(), tables));
+        let prev_field = CURRENT_FIELD.with(|c| c.replace(usize::MAX));
+        Self {
+            prev_tables,
+            prev_field,
+        }
+    }
+}
+
+impl Drop for FieldSitesGuard {
+    fn drop(&mut self) {
+        let prev_tables = std::mem::take(&mut self.prev_tables);
+        FIELD_SITES.with(|s| *s.borrow_mut() = prev_tables);
+        CURRENT_FIELD.with(|c| c.set(self.prev_field));
+    }
+}
+
+/// 当前是否已安装站点表（内层重入编译时为 true）。
+pub fn field_sites_installed() -> bool {
+    !FIELD_SITES.with(|s| s.borrow().is_empty())
+}
+
+/// 设置正在编译的字段索引。
+pub fn set_current_field(idx: usize) {
+    CURRENT_FIELD.with(|c| c.set(idx));
+}
+
+/// 当前字段站点表中按消费描述符身份取程序。
+pub fn current_site_program(desc: &Bound<'_, PyAny>, site_id: &str) -> Option<ExprProgram> {
+    let idx = CURRENT_FIELD.with(|c| c.get());
+    if idx == usize::MAX {
+        return None;
+    }
+    FIELD_SITES.with(|s| {
+        s.borrow()
+            .get(idx)
+            .and_then(|t| t.as_ref())
+            .and_then(|t| t.program_for_desc(desc, site_id))
+            .cloned()
+    })
 }
 
 // ---------------------------------------------------------------------------

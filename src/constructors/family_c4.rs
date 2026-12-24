@@ -76,23 +76,6 @@ where
     })
 }
 
-/// 旧 `(py, desc, field_index, field_names)` 签名 helper 包装（无表达式参数族）。
-fn via_nf<F, T>(
-    c: &Compiler<'_>,
-    i: &DescriptorInput<'_, '_>,
-    f: F,
-    wrap: fn(T) -> Node,
-    meta: NodeMeta,
-) -> Result<BuiltNode, ConstructError>
-where
-    F: FnOnce(Python<'_>, &Bound<'_, PyAny>, usize, &[String]) -> Result<T, ConstructError>,
-{
-    Ok(BuiltNode {
-        node: wrap(f(c.py, i.desc, c.field_index, c.field_names)?),
-        meta,
-    })
-}
-
 // ---------------------------------------------------------------------------
 // readonly / expr
 // ---------------------------------------------------------------------------
@@ -113,10 +96,22 @@ pub fn build_tell(
 /// `expr.computed`：expr 站点（程序键 `func`）。值策略 `Computed(expr)`。
 pub fn build_computed(
     c: &mut Compiler<'_>,
-    _i: &DescriptorInput<'_, '_>,
+    i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
     let py = c.py;
     let field_index = c.field_index;
+    if let Some(program) = crate::compile::sites::current_site_program(i.desc, "func") {
+        // BL-08b-1：按站点程序直取（消费描述符身份 + site_id）。
+        let node = Node::Computed(crate::nodes::computed::ComputedNode::new(program));
+        let value = match &node {
+            Node::Computed(cm) => ValueKind::Computed(Arc::new(cm.expr().clone())),
+            _ => unreachable!(),
+        };
+        return Ok(BuiltNode {
+            node,
+            meta: NodeMeta { value },
+        });
+    }
     let field_exprs = c.expr_programs.get(field_index).and_then(Option::as_ref);
     let field_exprs_dict = match field_exprs {
         Some(d) => d
@@ -346,35 +341,35 @@ pub fn build_enum(
     c: &mut Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
-    via_nf(c, i, build_enum_node, Node::Enum, instance())
+    via(c, i, build_enum_node, Node::Enum, instance())
 }
 
 pub fn build_flags_enum(
     c: &mut Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
-    via_nf(c, i, build_flags_enum_node, Node::FlagsEnum, instance())
+    via(c, i, build_flags_enum_node, Node::FlagsEnum, instance())
 }
 
 pub fn build_mapping(
     c: &mut Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
-    via_nf(c, i, build_mapping_node, Node::Mapping, instance())
+    via(c, i, build_mapping_node, Node::Mapping, instance())
 }
 
 pub fn build_one_of(
     c: &mut Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
-    via_nf(c, i, build_one_of_node, Node::OneOf, instance())
+    via(c, i, build_one_of_node, Node::OneOf, instance())
 }
 
 pub fn build_none_of(
     c: &mut Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
-    via_nf(c, i, build_none_of_node, Node::NoneOf, instance())
+    via(c, i, build_none_of_node, Node::NoneOf, instance())
 }
 
 pub fn build_union(
@@ -395,7 +390,7 @@ pub fn build_named_tuple(
     c: &mut Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
-    via_nf(c, i, build_named_tuple_node, Node::NamedTuple, instance())
+    via(c, i, build_named_tuple_node, Node::NamedTuple, instance())
 }
 
 /// `struct.renamed`：`Renamed(name, subcon)` 包装器——编译 subcon 子槽位并**透传节点与值策略**

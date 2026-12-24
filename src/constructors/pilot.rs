@@ -86,10 +86,15 @@ fn param_attr<'a>(
 /// `StaticOrExprSite` 站点程序：从 `expr_programs[field_index][site.param]` 取 ExprOp 列表。
 fn site_program(
     c: &Compiler<'_>,
+    desc: &Bound<'_, PyAny>,
     spec: &ConstructorSpec,
     site_id: &str,
     msgs: &SiteMessages,
 ) -> Result<ExprProgram, ConstructError> {
+    // BL-08b-1：按站点程序直取（消费描述符身份 + site_id）；无则走旧扁平路径（08c 删除）。
+    if let Some(prog) = crate::compile::sites::current_site_program(desc, site_id) {
+        return Ok(prog);
+    }
     let py = c.py;
     let site = spec
         .expr_sites
@@ -216,7 +221,7 @@ pub fn build_bytes(
             ),
         });
     }
-    let program = site_program(c, spec, "length", &BYTES_SITE_MSGS)?;
+    let program = site_program(c, input.desc, spec, "length", &BYTES_SITE_MSGS)?;
     Ok(BuiltNode {
         node: Node::Bytes(BytesNode::new_expr(program)),
         meta: instance_meta(),
@@ -251,7 +256,13 @@ pub fn build_array(
         }
         CountSource::Const(n as usize)
     } else {
-        CountSource::Expr(site_program(c, spec, "count", &ARRAY_SITE_MSGS)?)
+        CountSource::Expr(site_program(
+            c,
+            input.desc,
+            spec,
+            "count",
+            &ARRAY_SITE_MSGS,
+        )?)
     };
     // 旧语义：`getattr("discard").and_then(compile_bool).unwrap_or(false)`——缺失或非 bool 均为 false。
     let discard: bool = param_attr(c, input.desc, spec, "ArrayDescriptor", "discard")?

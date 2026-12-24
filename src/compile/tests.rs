@@ -4178,3 +4178,169 @@ fn a08_site_type_const_exact_bytes_vs_bytes_subclass() {
         );
     });
 }
+
+#[test]
+fn a08b_build_site_table_from_per_site_programs_disambiguates_same_param() {
+    use crate::compile::sites::{build_site_table, current_site_program};
+    with_py(|py| {
+        // struct.sequence 子槽位 [Bytes(marker), Bytes(marker)]：两个 length 站点，按站点程序各发一份。
+        let g = pyo3::types::PyDict::new_bound(py);
+        py.run_bound(
+            concat!(
+                "class Seq:\n",
+                "    __constructor_id__ = 'struct.sequence'\n",
+                "    __slots__ = ('subcons',)\n",
+                "    def __init__(self, *subcons):\n",
+                "        self.subcons = list(subcons)\n",
+            ),
+            Some(&g),
+            None,
+        )
+        .unwrap();
+        let mk = || {
+            Py::new(py, BytesDescriptor::new(make_non_int_marker(py)))
+                .unwrap()
+                .into_any()
+        };
+        let b1 = mk();
+        let b2 = mk();
+        let seq = g
+            .get_item("Seq")
+            .unwrap()
+            .unwrap()
+            .call1((&b1, &b2))
+            .unwrap();
+        let ns = pyo3::types::PyDict::new_bound(py);
+        ns.set_item("b1", &b1).unwrap();
+        ns.set_item("b2", &b2).unwrap();
+        let sp = py.eval_bound(
+            "[(b1, 'length', [('getint', 0)]), (b2, 'length', [('getint', 0), ('const', 1), ('add',)])]",
+            Some(&ns),
+            None,
+        ).unwrap();
+        let table = build_site_table(py, 1, 1, &seq, Some(&sp), None, &[false]).unwrap();
+        assert_eq!(table.required.len(), 2);
+        assert_eq!(table.programs.len(), 2);
+        let p1 = table.program_for_desc(b1.bind(py), "length").unwrap();
+        let p2 = table.program_for_desc(b2.bind(py), "length").unwrap();
+        assert_eq!(p1.max_stack(), 1);
+        assert_eq!(
+            p2.ops().len(),
+            3,
+            "second site carries its own program (not the first)"
+        );
+        // 未知站点 → 编译期错误。
+        let bad = py
+            .eval_bound("[(b1, 'bogus', [('const', 1)])]", Some(&ns), None)
+            .unwrap();
+        let e = build_site_table(py, 1, 1, &seq, Some(&bad), None, &[false]).unwrap_err();
+        assert!(e.to_string().contains("unknown site program"), "{}", e);
+        // 无当前字段时 current_site_program 为 None。
+        assert!(current_site_program(b1.bind(py), "length").is_none());
+    });
+}
+
+#[test]
+fn a08b_legacy_flat_only_input_is_strict_and_same_instance_fills_all_ordinals() {
+    use crate::compile::sites::build_site_table;
+    with_py(|py| {
+        let g = pyo3::types::PyDict::new_bound(py);
+        py.run_bound(
+            concat!(
+                "class Seq:\n",
+                "    __constructor_id__ = 'struct.sequence'\n",
+                "    __slots__ = ('subcons',)\n",
+                "    def __init__(self, *subcons):\n",
+                "        self.subcons = list(subcons)\n",
+            ),
+            Some(&g),
+            None,
+        )
+        .unwrap();
+        let seq_of = |subs: Vec<Bound<'_, PyAny>>| -> Bound<'_, PyAny> {
+            g.get_item("Seq")
+                .unwrap()
+                .unwrap()
+                .call1(PyTuple::new_bound(py, subs))
+                .unwrap()
+        };
+        let expr_b = || {
+            Py::new(py, BytesDescriptor::new(make_non_int_marker(py)))
+                .unwrap()
+                .into_any()
+                .bind(py)
+                .clone()
+        };
+        let static_b = |v: i64| {
+            Py::new(py, BytesDescriptor::new(v.into_py(py)))
+                .unwrap()
+                .into_any()
+                .bind(py)
+                .clone()
+        };
+        // (1) 7 参路径（site_programs=None）+ 旧扁平：两个表达式站点一份程序 → ambiguous（不再静默取首个）。
+        let (b1, b2) = (expr_b(), expr_b());
+        let seq = seq_of(vec![b1.clone().into_any(), b2.clone().into_any()]);
+        let d = PyDict::new_bound(py);
+        d.set_item("length", ops(py, "[('getint', 0)]")).unwrap();
+        let e = build_site_table(py, 1, 1, &seq, None, Some(d.as_any()), &[false]).unwrap_err();
+        assert!(e.to_string().contains("ambiguous site program"), "{}", e);
+        // (2) 未知参数 → unknown。
+        let d2 = PyDict::new_bound(py);
+        d2.set_item("bogus", ops(py, "[('const', 1)]")).unwrap();
+        let e = build_site_table(py, 1, 1, &seq, None, Some(d2.as_any()), &[false]).unwrap_err();
+        assert!(e.to_string().contains("unknown site program"), "{}", e);
+        // (3) 静态 + 表达式（旧合法输入）→ 恰好归属表达式站点。
+        let (e1, s1) = (expr_b(), static_b(2));
+        let seq2 = seq_of(vec![e1.clone().into_any(), s1.clone()]);
+        let t = build_site_table(py, 1, 1, &seq2, None, Some(d.as_any()), &[false]).unwrap();
+        assert_eq!(t.programs.len(), 1);
+        assert!(
+            t.program_for_desc(&e1, "length").is_some()
+                && t.program_for_desc(&s1, "length").is_none()
+        );
+        // (4) 同一实例复用：Sequence(Bytes(n), Bytes(n))——收集器只发一条站点程序，两个 ordinal 都要填满。
+        let only = expr_b();
+        let seq3 = seq_of(vec![only.clone().into_any(), only.clone().into_any()]);
+        let tup: Bound<'_, PyTuple> = PyTuple::new_bound(
+            py,
+            vec![
+                only.clone().into_any(),
+                pyo3::types::PyString::new_bound(py, "length").into_any(),
+                ops(py, "[('getint', 0)]"),
+            ],
+        );
+        let sp = PyList::new_bound(py, vec![tup.into_any()]);
+        let t = build_site_table(py, 1, 1, &seq3, Some(sp.as_any()), None, &[false]).unwrap();
+        assert_eq!(t.required.len(), 2);
+        assert_eq!(
+            t.programs.len(),
+            2,
+            "every ordinal filled (same instance shares one program)"
+        );
+        assert_eq!(t.program_for_desc(&only, "length").unwrap().ops().len(), 1);
+        // (5) 站点表已覆盖的 site_id 不再回退旧扁平键；未覆盖者仍严格校验（unknown）。
+        let e = build_site_table(
+            py,
+            1,
+            1,
+            &seq3,
+            Some(sp.as_any()),
+            Some(d2.as_any()),
+            &[false],
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("unknown site program"), "{}", e);
+        let t = build_site_table(
+            py,
+            1,
+            1,
+            &seq3,
+            Some(sp.as_any()),
+            Some(d.as_any()),
+            &[false],
+        )
+        .unwrap();
+        assert_eq!(t.programs.len(), 2);
+    });
+}

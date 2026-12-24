@@ -146,8 +146,14 @@ pub fn build_repeat_until(
                 field_index
             ),
         })?;
-    let ops = parse_expr_ops_from_py(&ops_obj)?;
-    let terminator = ExprProgram::new(ops);
+    // BL-08b-1：终止表达式优先按站点程序（消费描述符身份 + site_id）直取；元数据键仍由旧扁平字典提供（08c 删除）。
+    let terminator = crate::compile::sites::current_site_program(i.desc, "terminator")
+        .unwrap_or_else(|| {
+            ExprProgram::new(
+                parse_expr_ops_from_py(&ops_obj).expect("terminator ops parsed by site table"),
+            )
+        });
+    let _ = &ops_obj;
 
     // 2b. 取 Element 字段索引（必填）。
     let element_field_idx_obj = field_exprs_dict
@@ -248,6 +254,13 @@ pub fn build_stop_if(
         };
         return Ok(BuiltNode {
             node: Node::StopIf(StopIfNode::new(cond)),
+            meta: control(),
+        });
+    }
+    if let Some(prog) = crate::compile::sites::current_site_program(i.desc, "cond") {
+        // BL-08b-1：按站点程序直取（消费描述符身份 + site_id）。
+        return Ok(BuiltNode {
+            node: Node::StopIf(StopIfNode::new(StopIfCondition::Expr(prog))),
             meta: control(),
         });
     }

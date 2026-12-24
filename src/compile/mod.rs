@@ -120,8 +120,7 @@ use pyo3::types::{PyDict, PyFrozenSet, PyList, PyString, PyTuple, PyType};
 ///
 /// - [`ConstructError::Compilation`]：`field_names` 与 `descriptors` 长度不一致、
 ///   未知 mode 字符串、描述符类型未知、`cls` 不是类型、或类定义了 `__slots__`。
-#[pyfunction]
-#[pyo3(signature = (cls, field_names, descriptors, modes=None, expr_programs=None, bitwise=false))]
+// Rust 侧 7 参入口（cargo 单测/内部调用）：等价于 `compile_schema_py(.., site_programs=None)`。
 pub fn compile_schema(
     py: Python<'_>,
     cls: &Bound<'_, PyType>,
@@ -130,6 +129,31 @@ pub fn compile_schema(
     modes: Option<Vec<String>>,
     expr_programs: Option<Vec<Option<Py<PyAny>>>>,
     bitwise: bool,
+) -> PyResult<CompiledSchema> {
+    compile_schema_py(
+        py,
+        cls,
+        field_names,
+        descriptors,
+        modes,
+        expr_programs,
+        bitwise,
+        None,
+    )
+}
+
+#[pyfunction(name = "compile_schema")]
+#[pyo3(signature = (cls, field_names, descriptors, modes=None, expr_programs=None, bitwise=false, site_programs=None))]
+#[allow(clippy::too_many_arguments)]
+pub fn compile_schema_py(
+    py: Python<'_>,
+    cls: &Bound<'_, PyType>,
+    field_names: Vec<String>,
+    descriptors: Vec<Py<PyAny>>,
+    modes: Option<Vec<String>>,
+    expr_programs: Option<Vec<Option<Py<PyAny>>>>,
+    bitwise: bool,
+    site_programs: Option<Vec<Option<Py<PyAny>>>>,
 ) -> PyResult<CompiledSchema> {
     // 1. 校验 field_names 与 descriptors 长度一致
     if field_names.len() != descriptors.len() {
@@ -205,25 +229,49 @@ pub fn compile_schema(
 
     // 4. 逐字段构建节点（FieldName 含 interned PyString）
     let expr_programs_slice: &[Option<Py<PyAny>>] = expr_programs.as_deref().unwrap_or(&[]);
+    let site_programs_slice: &[Option<Py<PyAny>>] = site_programs.as_deref().unwrap_or(&[]);
+    // BL-08b-1：按站点程序（收集器 `[(consumer_desc, site_id, ops)]`）构建每字段 SiteTable；
+    // 无站点输入时回退 08a 旧扁平适配器（过渡，08c 删除）。安装到 thread_local 供 builder/helper 消费。
+    let _sites_guard = sites::FieldSitesGuard::install(
+        (0..field_names.len())
+            .map(|i| -> Result<Option<sites::SiteTable>, ConstructError> {
+                let desc_bound = descriptors[i].bind(py);
+                let sp = site_programs_slice.get(i).and_then(Option::as_ref);
+                let legacy = expr_programs_slice.get(i).and_then(Option::as_ref);
+                if sp.is_none() && legacy.is_none() {
+                    return Ok(None);
+                }
+                if legacy.is_some()
+                    && !legacy.unwrap().bind(py).is_instance_of::<PyDict>()
+                    && sp.is_none()
+                {
+                    return Ok(None); // 非 dict 程序留给 builder 报旧文本
+                }
+                let wo: Vec<bool> = modes_resolved
+                    .iter()
+                    .map(|m| matches!(m, FieldMode::Wo))
+                    .collect();
+                let table = sites::build_site_table(
+                    py,
+                    i as u32,
+                    i,
+                    desc_bound,
+                    sp.map(|p| p.bind(py)),
+                    legacy.map(|p| p.bind(py)),
+                    &wo,
+                )
+                .map_err(|e| with_field_context(e, &field_names[i]))?;
+                Ok(Some(table))
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+    );
     // BL-04c：宿主字段表 guard（RAII：成功 / `?` 早退 / panic 均弹出）。
     let _host_guard = HostGuard::push(&field_names, &modes_resolved);
     let field_names_slice: &[String] = field_names.as_slice();
     let mut fields: Vec<StructField> = Vec::with_capacity(field_names.len());
     for (i, (name, desc)) in field_names.iter().zip(descriptors.iter()).enumerate() {
         let desc_bound = desc.bind(py);
-        // BL-08a（Rust-only）：旧 {param: ops} → SiteTable 适配 + L5b 加载校验（op/空/栈上限/类型/期望类型）。
-        // builder 仍直接读 expr_programs（08b 切 take_site）；此处只做编译期拒绝。非 dict 的程序留给
-        // builder 报旧文本（兼容 07b 锁定的错误文案）。
-        if let Some(progs) = expr_programs_slice.get(i).and_then(Option::as_ref) {
-            if progs.bind(py).is_instance_of::<PyDict>() {
-                let wo: Vec<bool> = modes_resolved
-                    .iter()
-                    .map(|m| matches!(m, FieldMode::Wo))
-                    .collect();
-                sites::adapt_legacy_programs(py, i as u32, i, desc_bound, progs.bind(py), &wo)
-                    .map_err(|e| with_field_context(e, name))?;
-            }
-        }
+        sites::set_current_field(i);
         let (node, kind) = build_node_with_meta(
             py,
             desc_bound,
@@ -768,8 +816,11 @@ pub(crate) fn build_padded_string_node(
             });
         }
         BytesLength::Const(n as usize)
+    } else if let Some(program) = sites::current_site_program(desc, "length") {
+        // BL-08b-1：按站点程序（消费描述符身份 + site_id）直取。
+        BytesLength::Expr(program)
     } else {
-        // 表达式路径：从 expr_programs[field_index]["length"] 取 ExprOp 列表。
+        // 旧路径（08c 删除）：从 expr_programs[field_index]["length"] 取 ExprOp 列表。
         let field_exprs = expr_programs
             .get(field_index)
             .and_then(Option::as_ref)
@@ -1063,6 +1114,7 @@ pub(crate) fn build_padding_node(
 ///   [`StopIfCondition::Expr`]
 fn classify_condfunc(
     py: Python<'_>,
+    desc: &Bound<'_, PyAny>,
     cond_obj: &Bound<'_, PyAny>,
     field_index: usize,
     expr_programs: &[Option<Py<PyAny>>],
@@ -1076,6 +1128,10 @@ fn classify_condfunc(
         } else {
             StopIfCondition::Never
         });
+    }
+    // BL-08b-1：按站点程序直取（消费描述符身份 + site_id）。
+    if let Some(prog) = sites::current_site_program(desc, param_name) {
+        return Ok(StopIfCondition::Expr(prog));
     }
 
     // 2. 表达式路径：从 expr_programs[field_index][param_name] 取 ExprOp 列表。
@@ -1139,6 +1195,7 @@ pub(crate) fn build_if_then_else_node(
         })?;
     let cond = classify_condfunc(
         py,
+        desc,
         &cond_obj,
         field_index,
         expr_programs,
@@ -1206,8 +1263,11 @@ pub(crate) fn build_switch_node(
         SwitchKey::ConstInt(if b { 1 } else { 0 })
     } else if let Ok(k) = compile_int(&key_obj) {
         SwitchKey::ConstInt(k)
+    } else if let Some(prog) = sites::current_site_program(desc, "key") {
+        // BL-08b-1：按站点程序直取（消费描述符身份 + site_id）。
+        SwitchKey::IntExpr(prog)
     } else {
-        // 表达式路径：从 expr_programs[field_index] 取 "key"
+        // 旧路径（08c 删除）：从 expr_programs[field_index] 取 "key"
         let field_exprs = expr_programs.get(field_index).and_then(Option::as_ref);
         let field_exprs_dict = field_exprs
             .ok_or_else(|| ConstructError::Compilation {
@@ -1486,6 +1546,10 @@ pub(crate) fn build_rebuild_node(
         false,
     )?;
 
+    // BL-08b-1：按站点程序直取（消费描述符身份 + site_id）。
+    if let Some(func) = sites::current_site_program(desc, "func") {
+        return Ok(RebuildNode::new(inner_node, func));
+    }
     // 2. 从 expr_programs[field_index]["func"] 取 ExprOp 列表。
     //    与 ComputedDescriptor 的 "func" 同模式。
     let field_exprs = expr_programs
@@ -1649,8 +1713,12 @@ pub(crate) fn build_seek_or_pointer_offset(
     // 尝试 extract 为 i64（常量路径）。失败表示是表达式。
     match compile_int(&value_obj) {
         Ok(n) => Ok((Some(n), None)),
+        Err(_) if sites::current_site_program(desc, param_name).is_some() => {
+            // BL-08b-1：按站点程序直取（消费描述符身份 + site_id）。
+            Ok((None, sites::current_site_program(desc, param_name)))
+        }
         Err(_) => {
-            // 表达式路径：从 expr_programs[field_index][param_name] 取
+            // 旧路径（08c 删除）：从 expr_programs[field_index][param_name] 取
             let field_exprs = expr_programs
                 .get(field_index)
                 .and_then(Option::as_ref)
@@ -1975,7 +2043,11 @@ pub(crate) fn build_default_node(
         false,
     )?;
 
-    // 2. 从 expr_programs[field_index]["value"] 取 ExprOp 列表。
+    // BL-08b-1：按站点程序直取（消费描述符身份 + site_id）。
+    if let Some(value_program) = sites::current_site_program(desc, "value") {
+        return Ok(DefaultNode::new(inner_node, value_program));
+    }
+    // 2. 旧路径（08c 删除）：从 expr_programs[field_index]["value"] 取 ExprOp 列表。
     //    Python 层在 _extract_and_compile_exprs 时已把 int 常量也编译为单条 Const ExprProgram。
     let field_exprs = expr_programs
         .get(field_index)
@@ -2025,8 +2097,11 @@ pub(crate) fn build_check_node(
     field_index: usize,
     expr_programs: &[Option<Py<PyAny>>],
 ) -> Result<CheckNode, ConstructError> {
-    let _ = desc;
-    // 从 expr_programs[field_index]["func"] 取（与 ComputedDescriptor 同模式）。
+    // BL-08b-1：按站点程序直取（消费描述符身份 + site_id）。
+    if let Some(func) = sites::current_site_program(desc, "func") {
+        return Ok(CheckNode::new(func));
+    }
+    // 旧路径（08c 删除）：从 expr_programs[field_index]["func"] 取（与 ComputedDescriptor 同模式）。
     let field_exprs = expr_programs
         .get(field_index)
         .and_then(Option::as_ref)
@@ -2173,8 +2248,12 @@ pub(crate) fn build_aligned_node(
             // 常量包装为 Const ExprProgram（运行期 eval ~5ns）。
             ExprProgram::new(vec![ExprOp::Const(n)])
         }
+        Err(_) if sites::current_site_program(desc, "modulus").is_some() => {
+            // BL-08b-1：按站点程序直取（消费描述符身份 + site_id）。
+            sites::current_site_program(desc, "modulus").unwrap()
+        }
         Err(_) => {
-            // 表达式路径：从 expr_programs[field_index]["modulus"] 取
+            // 旧路径（08c 删除）：从 expr_programs[field_index]["modulus"] 取
             let field_exprs = expr_programs
                 .get(field_index)
                 .and_then(Option::as_ref)
@@ -2439,48 +2518,54 @@ pub(crate) fn build_checksum_node(
     let end_is_some = end_attr.as_ref().map(|v| !v.is_none()).unwrap_or(false);
     let has_stream_range = start_is_some && end_is_some;
     let bytes_source: BytesSource = if has_stream_range {
-        // StreamRange：从 expr_programs 取 start/end
-        let field_exprs = expr_programs
-            .get(field_index)
-            .and_then(Option::as_ref)
-            .ok_or_else(|| ConstructError::Compilation {
-                message: format!(
+        // BL-08b-1：按站点程序直取（消费描述符身份 + site_id）。
+        if let (Some(start), Some(end)) = (
+            sites::current_site_program(desc, "start"),
+            sites::current_site_program(desc, "end"),
+        ) {
+            BytesSource::StreamRange { start, end }
+        } else {
+            // 旧路径（08c 删除）：从 expr_programs 取 start/end
+            let field_exprs = expr_programs
+                .get(field_index)
+                .and_then(Option::as_ref)
+                .ok_or_else(|| ConstructError::Compilation {
+                    message: format!(
                     "ChecksumDescriptor StreamRange has no expression programs (field index {})",
                     field_index
                 ),
-            })?;
-        let field_exprs_dict =
-            field_exprs
-                .bind(py)
-                .downcast::<PyDict>()
-                .map_err(|_| ConstructError::Compilation {
-                    message: "ChecksumDescriptor expression program must be a dict".to_string(),
                 })?;
-        let start_ops = field_exprs_dict
-            .get_item("start")
-            .map_err(|e| ConstructError::Compilation {
-                message: format!("failed to get 'start' from ChecksumDescriptor: {}", e),
-            })?
-            .ok_or_else(|| ConstructError::Compilation {
-                message: format!(
-                    "ChecksumDescriptor missing 'start' (field index {})",
-                    field_index
-                ),
+            let field_exprs_dict = field_exprs.bind(py).downcast::<PyDict>().map_err(|_| {
+                ConstructError::Compilation {
+                    message: "ChecksumDescriptor expression program must be a dict".to_string(),
+                }
             })?;
-        let end_ops = field_exprs_dict
-            .get_item("end")
-            .map_err(|e| ConstructError::Compilation {
-                message: format!("failed to get 'end' from ChecksumDescriptor: {}", e),
-            })?
-            .ok_or_else(|| ConstructError::Compilation {
-                message: format!(
-                    "ChecksumDescriptor missing 'end' (field index {})",
-                    field_index
-                ),
-            })?;
-        let start = ExprProgram::new(parse_expr_ops_from_py(&start_ops)?);
-        let end = ExprProgram::new(parse_expr_ops_from_py(&end_ops)?);
-        BytesSource::StreamRange { start, end }
+            let start_ops = field_exprs_dict
+                .get_item("start")
+                .map_err(|e| ConstructError::Compilation {
+                    message: format!("failed to get 'start' from ChecksumDescriptor: {}", e),
+                })?
+                .ok_or_else(|| ConstructError::Compilation {
+                    message: format!(
+                        "ChecksumDescriptor missing 'start' (field index {})",
+                        field_index
+                    ),
+                })?;
+            let end_ops = field_exprs_dict
+                .get_item("end")
+                .map_err(|e| ConstructError::Compilation {
+                    message: format!("failed to get 'end' from ChecksumDescriptor: {}", e),
+                })?
+                .ok_or_else(|| ConstructError::Compilation {
+                    message: format!(
+                        "ChecksumDescriptor missing 'end' (field index {})",
+                        field_index
+                    ),
+                })?;
+            let start = ExprProgram::new(parse_expr_ops_from_py(&start_ops)?);
+            let end = ExprProgram::new(parse_expr_ops_from_py(&end_ops)?);
+            BytesSource::StreamRange { start, end }
+        }
     } else {
         // ContextBytes：从 bytesfunc 属性取字段名
         let __v_bytesfunc_name = desc
@@ -2526,6 +2611,7 @@ pub(crate) fn build_enum_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
+    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
 ) -> Result<EnumNode, ConstructError> {
     let subcon_desc = desc
@@ -2540,8 +2626,7 @@ pub(crate) fn build_enum_node(
         py,
         &subcon_desc,
         field_index,
-        // Enum 无表达式参数，传空切片。
-        &[],
+        expr_programs, // BL-08b-1：六类 wrapper 共享字段站点/表达式（AC-EXPR-15）
         field_names,
         false,
     )?;
@@ -2587,6 +2672,7 @@ pub(crate) fn build_flags_enum_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
+    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
 ) -> Result<FlagsEnumNode, ConstructError> {
     let subcon_desc = desc
@@ -2597,8 +2683,14 @@ pub(crate) fn build_flags_enum_node(
                 e, field_index
             ),
         })?;
-    let inner_node =
-        build_node_from_descriptor(py, &subcon_desc, field_index, &[], field_names, false)?;
+    let inner_node = build_node_from_descriptor(
+        py,
+        &subcon_desc,
+        field_index,
+        expr_programs,
+        field_names,
+        false,
+    )?;
     // flags 是 Python dict {name: value}，编译期物化为 Vec<(Py<PyString>, i64)>。
     let flags_dict = desc
         .getattr("flags")
@@ -2640,6 +2732,7 @@ pub(crate) fn build_mapping_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
+    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
 ) -> Result<MappingNode, ConstructError> {
     let subcon_desc = desc
@@ -2650,8 +2743,14 @@ pub(crate) fn build_mapping_node(
                 e, field_index
             ),
         })?;
-    let inner_node =
-        build_node_from_descriptor(py, &subcon_desc, field_index, &[], field_names, false)?;
+    let inner_node = build_node_from_descriptor(
+        py,
+        &subcon_desc,
+        field_index,
+        expr_programs,
+        field_names,
+        false,
+    )?;
     let decmapping = desc
         .getattr("decmapping")
         .map_err(|e| ConstructError::Compilation {
@@ -2679,6 +2778,7 @@ pub(crate) fn build_one_of_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
+    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
 ) -> Result<OneOfNode, ConstructError> {
     let subcon_desc = desc
@@ -2689,8 +2789,14 @@ pub(crate) fn build_one_of_node(
                 e, field_index
             ),
         })?;
-    let inner_node =
-        build_node_from_descriptor(py, &subcon_desc, field_index, &[], field_names, false)?;
+    let inner_node = build_node_from_descriptor(
+        py,
+        &subcon_desc,
+        field_index,
+        expr_programs,
+        field_names,
+        false,
+    )?;
     let valids_obj = desc
         .getattr("valids")
         .map_err(|e| ConstructError::Compilation {
@@ -2718,6 +2824,7 @@ pub(crate) fn build_none_of_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
+    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
 ) -> Result<NoneOfNode, ConstructError> {
     let subcon_desc = desc
@@ -2728,8 +2835,14 @@ pub(crate) fn build_none_of_node(
                 e, field_index
             ),
         })?;
-    let inner_node =
-        build_node_from_descriptor(py, &subcon_desc, field_index, &[], field_names, false)?;
+    let inner_node = build_node_from_descriptor(
+        py,
+        &subcon_desc,
+        field_index,
+        expr_programs,
+        field_names,
+        false,
+    )?;
     let invalids_obj = desc
         .getattr("invalids")
         .map_err(|e| ConstructError::Compilation {
@@ -3023,6 +3136,7 @@ pub(crate) fn build_named_tuple_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
+    expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
 ) -> Result<NamedTupleNode, ConstructError> {
     let subcon_desc = desc
@@ -3033,8 +3147,14 @@ pub(crate) fn build_named_tuple_node(
                 e, field_index
             ),
         })?;
-    let inner_node =
-        build_node_from_descriptor(py, &subcon_desc, field_index, &[], field_names, false)?;
+    let inner_node = build_node_from_descriptor(
+        py,
+        &subcon_desc,
+        field_index,
+        expr_programs,
+        field_names,
+        false,
+    )?;
     // 编译期调用 collections.namedtuple 物化 factory
     let tuplename: String = desc
         .getattr("tuplename")
@@ -3146,8 +3266,11 @@ fn compile_int_or_expr_program(
         })?;
     if let Ok(v) = compile_int(&val_obj) {
         Ok(ExprProgram::new(vec![ExprOp::Const(v)]))
+    } else if let Some(prog) = sites::current_site_program(desc, attr) {
+        // BL-08b-1：按站点程序直取（消费描述符身份 + site_id）。
+        Ok(prog)
     } else {
-        // 表达式路径：从 expr_programs[field_index][attr] 取
+        // 旧路径（08c 删除）：从 expr_programs[field_index][attr] 取
         let field_exprs = expr_programs
             .get(field_index)
             .and_then(Option::as_ref)
@@ -3164,11 +3287,16 @@ fn compile_int_or_expr_program(
 /// 辅助：从 desc 的 expr_programs 取指定 key 的 ExprProgram（ProcessXor pad 用）。
 fn compile_expr_program_from_desc(
     py: Python<'_>,
-    _desc: &Bound<'_, PyAny>,
+    desc: &Bound<'_, PyAny>,
     key: &str,
     field_index: usize,
     expr_programs: &[Option<Py<PyAny>>],
 ) -> Result<ExprProgram, ConstructError> {
+    // BL-08b-1：按站点程序直取（消费描述符身份 + site_id；ProcessXor 的 pad 站点 site_id="pad"）。
+    if let Some(prog) = sites::current_site_program(desc, key) {
+        return Ok(prog);
+    }
+    // 旧路径（08c 删除）。
     let field_exprs = expr_programs
         .get(field_index)
         .and_then(Option::as_ref)

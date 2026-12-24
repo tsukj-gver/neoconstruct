@@ -665,32 +665,26 @@ def _compile_expr_param_value(param_value, field_index_map, field_name):
 
 
 def _merge_expr_param(out, param_name, ops, field_name):
-    """同名表达式参数合并（扁平键 + 冲突检测）。
+    """同名表达式参数合并（旧扁平键；BL-08b-1 起仅作过渡）。
 
     - 首次出现 → 写入。
-    - 同名同 ops → 去重（diamond / 同表达式的多个消费者共用一份程序）。
-    - 同名不同 ops → ``CompilationError``（诚实限制：扁平键无法区分同字段内
-      多个同类消费者，如 ``Union(None, Switch(a, ...), Switch(b, ...))``）。
+    - 同名同 ops → 去重。
+    - 同名不同 ops → **保留首个**，不再报错：BL-08b-1 起收集器同时输出**按站点**的程序
+      （``site_programs``：``(consumer_desc, site_id, ops)``，Rust 按消费描述符身份消歧），
+      旧扁平键仅服务尚未迁移的读取点（08c 删除）。AC-EXPR-03。
 
     :param out: 目标 ``{param_name: [expr_ops]}`` dict（原位合并）。
     :param param_name: 参数名（"key"/"cond"/"func"/"length"/...）。
     :param ops: 已编译的 ExprOp 指令列表。
-    :param field_name: 字段名（用于错误信息）。
-    :raises CompilationError: 同名不同 ops。
+    :param field_name: 字段名（保留签名；不再用于错误）。
     """
     if param_name not in out:
         out[param_name] = ops
-    elif out[param_name] != ops:
-        raise CompilationError(
-            "字段 '{}' 内有多个同名表达式参数 '{}'（如两个 Switch 的 'key'），"
-            "neoconstruct 当前无法区分。请拆分为多个字段，"
-            "或提升其中一个到顶层字段。".format(field_name, param_name)
-        )
-    # 同 ops → 去重（不重复写入）
+    # 同 ops → 去重；不同 ops → 保留首个（按站点程序消歧，见 site_programs）
 
 
 def _collect_exprs_from_value(value, field_index_map, field_name, out,
-                              repeat_untils, seen, ru_cls):
+                              repeat_untils, seen, ru_cls, sites):
     """槽位值分派：叶子守卫 → 容器逐项展开 → 子节点递归。
 
     值守卫：``None``/bool/int/float/str/bytes → 跳过；list/tuple → 逐项；
@@ -701,22 +695,24 @@ def _collect_exprs_from_value(value, field_index_map, field_name, out,
     if isinstance(value, (list, tuple)):
         for item in value:
             _collect_exprs_from_value(
-                item, field_index_map, field_name, out, repeat_untils, seen, ru_cls
+                item, field_index_map, field_name, out, repeat_untils, seen, ru_cls,
+                sites,
             )
         return
     if isinstance(value, dict):
         for item in value.values():
             _collect_exprs_from_value(
-                item, field_index_map, field_name, out, repeat_untils, seen, ru_cls
+                item, field_index_map, field_name, out, repeat_untils, seen, ru_cls,
+                sites,
             )
         return
     _collect_exprs_from_node(
-        value, field_index_map, field_name, out, repeat_untils, seen, ru_cls
+        value, field_index_map, field_name, out, repeat_untils, seen, ru_cls, sites
     )
 
 
 def _collect_exprs_from_node(node, field_index_map, field_name, out,
-                             repeat_untils, seen, ru_cls):
+                             repeat_untils, seen, ru_cls, sites):
     """单个描述符节点：收集自身 ``_expr_params`` 并递归槽位子节点。
 
     节点守卫：
@@ -751,6 +747,8 @@ def _collect_exprs_from_node(node, field_index_map, field_name, out,
         ops = _compile_expr_param_value(node.terminator, field_index_map, field_name)
         if ops is not None:
             _merge_expr_param(out, "terminator", ops, field_name)
+            # BL-08b-1：按站点输出（消费描述符对象 + site_id + ops），Rust 按描述符身份消歧。
+            sites.append((node, "terminator", ops))
         repeat_untils.append((node, ops))
     else:
         # 通过 _expr_params 协议统一检测（覆盖所有描述符类型）
@@ -771,13 +769,15 @@ def _collect_exprs_from_node(node, field_index_map, field_name, out,
                 )
                 if ops is not None:
                     _merge_expr_param(out, param_name, ops, field_name)
+                    # BL-08b-1：按站点输出（``_expr_params`` 键 == BL-07 ExprSiteSpec.site_id）。
+                    sites.append((node, param_name, ops))
 
     # 递归槽位子节点（包装器 .subcon / Switch .cases / IfThenElse
     # .thensubcon/.elsesubcon / Prefixed .lengthfield 等）
     for slot in _EXPR_SLOT_NAMES:
         _collect_exprs_from_value(
             getattr(node, slot, None),
-            field_index_map, field_name, out, repeat_untils, seen, ru_cls,
+            field_index_map, field_name, out, repeat_untils, seen, ru_cls, sites,
         )
 
 
@@ -814,12 +814,13 @@ def _extract_and_compile_exprs(subcon, field_index_map, field_name):
 
     result = {}
     repeat_untils = []
+    sites = []  # BL-08b-1：[(consumer_desc, site_id, ops)]（前序遍历顺序）
     seen = set()
     _collect_exprs_from_node(
         subcon, field_index_map, field_name, result, repeat_untils,
-        seen, RepeatUntilDescriptor,
+        seen, RepeatUntilDescriptor, sites,
     )
-    return result, repeat_untils
+    return result, repeat_untils, sites
 
 
 def _compile_expressions(descriptors, field_index_map):
@@ -842,9 +843,10 @@ def _compile_expressions(descriptors, field_index_map):
     :raises CompilationError: 任何表达式编译或验证失败。
     """
     expr_programs = {}
+    site_programs = {}  # BL-08b-1：{field_index: [(consumer_desc, site_id, ops), ...]}
     for idx, (name, desc) in enumerate(descriptors):
         subcon = desc.subcon
-        field_exprs, nested_repeat_untils = _extract_and_compile_exprs(
+        field_exprs, nested_repeat_untils, field_sites = _extract_and_compile_exprs(
             subcon, field_index_map, name
         )
         if field_exprs:
@@ -853,6 +855,12 @@ def _compile_expressions(descriptors, field_index_map):
                 _check_forward_reference(ops, idx, name)
                 _check_wo_reference(ops, descriptors, name)
             expr_programs[idx] = field_exprs
+        for site in field_sites:
+            # 按站点程序同样执行前向/WO 校验（与扁平键同口径）。
+            _check_forward_reference(site[2], idx, name)
+            _check_wo_reference(site[2], descriptors, name)
+        if field_sites:
+            site_programs[idx] = field_sites
 
         # RepeatUntil 特殊处理（v0.1.1 起含包装器内任意深度的嵌套 RU）：
         # terminator 表达式需提取 element_field_idx。descriptors/idx/name
@@ -862,7 +870,7 @@ def _compile_expressions(descriptors, field_index_map):
                 ru_desc, terminator_ops, idx, name, descriptors, field_exprs
             )
 
-    return expr_programs
+    return expr_programs, site_programs
 
 
 def _finalize_repeat_until(desc, terminator_ops, field_index, field_name,
@@ -963,6 +971,20 @@ def _finalize_repeat_until(desc, terminator_ops, field_index, field_name,
     field_exprs["terminator"] = ops
     field_exprs["element_field_idx"] = element_field_idx
     field_exprs["index_field_indices"] = index_field_indices
+
+
+def _site_programs_to_list(site_programs, field_count):
+    """``{field_index: [(consumer_desc, site_id, ops)]}`` → ``[list|None]``（BL-08b-1）。
+
+    Rust 侧 ``compile_schema(site_programs=...)``：每项为 ``None`` 或 tuple 列表。
+    """
+    result = []
+    for i in range(field_count):
+        if site_programs and i in site_programs:
+            result.append(site_programs[i])
+        else:
+            result.append(None)
+    return result
 
 
 def _expr_programs_to_list(expr_programs, field_count):
@@ -1115,10 +1137,11 @@ def _compile_schema_for_class(cls):
     # 编译表达式：遍历每个字段的 subcon，提取 _expr_params 中的表达式参数，
     # 翻译为 ExprOp 指令列表。同时执行编译期验证（前向引用、WO 引用）。
     # 返回 {field_index: {param_name: [expr_ops]}}。
-    expr_programs = _compile_expressions(descriptors, field_index_map)
+    expr_programs, site_programs = _compile_expressions(descriptors, field_index_map)
 
     # 转换为 Rust 侧期望的 Vec<Option<dict>> 格式。
     expr_programs_list = _expr_programs_to_list(expr_programs, len(descriptors))
+    site_programs_list = _site_programs_to_list(site_programs, len(descriptors))
 
     # 读取 BitStructMixin 设置的 bitwise 标志。
     # 普通 StructMixin 子类不设置此标志，getattr 默认 False。
@@ -1134,6 +1157,7 @@ def _compile_schema_for_class(cls):
             subcons,
             modes=modes,
             expr_programs=expr_programs_list,
+            site_programs=site_programs_list,
             bitwise=bitwise,
         )
     except UnresolvedReferenceError:
@@ -1208,9 +1232,12 @@ def _install_lazy_stubs(cls):
             field_index_map = {
                 id(desc): idx for idx, (_, desc) in enumerate(descriptors)
             }
-            expr_programs = _compile_expressions(descriptors, field_index_map)
+            expr_programs, site_programs = _compile_expressions(descriptors, field_index_map)
             expr_programs_list = _expr_programs_to_list(
                 expr_programs, len(descriptors)
+            )
+            site_programs_list = _site_programs_to_list(
+                site_programs, len(descriptors)
             )
 
             schema = _compile_schema(
@@ -1219,6 +1246,7 @@ def _install_lazy_stubs(cls):
                 subcons,
                 modes=modes,
                 expr_programs=expr_programs_list,
+                site_programs=site_programs_list,
                 bitwise=getattr(cls, "_construct_bitwise", False),
             )
             # 编译成功：注入 dataclass 配置（编译产物提供 init_defaults），

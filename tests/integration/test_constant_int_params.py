@@ -43,10 +43,12 @@ from neoconstruct._mixin import _compile_expressions
 
 
 def _expr_programs(cls):
-    """对类缓存的 descriptors 重跑 Python 侧表达式收集，返回 expr_programs。"""
+    """对类缓存的 descriptors 重跑 Python 侧表达式收集，返回 expr_programs（BL-08b-1 起
+    ``_compile_expressions`` 返回 ``(expr_programs, site_programs)``）。"""
     descriptors = cls._cached_descriptors
     index_map = {id(desc): idx for idx, (_, desc) in enumerate(descriptors)}
-    return _compile_expressions(descriptors, index_map)
+    expr_programs, _site_programs = _compile_expressions(descriptors, index_map)
+    return expr_programs
 
 
 # ---------------------------------------------------------------------------
