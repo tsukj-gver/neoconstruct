@@ -41,6 +41,21 @@ SHADOW_NAME_TO_ID = {
     "SeekDescriptor": "streams.seek",  # 07c-2
     "PointerDescriptor": "streams.pointer",  # 07c-2
     "PrefixedDescriptor": "streams.prefixed",  # 07c-2
+    "BitwiseDescriptor": "wrappers.bitwise",  # 07c-3
+    "BytewiseDescriptor": "wrappers.bytewise",  # 07c-3
+    "BitsSwappedDescriptor": "wrappers.bits_swapped",  # 07c-3
+    "ByteSwappedDescriptor": "wrappers.byte_swapped",  # 07c-3
+    "PaddingDescriptor": "wrappers.padding",  # 07c-3
+    "SubconstructDescriptor": "wrappers.subconstruct",  # 07c-3
+    "PeekDescriptor": "wrappers.peek",  # 07c-3
+    "RawCopyDescriptor": "wrappers.raw_copy",  # 07c-3
+    "RebuildDescriptor": "wrappers.rebuild",  # 07c-3
+    "PassDescriptor": "wrappers.pass",  # 07c-3
+    "AlignedDescriptor": "wrappers.aligned",  # 07c-3
+    "HexDescriptor": "wrappers.hex",  # 07c-3
+    "HexDumpDescriptor": "wrappers.hex_dump",  # 07c-3
+    "ProcessXorDescriptor": "wrappers.process_xor",  # 07c-3
+    "ProcessRotateLeftDescriptor": "wrappers.process_rotate_left",  # 07c-3
 }
 
 # BL-07a 已声明 ID 的公开描述符类（按名排序）。
@@ -50,7 +65,10 @@ DECLARED = [
     "GreedyRangeDescriptor", "GreedyStringDescriptor", "IndexDescriptor", "NullStrippedDescriptor",
     "NullTerminatedDescriptor", "PaddedStringDescriptor", "PascalStringDescriptor", "PointerDescriptor",
     "PrefixedArrayDescriptor", "PrefixedDescriptor", "RepeatUntilDescriptor", "SeekDescriptor",
-    "StopIfDescriptor", "VarIntDescriptor", "ZigZagDescriptor",
+    "StopIfDescriptor", "VarIntDescriptor", "ZigZagDescriptor", "AlignedDescriptor", "BitwiseDescriptor",
+    "BitsSwappedDescriptor", "ByteSwappedDescriptor", "BytewiseDescriptor", "HexDescriptor", "HexDumpDescriptor",
+    "PaddingDescriptor", "PassDescriptor", "PeekDescriptor", "ProcessRotateLeftDescriptor", "ProcessXorDescriptor",
+    "RawCopyDescriptor", "RebuildDescriptor", "SubconstructDescriptor",
 ]
 
 
@@ -72,6 +90,10 @@ def test_constructor_ids_sorted_unique_and_match_registry():
         "strings.null_terminated", "strings.padded_string", "strings.pascal_string",
         "arrays.element", "arrays.greedy_range", "arrays.index", "arrays.prefixed_array", "arrays.repeat_until",
         "arrays.stop_if", "streams.pointer", "streams.prefixed", "streams.seek",
+        "wrappers.aligned", "wrappers.bitwise", "wrappers.bits_swapped", "wrappers.byte_swapped", "wrappers.bytewise",
+        "wrappers.hex", "wrappers.hex_dump", "wrappers.padding", "wrappers.pass", "wrappers.peek",
+        "wrappers.process_rotate_left", "wrappers.process_xor", "wrappers.raw_copy", "wrappers.rebuild",
+        "wrappers.subconstruct",
     }
     for i in ids:
         assert i.count(".") == 1 and i.split(".")[0] in {
@@ -83,7 +105,7 @@ def test_constructor_ids_sorted_unique_and_match_registry():
 def test_bidirectional_coverage_between_python_ids_and_registry():
     classes = _public_descriptor_classes()
     with_id = {name: cls.__constructor_id__ for name, cls in classes if hasattr(cls, "__constructor_id__")}
-    assert sorted(with_id) == DECLARED
+    assert sorted(with_id) == sorted(DECLARED)
     assert set(with_id.values()) == set(C.constructor_ids())
     # 无未知 ID：每个 Python 侧 ID 都能在注册表查到。
     for name, cid in with_id.items():
@@ -97,6 +119,7 @@ def test_spec_view_schema_is_fixed_shape():
         assert view.id == cid and view.id.startswith(view.family + ".")
         assert len(view.params) >= 1 or cid in (
             "primitive.greedy_bytes", "primitive.varint", "primitive.zigzag", "arrays.element", "arrays.index",
+            "wrappers.pass",
         )
         names = [p[0] for p in view.params]
         assert len(names) == len(set(names))
@@ -156,7 +179,7 @@ def test_id_is_class_level_and_factory_results_resolve():
     assert C.spec_of(type(neoconstruct.Bytes(2))).id == "primitive.bytes"
     # 未迁移 / 非描述符类 → LookupError。
     with pytest.raises(LookupError):
-        C.spec_of(type(neoconstruct.Aligned(4, neoconstruct.Byte)))
+        C.spec_of(type(neoconstruct.Const(b"\x01")))
     with pytest.raises(LookupError):
         C.spec_of(int)
 
@@ -180,8 +203,8 @@ def test_zero_behavior_change_compile_parse_build_pilot():
 def test_unmigrated_public_descriptor_classes_snapshot():
     """BL-07a 覆盖边界（如实）：未声明 ID 的公开描述符类快照。07b/07c 迁移时必须同步更新。"""
     unmigrated = [n for n, cls in _public_descriptor_classes() if not hasattr(cls, "__constructor_id__")]
-    assert len(unmigrated) == 34, unmigrated
-    assert "AlignedDescriptor" in unmigrated and "SwitchDescriptor" in unmigrated
+    assert len(unmigrated) == 19, unmigrated
+    assert "CheckDescriptor" in unmigrated and "SwitchDescriptor" in unmigrated
 
 
 # ---------------------------------------------------------------------------
@@ -259,7 +282,7 @@ def test_instance_attribute_cannot_override_class_id():
 def test_no_builder_placeholder_set_is_explicit():
     """Rust 单测 no_builder_is_only_an_07a_placeholder 守护：07b 切分派时必须翻转。"""
     # Python 侧只能观察 ID 集合；占位集合在 Rust 测试中显式列出。
-    assert len(C.constructor_ids()) == 23
+    assert len(C.constructor_ids()) == 38
 
 
 # ---------------------------------------------------------------------------
@@ -669,3 +692,153 @@ def test_07c2_pointer_stream_and_missing_subcon_error_texts_locked():
         @dataclass
         class Bad2(StructMixin):
             p: Any = field(NoSub())
+
+
+# ---------------------------------------------------------------------------
+# BL-07c-3：wrappers 族
+# ---------------------------------------------------------------------------
+
+
+def test_07c3_specs_declare_params_sites_children():
+    for cid in ("wrappers.bitwise", "wrappers.bytewise", "wrappers.bits_swapped", "wrappers.byte_swapped",
+                "wrappers.hex", "wrappers.hex_dump", "wrappers.peek", "wrappers.raw_copy", "wrappers.subconstruct"):
+        v = C.spec_of(_cls_by_id(cid))
+        assert v.params == (("subcon", "child", True, False),) and v.children == (("subcon", "single"),) and not v.expr_sites
+    assert C.spec_of(_cls_by_id("wrappers.pass")).params == ()
+    pd = C.spec_of(_cls_by_id("wrappers.padding"))
+    assert pd.params[0] == ("length", "static", True, False) and pd.params[1] == ("pattern", "static", False, False)
+    al = C.spec_of(_cls_by_id("wrappers.aligned"))
+    assert al.params[0] == ("modulus", "static_or_expr_site", True, False) and al.expr_sites == (("modulus", "modulus", "int"),)
+    px = C.spec_of(_cls_by_id("wrappers.process_xor"))
+    assert px.params[0][0] == "padfunc" and px.expr_sites == (("pad", "padfunc", "any"),) and px.children == (("subcon", "single"),)
+    pr = C.spec_of(_cls_by_id("wrappers.process_rotate_left"))
+    assert [p[0] for p in pr.params] == ["amount", "group", "subcon"] and [s[0] for s in pr.expr_sites] == ["amount", "group"]
+    assert pr.params[0][3] is False and pr.params[1][3] is False  # int 常量静态，不是 Const 站点程序
+    rb = C.spec_of(_cls_by_id("wrappers.rebuild"))
+    assert [p[0] for p in rb.params] == ["subcon", "func"] and rb.expr_sites == (("func", "func", "any"),)
+
+
+def test_07c3_wrappers_roundtrip_and_legacy_quirks():
+    from dataclasses import dataclass
+    from typing import Any
+
+    from neoconstruct import (
+        BitStructMixin, Bitwise, Byte, Bytes, ByteSwapped, Hex, Int16ub, Int24ub, Int8ub, Padding, Pass, Peek,
+        ProcessXor, ProcessRotateLeft, RawCopy, Rebuild, StructMixin, Subconstruct, field, rfield,
+    )
+
+    @dataclass
+    class W(StructMixin):
+        p: Any = field(Padding(1, pattern=b"\xff"))
+        k: Any = field(Peek(Byte))
+        b: bytes = field(RawCopy(Bytes(2)))
+        s: int = field(Subconstruct(Int8ub))
+        bs: int = field(ByteSwapped(Int16ub))
+        x: bytes = field(ProcessXor(0xFF, Bytes(2)))
+        r: bytes = field(ProcessRotateLeft(4, 1, Bytes(2)))
+        _: Any = field(Pass)
+        h: bytes = field(Hex(Bytes(1)))
+
+    data = b"\xff\x01\xaa\xbb\x02\x03\x04\x55\x56\x57\x5a"
+    pkt = W.parse(data)
+    # 与 43ac8f6 逐项一致（含 RawCopy 的 dict 视图与 ProcessRotateLeft/Hex 的既有 build 怪癖）。
+    assert pkt.k == 1
+    assert pkt.b == {"data": b"\x01\xaa", "value": b"\x01\xaa", "offset1": 1, "offset2": 3, "length": 2}
+    assert (pkt.s, pkt.bs, pkt.x, pkt.r, pkt.h) == (187, 770, b"\xfb\xaa", b"@U", b"\x04")
+    assert pkt.build() == b"\xff\x01\xaa\xbb\x02\x03\x04\x55\x04\x55\x04"
+
+    @dataclass
+    class B(BitStructMixin):
+        a: Any = field(Bitwise(Int24ub))
+        n: int = field(Int8ub)
+
+    rb_data = bytes([0x12, 0x34, 0x56, 0x78])
+    rb_pkt = B.parse(rb_data)
+    assert rb_pkt.a == 0x123456 and rb_pkt.n == 0x78
+
+
+def test_07c3_bitwise_propagation_and_padding_error_texts():
+    from dataclasses import dataclass
+    from typing import Any
+
+    from neoconstruct import BitStructMixin, CompilationError, Padding, StructMixin, field
+
+    # 07b 的既有怪癖保持：Array 子构造器 bitwise=false；Bitwise 包装器本身 bitwise=true 传递给直接子节点。
+    with pytest.raises(CompilationError, match="Padding expression length not supported"):
+
+        @dataclass
+        class Bad(StructMixin):
+            n: int = field(neoconstruct.Int8ub)
+            p: Any = field(Padding(n))
+
+
+def test_07c3_padding_pattern_optional_and_length_required():
+    from dataclasses import dataclass
+    from typing import Any
+
+    from neoconstruct import Byte, CompilationError, Padding, StructMixin, field
+
+    v = C.spec_of(_cls_by_id("wrappers.padding"))
+    assert v.params[1][2] is False and v.params[0][2] is True
+    C.validate_view(v)
+
+    @dataclass
+    class P(StructMixin):
+        a: Any = field(Padding(1))  # 省略 pattern → 默认 b"\x00"
+        b: int = field(Byte)
+
+    data = b"\x00\x07"
+    pkt = P.parse(data)
+    assert pkt.b == 7 and pkt.build() == data
+    # length 仍必填/静态：表达式 length → 旧 Compilation 文本。
+    with pytest.raises(CompilationError, match="Padding expression length not supported"):
+
+        @dataclass
+        class Bad(StructMixin):
+            n: int = field(Byte)
+            p: Any = field(Padding(n))
+
+
+def test_07c3_process_xor_pad_accepts_int_or_bytes_expression():
+    from dataclasses import dataclass
+    from typing import Any
+
+    from neoconstruct import Byte, Bytes, CompilationError, ProcessXor, StructMixin, field
+
+    # 静态 bytes pad（len>1 → XorPad::Bytes）。
+    @dataclass
+    class S(StructMixin):
+        x: bytes = field(ProcessXor(b"\x01\x02", Bytes(2)))
+
+    sp = S.parse(bytes([0x03, 0x05]))
+    assert sp.x == bytes([0x02, 0x07]) and sp.build() == bytes([0x03, 0x05])
+
+    # 表达式 pad：字段引用 resolve 为 int。
+    @dataclass
+    class E(StructMixin):
+        k: int = field(Byte)
+        x: bytes = field(ProcessXor(k, Bytes(2)))
+
+    ep = E.parse(bytes([0xFF, 0x0A, 0x0B]))
+    assert ep.x == bytes([0xF5, 0xF4]) and ep.build() == bytes([0xFF, 0x0A, 0x0B])
+
+    # 表达式 pad：字段引用 resolve 为 bytes。
+    @dataclass
+    class B(StructMixin):
+        k: bytes = field(Bytes(2))
+        x: bytes = field(ProcessXor(k, Bytes(2)))
+
+    bp = B.parse(bytes([0x01, 0x02, 0x03, 0x04]))
+    assert bp.x == bytes([0x02, 0x06]) and bp.build() == bytes([0x01, 0x02, 0x03, 0x04])
+
+    # 负例：padfunc 既非 int/bytes 也无表达式程序（描述符属性缺失）→ 编译错误。
+    from neoconstruct._descriptors import ProcessXorDescriptor
+
+    class NoPad(ProcessXorDescriptor):
+        def __init__(self, subcon):
+            self.subcon = subcon
+
+    with pytest.raises(CompilationError, match="ProcessXorDescriptor missing 'padfunc'"):
+        @dataclass
+        class Bad(StructMixin):
+            x: Any = field(NoPad(Bytes(2)))

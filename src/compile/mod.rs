@@ -43,7 +43,6 @@ use crate::nodes::bit_padding::BitPaddingNode;
 use crate::nodes::bits_integer::{BitsIntegerNode, MAX_BITS_INTEGER};
 use crate::nodes::bitwise::BitwiseNode;
 use crate::nodes::bytes::BytesLength;
-use crate::nodes::bytewise::BytewiseNode;
 use crate::nodes::check_node::CheckNode;
 use crate::nodes::checksum::{BuiltinHash, BytesSource, ChecksumNode, HashFunc};
 use crate::nodes::computed::ComputedNode;
@@ -60,11 +59,9 @@ use crate::nodes::named_tuple::{NamedTupleMode, NamedTupleNode};
 use crate::nodes::one_of::{NoneOfNode, OneOfNode};
 use crate::nodes::padding::PaddingNode;
 use crate::nodes::pass::PassNode;
-use crate::nodes::peek::PeekNode;
 use crate::nodes::probe::ProbeNode;
 use crate::nodes::process_rotate_left::ProcessRotateLeftNode;
 use crate::nodes::process_xor::{ProcessXorNode, XorPad};
-use crate::nodes::raw_copy::RawCopyNode;
 use crate::nodes::rebuild::RebuildNode;
 use crate::nodes::select::SelectNode;
 use crate::nodes::sequence::{SequenceField, SequenceNode};
@@ -77,11 +74,9 @@ use crate::nodes::struct_node::{
     FieldMode, FieldName, InitDefault, StructField, StructNode, ValueKind,
 };
 use crate::nodes::struct_ref::StructRefNode;
-use crate::nodes::subconstruct::SubconstructNode;
 use crate::nodes::switch::{SwitchCase, SwitchKey, SwitchNode};
 use crate::nodes::tell::TellNode;
 use crate::nodes::terminated::TerminatedNode;
-use crate::nodes::transform::{ByteTransform, TransformNode};
 use crate::nodes::union::{ParseFrom, UnionNode, UnionSubcon};
 use crate::nodes::{Construct, Node};
 use crate::schema::CompiledSchema;
@@ -592,7 +587,7 @@ fn build_node_legacy(
     field_index: usize,
     expr_programs: &[Option<Py<PyAny>>],
     field_names: &[String],
-    bitwise: bool,
+    _bitwise: bool,
 ) -> Result<Node, ConstructError> {
     // 旧路径：FormatFieldDescriptor / BytesDescriptor 的 extract 分支与 "ArrayDescriptor" 类名臂已删除
     //（由 ConstructorId 分派，见 build_node_with_meta）。
@@ -672,192 +667,7 @@ fn build_node_legacy(
             let program = ExprProgram::new(ops);
             return Ok(Node::Computed(ComputedNode::new(program)));
         }
-        // BitsIntegerDescriptor → BitsIntegerNode。
-        // 仅支持常量 length（int）。表达式 length（FieldRef/ExprRef）编译期拒绝。
-        // Python 侧 BitsInteger(length, signed, swapped) / Bit() / Nibble() / Octet()
-        // 都映射到此描述符（Bit/Nibble/Octet 是 BitsInteger 的语法糖）。
-        // BitwiseDescriptor → BitwiseNode（递归编译内部 subcon，bitwise=true）。
-        // 对应 Python `Bitwise(subcon)`。内部 subcon 在 bit 域上下文编译。
-        "BitwiseDescriptor" => {
-            let inner_desc = desc
-                .getattr("subcon")
-                .map_err(|e| ConstructError::Compilation {
-                    message: format!(
-                        "BitwiseDescriptor missing 'subcon' attribute: {} (field index {})",
-                        e, field_index
-                    ),
-                })?;
-            let inner_node = build_node_from_descriptor(
-                py,
-                &inner_desc,
-                field_index,
-                expr_programs,
-                field_names,
-                true,
-            )?;
-            return Ok(Node::Bitwise(BitwiseNode::new(inner_node)));
-        }
-        // PaddingDescriptor → 根据 bitwise 上下文选择 BitPaddingNode（bit 域）
-        // 或 PaddingNode（字节域）。
-        "PaddingDescriptor" => {
-            return build_padding_node(py, desc, field_index, bitwise);
-        }
-        // BytewiseDescriptor → BytewiseNode（递归编译内部 subcon，bitwise=false）。
-        // 内部 subcon 重建字节域（递归 bitwise 上下文传播）。
-        "BytewiseDescriptor" => {
-            let inner_desc = desc
-                .getattr("subcon")
-                .map_err(|e| ConstructError::Compilation {
-                    message: format!(
-                        "BytewiseDescriptor missing 'subcon' attribute: {} (field index {})",
-                        e, field_index
-                    ),
-                })?;
-            // Bytewise 把 bit 流重组为字节流，内部回到 bitwise=false 上下文
-            let inner_node = build_node_from_descriptor(
-                py,
-                &inner_desc,
-                field_index,
-                expr_programs,
-                field_names,
-                false,
-            )?;
-            return Ok(Node::Bytewise(BytewiseNode::new(inner_node)));
-        }
-        // BitsSwappedDescriptor → TransformNode(BitSwap)。
-        // 内部 subcon 在字节域编译（变换后仍是字节，bitwise=false）。
-        "BitsSwappedDescriptor" => {
-            let inner_desc = desc
-                .getattr("subcon")
-                .map_err(|e| ConstructError::Compilation {
-                    message: format!(
-                        "BitsSwappedDescriptor missing 'subcon' attribute: {} (field index {})",
-                        e, field_index
-                    ),
-                })?;
-            let inner_node = build_node_from_descriptor(
-                py,
-                &inner_desc,
-                field_index,
-                expr_programs,
-                field_names,
-                false,
-            )?;
-            return Ok(Node::Transform(TransformNode::new(
-                inner_node,
-                ByteTransform::BitSwap,
-            )));
-        }
-        // ByteSwappedDescriptor → TransformNode(ByteSwap)。
-        "ByteSwappedDescriptor" => {
-            let inner_desc = desc
-                .getattr("subcon")
-                .map_err(|e| ConstructError::Compilation {
-                    message: format!(
-                        "ByteSwappedDescriptor missing 'subcon' attribute: {} (field index {})",
-                        e, field_index
-                    ),
-                })?;
-            let inner_node = build_node_from_descriptor(
-                py,
-                &inner_desc,
-                field_index,
-                expr_programs,
-                field_names,
-                false,
-            )?;
-            return Ok(Node::Transform(TransformNode::new(
-                inner_node,
-                ByteTransform::ByteSwap,
-            )));
-        }
-        // BL-07b："ArrayDescriptor" 类名臂已删除——由 ConstructorId "arrays.array" 分派（见文件头）。
-        // GreedyRangeDescriptor → GreedyRangeNode。
-        // 对应 Python `GreedyRange(subcon, discard)`。无 count（读到流结束），
-        // 无表达式参数（GreedyRangeDescriptor._expr_params = {}）。
-        // BL-07c-2：GreedyRange/PrefixedArray/Index/Element/RepeatUntil/StopIf 类名臂已删除
-        //（由 ConstructorId "arrays.*" 分派）。
-        // 内置 Adapter 系列（Subconstruct/Peek/RawCopy/Rebuild/Pass）。
-        //
-        // SubconstructDescriptor → SubstructNode（纯转发）。
-        // 递归编译 inner subcon（沿用 field_index，与 BitwiseDescriptor 同模式）。
-        "SubconstructDescriptor" => {
-            let inner_desc = desc
-                .getattr("subcon")
-                .map_err(|e| ConstructError::Compilation {
-                    message: format!(
-                        "SubstructDescriptor missing 'subcon' attribute: {} (field index {})",
-                        e, field_index
-                    ),
-                })?;
-            let inner_node = build_node_from_descriptor(
-                py,
-                &inner_desc,
-                field_index,
-                expr_programs,
-                field_names,
-                false,
-            )?;
-            return Ok(Node::Subconstruct(SubconstructNode::new(inner_node)));
-        }
-        // PeekDescriptor → PeekNode（seek 回退）。
-        "PeekDescriptor" => {
-            let inner_desc = desc
-                .getattr("subcon")
-                .map_err(|e| ConstructError::Compilation {
-                    message: format!(
-                        "PeekDescriptor missing 'subcon' attribute: {} (field index {})",
-                        e, field_index
-                    ),
-                })?;
-            let inner_node = build_node_from_descriptor(
-                py,
-                &inner_desc,
-                field_index,
-                expr_programs,
-                field_names,
-                false,
-            )?;
-            return Ok(Node::Peek(PeekNode::new(inner_node)));
-        }
-        // RawCopyDescriptor → RawCopyNode（捕获原始字节）。
-        "RawCopyDescriptor" => {
-            let inner_desc = desc
-                .getattr("subcon")
-                .map_err(|e| ConstructError::Compilation {
-                    message: format!(
-                        "RawCopyDescriptor missing 'subcon' attribute: {} (field index {})",
-                        e, field_index
-                    ),
-                })?;
-            let inner_node = build_node_from_descriptor(
-                py,
-                &inner_desc,
-                field_index,
-                expr_programs,
-                field_names,
-                false,
-            )?;
-            return Ok(Node::RawCopy(RawCopyNode::new(inner_node)));
-        }
-        // RebuildDescriptor → RebuildNode（build 时基于表达式重算）。
-        // func 表达式从 expr_programs[field_index]["func"] 取（与 ComputedDescriptor 同模式）。
-        "RebuildDescriptor" => {
-            return Ok(Node::Rebuild(build_rebuild_node(
-                py,
-                desc,
-                field_index,
-                expr_programs,
-                field_names,
-            )?));
-        }
-        // PassDescriptor → PassNode（no-op）。
-        "PassDescriptor" => return Ok(Node::Pass(PassNode::new())),
-        // VarIntDescriptor → VarIntNode（LEB128 无符号变长整数）。
-        // 纯 Python 描述符（无 Rust pyclass），按 type name 识别。
-        // BL-07c-1："VarIntDescriptor" / "ZigZagDescriptor" / 六个 strings 类名臂已删除
-        //（由 ConstructorId "primitive.varint" / "primitive.zigzag" / "strings.*" 分派）。
-        // ZigZagDescriptor → ZigZagNode（有符号变长整数）。
+        // BL-07c-3：Subconstruct/Peek/RawCopy/Rebuild/Pass 类名臂已删除（由 ConstructorId "wrappers.*" 分派）。
         // AdapterDescriptor → AdapterCallbackNode（用户面 Adapter 嵌入 Struct 钩子）。
         // subcon 在 Rust 内执行，_decode/_encode 通过 Py<PyAny> 引用回调。
         //
@@ -1005,47 +815,7 @@ fn build_node_legacy(
                     .with_path_label(field_names.get(field_index).cloned()),
             ));
         }
-        // === Aligned ===
-        // AlignedDescriptor → AlignedNode（对齐包装）。
-        // modulus 可为 int 常量或 FieldRef/ExprRef 表达式（与 SeekDescriptor at 同模式）。
-        // pattern 是 1 字节 bytes，编译期提取为 u8。
-        // 递归编译 subcon（沿用 field_index，与 BitwiseDescriptor 同模式）。
-        "AlignedDescriptor" => {
-            return Ok(Node::Aligned(build_aligned_node(
-                py,
-                desc,
-                field_index,
-                expr_programs,
-                field_names,
-            )?));
-        }
-        // === Hex / HexDump ===
-        // HexDescriptor → HexNode（Hex 显示包装，Rust Node 非 AdapterCallback）。
-        // 递归编译 subcon + 编译期物化 3 个 Hex 显示类（load_hex_display_classes）。
-        // fmtstr 编译期预算并 intern 为 Py<PyString>。
-        "HexDescriptor" => {
-            return Ok(Node::Hex(build_hex_node(
-                py,
-                desc,
-                field_index,
-                expr_programs,
-                field_names,
-            )?));
-        }
-        // HexDumpDescriptor → HexDumpNode（同 Hex，仅显示类不同，2 个 HexDump 类）。
-        "HexDumpDescriptor" => {
-            return Ok(Node::HexDump(build_hexdump_node(
-                py,
-                desc,
-                field_index,
-                expr_programs,
-                field_names,
-            )?));
-        }
-        // === Checksum ===
-        // ChecksumDescriptor → ChecksumNode。
-        // hashfunc 识别：HashAlgo enum 值 → BuiltinHash；Python callable → PythonCallable。
-        // bytes_source 识别：start/end 表达式 → StreamRange；field_name → ContextBytes。
+        // BL-07c-3：Aligned/Hex/HexDump 类名臂已删除（由 ConstructorId "wrappers.*" 分派）。
         "ChecksumDescriptor" => {
             return Ok(Node::Checksum(build_checksum_node(
                 py,
@@ -1124,30 +894,7 @@ fn build_node_legacy(
                 field_names,
             )?));
         }
-        // ProcessXorDescriptor → ProcessXorNode。
-        // padfunc int/bytes 编译期物化为 XorPad::Int/Bytes；FieldRef/ExprRef 编译为 XorPad::Expr。
-        "ProcessXorDescriptor" => {
-            return Ok(Node::ProcessXor(build_process_xor_node(
-                py,
-                desc,
-                field_index,
-                expr_programs,
-                field_names,
-            )?));
-        }
-        // ProcessRotateLeftDescriptor → ProcessRotateLeftNode。
-        // amount/group int 包装为单 op ExprProgram；FieldRef/ExprRef 同。
-        "ProcessRotateLeftDescriptor" => {
-            return Ok(Node::ProcessRotateLeft(build_process_rotate_left_node(
-                py,
-                desc,
-                field_index,
-                expr_programs,
-                field_names,
-            )?));
-        }
-        // NamedTupleDescriptor → NamedTupleNode。
-        // factory 编译期物化（调 collections.namedtuple）；inner 类型推断 mode。
+        // BL-07c-3：ProcessXor/ProcessRotateLeft 类名臂已删除（由 ConstructorId "wrappers.*" 分派）。
         "NamedTupleDescriptor" => {
             return Ok(Node::NamedTuple(build_named_tuple_node(
                 py,
@@ -1590,7 +1337,7 @@ pub(crate) fn build_bits_integer_node(
 /// - 表达式 length → `Compilation`（"Padding expression length not supported"）
 /// - length 为负 → `Compilation`（"length must be non-negative"）
 /// - bit 域 pattern 非 {0x00, 0x01} → `Padding`（由 BitPaddingNode::new 触发）
-fn build_padding_node(
+pub(crate) fn build_padding_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
@@ -2076,7 +1823,7 @@ fn build_focused_seq_node(
 /// Python Rebuild.func 可以是任意 callable lambda。neoconstruct 收窄为仅表达式
 /// （FieldRef/ExprRef/int，与 RepeatUntil 同约束）。字段包装：RO 用 `rfield(Rebuild(...))`；
 /// v0.1.1 起 `field(Rebuild(...))`（RW）也允许（隐式 default=None，build 用表达式值）。
-fn build_rebuild_node(
+pub(crate) fn build_rebuild_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
@@ -2701,7 +2448,7 @@ fn build_probe_node(
 /// 从 `AlignedDescriptor` 构建 `AlignedNode`。
 ///
 /// AlignedDescriptor 字段：modulus（int 或 FieldRef/ExprRef）+ subcon + pattern（bytes len 1）。
-fn build_aligned_node(
+pub(crate) fn build_aligned_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
@@ -2823,7 +2570,7 @@ fn build_aligned_node(
 ///
 /// HexDescriptor 字段：subcon。display_classes 与 fmtstr 在编译期物化/预算。
 /// fmtstr 编译期 intern 为 `Py<PyString>`，parse 时直接借用。
-fn build_hex_node(
+pub(crate) fn build_hex_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
@@ -2869,7 +2616,7 @@ fn build_hex_node(
 /// 从 `HexDumpDescriptor` 构建 `HexDumpNode`。
 ///
 /// HexDumpDescriptor 字段：subcon。display_classes 在编译期物化（2 个 HexDump 显示类）。
-fn build_hexdump_node(
+pub(crate) fn build_hexdump_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
@@ -3511,7 +3258,7 @@ fn build_sequence_node(
 }
 
 /// 从 `ProcessXorDescriptor` 构建 `ProcessXorNode`。
-fn build_process_xor_node(
+pub(crate) fn build_process_xor_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
@@ -3557,7 +3304,7 @@ fn build_process_xor_node(
 }
 
 /// 从 `ProcessRotateLeftDescriptor` 构建 `ProcessRotateLeftNode`。
-fn build_process_rotate_left_node(
+pub(crate) fn build_process_rotate_left_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,

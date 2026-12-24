@@ -610,6 +610,205 @@ const SEEK: ConstructorEntry = entry(
     super::family_c2::build_seek,
 );
 
+// ---------------------------------------------------------------------------
+// BL-07c-3：wrappers 族
+// ---------------------------------------------------------------------------
+
+const SUBCON_CHILD: ParamSpec = ParamSpec {
+    name: "subcon",
+    kind: ParamKind::Child,
+    required: true,
+};
+const SUBCON_SLOT: ChildSlotSpec = ChildSlotSpec {
+    attr: "subcon",
+    shape: ChildShape::Single,
+};
+const fn only_subcon(id: &'static str, builder: BuilderFn) -> ConstructorEntry {
+    entry(
+        id,
+        Family::Wrappers,
+        &[SUBCON_CHILD],
+        &[],
+        &[SUBCON_SLOT],
+        builder,
+    )
+}
+
+const BITWISE: ConstructorEntry = only_subcon("wrappers.bitwise", super::family_c3::build_bitwise);
+const BITS_SWAPPED: ConstructorEntry = only_subcon(
+    "wrappers.bits_swapped",
+    super::family_c3::build_bits_swapped,
+);
+const BYTE_SWAPPED: ConstructorEntry = only_subcon(
+    "wrappers.byte_swapped",
+    super::family_c3::build_byte_swapped,
+);
+const BYTEWISE: ConstructorEntry =
+    only_subcon("wrappers.bytewise", super::family_c3::build_bytewise);
+
+/// `wrappers.hex` / `wrappers.hex_dump`：显示包装器。
+const HEX: ConstructorEntry = only_subcon("wrappers.hex", super::family_c3::build_hex);
+const HEX_DUMP: ConstructorEntry =
+    only_subcon("wrappers.hex_dump", super::family_c3::build_hex_dump);
+
+/// `wrappers.aligned`：modulus（静态或站点）+ subcon + pattern。
+const ALIGNED: ConstructorEntry = entry(
+    "wrappers.aligned",
+    Family::Wrappers,
+    &[
+        ParamSpec {
+            name: "modulus",
+            kind: ParamKind::StaticOrExprSite {
+                int_literal_is_expr: false,
+            },
+            required: true,
+        },
+        SUBCON_CHILD,
+        ParamSpec {
+            name: "pattern",
+            kind: ParamKind::Static,
+            required: false,
+        },
+    ],
+    &[ExprSiteSpec {
+        site_id: "modulus",
+        param: "modulus",
+        expected_type: ExprTypeRef::Int,
+    }],
+    &[SUBCON_SLOT],
+    super::family_c3::build_aligned,
+);
+
+/// `wrappers.padding`：length 静态必填（表达式 length → Compilation，旧文本）；pattern 静态可选
+///（Python 侧默认 `b"\x00"` → 0，实例总带属性）。
+const PADDING: ConstructorEntry = entry(
+    "wrappers.padding",
+    Family::Wrappers,
+    &[
+        ParamSpec {
+            name: "length",
+            kind: ParamKind::Static,
+            required: true,
+        },
+        ParamSpec {
+            name: "pattern",
+            kind: ParamKind::Static,
+            required: false,
+        },
+    ],
+    &[],
+    &[],
+    super::family_c3::build_padding,
+);
+
+/// `wrappers.pass`：无参数。
+const PASS: ConstructorEntry = no_params(
+    "wrappers.pass",
+    Family::Wrappers,
+    super::family_c3::build_pass,
+);
+
+/// `wrappers.peek`：subcon。
+const PEEK: ConstructorEntry = only_subcon("wrappers.peek", super::family_c3::build_peek);
+
+/// `wrappers.process_rotate_left`：subcon + amount / group（int 常量静态：Python 侧不产出站点程序，
+/// Rust builder 自行包 Const 程序；非 int → 站点，故 `int_literal_is_expr: false`）。
+const PROCESS_ROTATE_LEFT: ConstructorEntry = entry(
+    "wrappers.process_rotate_left",
+    Family::Wrappers,
+    &[
+        ParamSpec {
+            name: "amount",
+            kind: ParamKind::StaticOrExprSite {
+                int_literal_is_expr: false,
+            },
+            required: true,
+        },
+        ParamSpec {
+            name: "group",
+            kind: ParamKind::StaticOrExprSite {
+                int_literal_is_expr: false,
+            },
+            required: true,
+        },
+        SUBCON_CHILD,
+    ],
+    &[
+        ExprSiteSpec {
+            site_id: "amount",
+            param: "amount",
+            expected_type: ExprTypeRef::Int,
+        },
+        ExprSiteSpec {
+            site_id: "group",
+            param: "group",
+            expected_type: ExprTypeRef::Int,
+        },
+    ],
+    &[SUBCON_SLOT],
+    super::family_c3::build_process_rotate_left,
+);
+
+/// `wrappers.process_xor`：padfunc（int / bytes 静态或站点 `pad`）+ subcon。
+const PROCESS_XOR: ConstructorEntry = entry(
+    "wrappers.process_xor",
+    Family::Wrappers,
+    &[
+        ParamSpec {
+            name: "padfunc",
+            kind: ParamKind::StaticOrExprSite {
+                int_literal_is_expr: false,
+            },
+            required: true,
+        },
+        SUBCON_CHILD,
+    ],
+    &[ExprSiteSpec {
+        site_id: "pad",
+        param: "padfunc",
+        expected_type: ExprTypeRef::Any,
+    }],
+    &[SUBCON_SLOT],
+    super::family_c3::build_process_xor,
+);
+
+/// `wrappers.raw_copy`：subcon。
+const RAW_COPY: ConstructorEntry =
+    only_subcon("wrappers.raw_copy", super::family_c3::build_raw_copy);
+
+/// `wrappers.rebuild`：subcon + func 站点。
+const REBUILD: ConstructorEntry = entry(
+    "wrappers.rebuild",
+    Family::Wrappers,
+    &[
+        ParamSpec {
+            name: "subcon",
+            kind: ParamKind::Child,
+            required: true,
+        },
+        ParamSpec {
+            name: "func",
+            kind: ParamKind::StaticOrExprSite {
+                int_literal_is_expr: true,
+            },
+            required: true,
+        },
+    ],
+    &[ExprSiteSpec {
+        site_id: "func",
+        param: "func",
+        expected_type: ExprTypeRef::Any,
+    }],
+    &[SUBCON_SLOT],
+    super::family_c3::build_rebuild,
+);
+
+/// `wrappers.subconstruct`：subcon。
+const SUBCONSTRUCT: ConstructorEntry = only_subcon(
+    "wrappers.subconstruct",
+    super::family_c3::build_subconstruct,
+);
+
 /// 全量注册表（**必须**按 `ConstructorId.as_str()` 字典序排列，`lookup` 依赖此不变量）。
 pub static REGISTRY: &[ConstructorEntry] = &[
     ARRAY,
@@ -635,6 +834,21 @@ pub static REGISTRY: &[ConstructorEntry] = &[
     NULL_TERMINATED,
     PADDED_STRING,
     PASCAL_STRING,
+    ALIGNED,
+    BITS_SWAPPED,
+    BITWISE,
+    BYTE_SWAPPED,
+    BYTEWISE,
+    HEX,
+    HEX_DUMP,
+    PADDING,
+    PASS,
+    PEEK,
+    PROCESS_ROTATE_LEFT,
+    PROCESS_XOR,
+    RAW_COPY,
+    REBUILD,
+    SUBCONSTRUCT,
 ];
 
 /// 生产查找：排序切片二分。
@@ -1058,13 +1272,13 @@ mod tests {
         );
         // 生产 lookup/all 不受影响。
         assert!(lookup("wrappers.custom").is_none());
-        assert_eq!(all().len(), 23);
+        assert_eq!(all().len(), 38);
         // lookup_with / all_with 看见 overlay；同 ID 覆盖以 overlay 为准。
         assert!(lookup_with(Some(&overlay), "wrappers.custom").is_some());
         assert!(lookup_with(Some(&overlay), "primitive.bytes").is_some());
         assert!(lookup_with(None, "wrappers.custom").is_none());
         let all_o = all_with(Some(&overlay));
-        assert_eq!(all_o.len(), 24);
+        assert_eq!(all_o.len(), 39);
         check_entries(all_o).expect("overlay entries consistent");
         overlay.insert(
             "primitive.bytes",

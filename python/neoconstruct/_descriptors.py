@@ -433,6 +433,8 @@ class BitwiseDescriptor:
     """
 
     __slots__ = ("subcon",)
+    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.bitwise`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "wrappers.bitwise"
 
     def __init__(self, subcon):
         """初始化 Bitwise 描述符。
@@ -498,6 +500,8 @@ class PaddingDescriptor:
     """
 
     __slots__ = ("length", "pattern")
+    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.padding`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "wrappers.padding"
 
     def __init__(self, length, pattern=b"\x00"):
         """初始化 Padding 描述符。
@@ -568,6 +572,8 @@ class BytewiseDescriptor:
     """
 
     __slots__ = ("subcon",)
+    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.bytewise`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "wrappers.bytewise"
 
     def __init__(self, subcon):
         """初始化 Bytewise 描述符。
@@ -611,6 +617,8 @@ class BitsSwappedDescriptor:
     """
 
     __slots__ = ("subcon",)
+    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.bits_swapped`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "wrappers.bits_swapped"
 
     def __init__(self, subcon):
         """初始化 BitsSwapped 描述符。
@@ -653,6 +661,8 @@ class ByteSwappedDescriptor:
     """
 
     __slots__ = ("subcon",)
+    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.byte_swapped`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "wrappers.byte_swapped"
 
     def __init__(self, subcon):
         """初始化 ByteSwapped 描述符。
@@ -1854,6 +1864,8 @@ class SubconstructDescriptor:
     """
 
     __slots__ = ("subcon",)
+    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.subconstruct`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "wrappers.subconstruct"
 
     _expr_params = {}
 
@@ -1898,6 +1910,8 @@ class PeekDescriptor:
     """
 
     __slots__ = ("subcon",)
+    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.peek`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "wrappers.peek"
 
     _expr_params = {}
 
@@ -1947,6 +1961,8 @@ class RawCopyDescriptor:
     """
 
     __slots__ = ("subcon",)
+    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.raw_copy`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "wrappers.raw_copy"
 
     _expr_params = {}
 
@@ -2003,6 +2019,8 @@ class RebuildDescriptor:
     """
 
     __slots__ = ("subcon", "func")
+    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.rebuild`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "wrappers.rebuild"
 
     def __init__(self, subcon, func):
         """初始化 Rebuild 描述符。
@@ -2068,6 +2086,8 @@ class PassDescriptor:
     """
 
     __slots__ = ()
+    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.pass`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "wrappers.pass"
 
     _expr_params = {}
 
@@ -2725,6 +2745,8 @@ class AlignedDescriptor:
     """
 
     __slots__ = ("modulus", "subcon", "pattern")
+    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.aligned`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "wrappers.aligned"
 
     def __init__(self, modulus, subcon, pattern=b"\x00"):
         """初始化 Aligned 描述符。
@@ -2821,6 +2843,8 @@ class HexDescriptor:
     """
 
     __slots__ = ("subcon",)
+    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.hex`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "wrappers.hex"
 
     _expr_params = {}
 
@@ -2890,6 +2914,8 @@ class HexDumpDescriptor:
     """
 
     __slots__ = ("subcon",)
+    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.hex_dump`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "wrappers.hex_dump"
 
     _expr_params = {}
 
@@ -3708,6 +3734,8 @@ class ProcessXorDescriptor:
     """
 
     __slots__ = ("padfunc", "subcon")
+    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.process_xor`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "wrappers.process_xor"
 
     def __init__(self, padfunc, subcon):
         """初始化 ProcessXor 描述符。
@@ -3777,6 +3805,8 @@ class ProcessRotateLeftDescriptor:
     """
 
     __slots__ = ("amount", "group", "subcon")
+    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.process_rotate_left`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "wrappers.process_rotate_left"
 
     def __init__(self, amount, group, subcon):
         """初始化 ProcessRotateLeft 描述符。"""

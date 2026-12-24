@@ -2273,6 +2273,7 @@ fn make_bitwise_descriptor(py: Python<'_>, subcon: Py<PyAny>) -> Py<PyAny> {
     let globals = PyDict::new_bound(py);
     let code = concat!(
         "class BitwiseDescriptor:\n",
+        "    __constructor_id__ = 'wrappers.bitwise'\n",
         "    __slots__ = ('subcon',)\n",
         "    def __init__(self, subcon):\n",
         "        self.subcon = subcon\n",
@@ -2539,6 +2540,7 @@ fn make_padding_descriptor(py: Python<'_>, length: i64, pattern: u8) -> Py<PyAny
     let globals = PyDict::new_bound(py);
     let code = concat!(
         "class PaddingDescriptor:\n",
+        "    __constructor_id__ = 'wrappers.padding'\n",
         "    def __init__(self, length, pattern):\n",
         "        self.length = length\n",
         "        self.pattern = pattern\n",
@@ -2566,6 +2568,7 @@ fn make_bytewise_descriptor(py: Python<'_>, subcon: Py<PyAny>) -> Py<PyAny> {
     let globals = PyDict::new_bound(py);
     let code = concat!(
         "class BytewiseDescriptor:\n",
+        "    __constructor_id__ = 'wrappers.bytewise'\n",
         "    __slots__ = ('subcon',)\n",
         "    def __init__(self, subcon):\n",
         "        self.subcon = subcon\n",
@@ -2585,6 +2588,7 @@ fn make_bits_swapped_descriptor(py: Python<'_>, subcon: Py<PyAny>) -> Py<PyAny> 
     let globals = PyDict::new_bound(py);
     let code = concat!(
         "class BitsSwappedDescriptor:\n",
+        "    __constructor_id__ = 'wrappers.bits_swapped'\n",
         "    __slots__ = ('subcon',)\n",
         "    def __init__(self, subcon):\n",
         "        self.subcon = subcon\n",
@@ -2604,6 +2608,7 @@ fn make_byte_swapped_descriptor(py: Python<'_>, subcon: Py<PyAny>) -> Py<PyAny> 
     let globals = PyDict::new_bound(py);
     let code = concat!(
         "class ByteSwappedDescriptor:\n",
+        "    __constructor_id__ = 'wrappers.byte_swapped'\n",
         "    __slots__ = ('subcon',)\n",
         "    def __init__(self, subcon):\n",
         "        self.subcon = subcon\n",

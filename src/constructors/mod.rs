@@ -11,6 +11,7 @@
 
 pub mod family_c1;
 pub mod family_c2;
+pub mod family_c3;
 pub mod pilot;
 pub mod registry;
 pub mod spec;
