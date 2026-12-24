@@ -1,14 +1,19 @@
 //! 层/职责：L4b 构造器规格注册表入口（BL-07a）——编译器/builder 骨架、`NodeMeta`、
 //! Python 派生视图 `constructor_spec(id)` / `constructor_ids()`。
 //!
-//! BL-07a 零行为变化：`compile/mod.rs` 仍走旧 match 分派；本模块只定义与暴露。
+//! BL-07a 定义与暴露；BL-07b 起 `primitive.format_field` / `primitive.bytes` / `arrays.array`
+//! 由 `pilot::builder` 经 `compile::build_node_by_constructor_id` 分派，其余族仍走旧 match（07c）。
 
 // pyo3 0.22 #[pyfunction] 宏展开生成 `PyErr.into()` 冗余转换（clippy::useless_conversion，同 schema.rs）。
 #![allow(clippy::useless_conversion)]
+// clippy 对带文档注释/多行初始化的 thread_local! 宏误报 missing_const_for_thread_local（初始化器已是 const）。
+#![allow(clippy::missing_const_for_thread_local)]
 
+pub mod pilot;
 pub mod registry;
 pub mod spec;
 
+use crate::error::ConstructError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 use pyo3::IntoPy;
@@ -16,6 +21,7 @@ use pyo3::IntoPy;
 use crate::nodes::struct_node::ValueKind;
 use crate::nodes::Node;
 
+pub use registry::BuilderFn;
 pub use registry::ConstructorEntry;
 pub use registry::{all, all_with, init_check, lookup, lookup_with, RegistryOverlay};
 pub use spec::{
@@ -37,11 +43,42 @@ pub struct BuiltNode {
     pub meta: NodeMeta,
 }
 
-/// 编译器上下文骨架（07b 起扩展：GIL、表达式程序、`bitwise` 等）。
-/// `overlay`：测试专用注册表 overlay（默认 `None`；生产路径无 mutable registry）。
+/// 子槽位递归编译回调：沿用当前字段的 field_index、表达式程序、field_names；`bitwise` 由
+/// builder 显式给出（位域包装器传 `c.bitwise`，Array 保持旧语义 `false`）。
+pub type CompileChildFn =
+    for<'b> fn(&mut Compiler<'_>, &'b Bound<'b, PyAny>, bool) -> Result<Node, ConstructError>;
+
+// 测试专用注册表 overlay 的编译期接线（AC-DESC-11）：`with_overlay` 作用域内，所有
+// `lookup_with` / `Compiler.overlay` 看见该 overlay；生产路径恒 `None`（无 mutable registry）。
+// 用 thread_local 而非给 ~60 个递归调用点透传新参数；只在编译期读取。
+thread_local! {
+    static COMPILE_OVERLAY: std::cell::RefCell<Option<&'static RegistryOverlay>> =
+        const { std::cell::RefCell::new(const { None }) };
+}
+
+/// 在 overlay 作用域内运行 `f`（测试钩子；overlay 须 `'static`，测试用 `Box::leak`）。
+pub fn with_overlay<R>(overlay: &'static RegistryOverlay, f: impl FnOnce() -> R) -> R {
+    COMPILE_OVERLAY.with(|o| *o.borrow_mut() = Some(overlay));
+    let r = f();
+    COMPILE_OVERLAY.with(|o| *o.borrow_mut() = None);
+    r
+}
+
+/// 当前编译作用域的 overlay（生产恒 `None`）。
+pub fn current_overlay() -> Option<&'static RegistryOverlay> {
+    COMPILE_OVERLAY.with(|o| *o.borrow())
+}
+
+/// 编译器上下文：一次字段编译的输入（GIL、字段索引、该类表达式程序、字段名、bit 域）。
+/// `overlay`：当前编译作用域的测试 overlay（见 [`current_overlay`]；生产 `None`）。
 pub struct Compiler<'a> {
     pub py: Python<'a>,
     pub overlay: Option<&'a RegistryOverlay>,
+    pub field_index: usize,
+    pub expr_programs: &'a [Option<Py<PyAny>>],
+    pub field_names: &'a [String],
+    pub bitwise: bool,
+    pub compile_child: CompileChildFn,
 }
 
 /// builder 输入：描述符对象引用（07b 起按 spec 的 params/children 读取属性）。
@@ -163,7 +200,13 @@ pub fn init(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     init_check().map_err(pyo3::exceptions::PyImportError::new_err)?;
     m.add_function(wrap_pyfunction!(constructor_spec, m)?)?;
     m.add_function(wrap_pyfunction!(constructor_ids, m)?)?;
-    // pyclass 描述符：类型对象 setattr（在单例注册之前；id_of 只读类型 MRO，实例属性无法覆盖）。
+    ensure_type_ids(py)?;
+    Ok(())
+}
+
+/// 给 pyclass 描述符类型对象挂 `__constructor_id__`（模块初始化与 Rust 单测共用；在单例注册
+/// 之前调用；`id_of_type` 只读类型 MRO，实例属性无法覆盖）。
+pub(crate) fn ensure_type_ids(py: Python<'_>) -> PyResult<()> {
     py.get_type_bound::<crate::descriptors::FormatFieldDescriptor>()
         .setattr("__constructor_id__", "primitive.format_field")?;
     py.get_type_bound::<crate::descriptors::BytesDescriptor>()

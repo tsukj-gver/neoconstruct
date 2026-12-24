@@ -23,9 +23,8 @@ pub type BuilderFn = for<'a, 'b> fn(
 /// 注册表条目：规格 + builder（BL-07a 为占位 `None`）。
 pub struct ConstructorEntry {
     pub spec: ConstructorSpec,
-    /// **BL-07a 占位**：生产条目恒为 `None`（分派仍走 `compile/mod.rs` 旧 match）。
-    /// 07b 切分派时：`init_check` / 覆盖测试**必须拒绝 `None`**（见 `tests::no_builder_is_only_an_07a_placeholder`），
-    /// 不可永久占位。
+    /// 族 builder。**生产条目必须为 `Some`**（`init_check` 强制；07b 起三试点族已填充）；
+    /// `None` 仅允许出现在测试 overlay 的占位条目中。
     pub builder: Option<BuilderFn>,
 }
 
@@ -35,11 +34,13 @@ const fn entry(
     params: &'static [ParamSpec],
     expr_sites: &'static [ExprSiteSpec],
     children: &'static [ChildSlotSpec],
+    builder: BuilderFn,
 ) -> ConstructorEntry {
-    entry_with_loop(id, family, params, expr_sites, children, &[])
+    entry_with_loop(id, family, params, expr_sites, children, &[], builder)
 }
 
-/// 带 `loop_slots` 的条目构造（仅 Arrays 族可非空）。
+/// 带 `loop_slots` 的条目构造（生产可用；仅 Arrays 族可非空——07c-2 RepeatUntil 迁移时声明
+/// `[LoopSlot::Index, LoopSlot::Element]`）。
 const fn entry_with_loop(
     id: &'static str,
     family: Family,
@@ -47,6 +48,7 @@ const fn entry_with_loop(
     expr_sites: &'static [ExprSiteSpec],
     children: &'static [ChildSlotSpec],
     loop_slots: &'static [LoopSlot],
+    builder: BuilderFn,
 ) -> ConstructorEntry {
     ConstructorEntry {
         spec: ConstructorSpec {
@@ -57,7 +59,7 @@ const fn entry_with_loop(
             children,
             loop_slots,
         },
-        builder: None,
+        builder: Some(builder),
     }
 }
 
@@ -76,6 +78,7 @@ const FORMAT_FIELD: ConstructorEntry = entry(
     }],
     &[],
     &[],
+    super::pilot::build_format_field,
 );
 
 /// `primitive.bytes`：`length` 静态或站点（精确 int 常量保持静态，`int_literal_is_expr=false`）。
@@ -95,6 +98,7 @@ const BYTES: ConstructorEntry = entry(
         expected_type: ExprTypeRef::Int,
     }],
     &[],
+    super::pilot::build_bytes,
 );
 
 /// `arrays.array`：`count` 站点 + `subcon` 子槽位（Single）+ `discard` 静态可选。
@@ -129,6 +133,7 @@ const ARRAY: ConstructorEntry = entry(
         attr: "subcon",
         shape: ChildShape::Single,
     }],
+    super::pilot::build_array,
 );
 
 /// 全量注册表（**必须**按 `ConstructorId.as_str()` 字典序排列，`lookup` 依赖此不变量）。
@@ -284,6 +289,19 @@ pub fn check_entries<'a>(
 /// 注册表一致性检查（模块初始化与 `cargo test` 均调用；失败 → `PyImportError`）。
 pub fn init_check() -> Result<(), String> {
     check_entries(REGISTRY.iter())
+        // 生产条目 builder 必须为 Some（07a 占位出口已翻转；None 仅允许测试 overlay）。
+        .and_then(|_| {
+            let missing: Vec<&str> = REGISTRY
+                .iter()
+                .filter(|e| e.builder.is_none())
+                .map(|e| e.spec.id.as_str())
+                .collect();
+            if missing.is_empty() {
+                Ok(())
+            } else {
+                Err(format!("production entries without builder: {:?}", missing))
+            }
+        })
         // 6. 排序不变量（lookup 二分依赖）。
         .and_then(|_| {
             let sorted = REGISTRY
@@ -653,19 +671,14 @@ mod tests {
         assert!(all().iter().all(|e| e.spec.loop_slots.is_empty()));
     }
 
-    /// 07a 占位清单：生产条目 builder 恒为 `None`。**07b 切分派时必须翻转此断言**：
-    /// 任一条目 `builder.is_none()` → `init_check` 拒绝 / 覆盖测试失败。
+    /// 07b：生产条目 builder 必须全部为 `Some`（07a 占位出口已翻转）。
     #[test]
-    fn no_builder_is_only_an_07a_placeholder() {
-        let without_builder: Vec<&str> = all()
-            .iter()
-            .filter(|e| e.builder.is_none())
-            .map(|e| e.spec.id.as_str())
-            .collect();
-        assert_eq!(
-            without_builder,
-            vec!["arrays.array", "primitive.bytes", "primitive.format_field"]
-        );
+    fn all_production_builders_are_present() {
+        assert!(all().iter().all(|e| e.builder.is_some()));
+        init_check().expect("init_check requires builders");
+        let placeholder = spec_with("wrappers.t", Family::Wrappers, &[], &[], &[]);
+        assert!(placeholder.builder.is_none());
+        check_entries(std::iter::once(&placeholder)).expect("overlay placeholders allowed");
     }
 
     #[test]

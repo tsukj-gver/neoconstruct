@@ -35,18 +35,15 @@
 #![allow(clippy::missing_const_for_thread_local)]
 
 use crate::call_user::{call_user_with, CallSite};
-use crate::descriptors::{
-    BytesDescriptor, BytesIntegerDescriptor, FormatFieldDescriptor, GreedyBytesDescriptor,
-};
+use crate::descriptors::{BytesIntegerDescriptor, GreedyBytesDescriptor};
 use crate::error::ConstructError;
 use crate::expr::{ExprOp, ExprProgram};
 use crate::nodes::adapter_callback::AdapterCallbackNode;
 use crate::nodes::aligned::AlignedNode;
-use crate::nodes::array::{ArrayNode, CountSource};
 use crate::nodes::bit_padding::BitPaddingNode;
 use crate::nodes::bits_integer::{BitsIntegerNode, MAX_BITS_INTEGER};
 use crate::nodes::bitwise::BitwiseNode;
-use crate::nodes::bytes::{BytesLength, BytesNode};
+use crate::nodes::bytes::BytesLength;
 use crate::nodes::bytes_integer::BytesIntegerNode;
 use crate::nodes::bytewise::BytewiseNode;
 use crate::nodes::check_node::CheckNode;
@@ -58,7 +55,6 @@ use crate::nodes::element::ElementNode;
 use crate::nodes::enum_node::EnumNode;
 use crate::nodes::flags_enum::FlagsEnumNode;
 use crate::nodes::focused_seq::{FocusedSeqField, FocusedSeqNode};
-use crate::nodes::format_field::FormatFieldNode;
 use crate::nodes::greedy_bytes::GreedyBytesNode;
 use crate::nodes::greedy_range::GreedyRangeNode;
 use crate::nodes::hex::{load_hex_display_classes, load_hexdump_display_classes, HexNode};
@@ -109,7 +105,7 @@ use crate::value_gate::{
     repr_user, type_dict_lookup,
 };
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyFrozenSet, PyInt, PyList, PyString, PyTuple, PyType};
+use pyo3::types::{PyDict, PyFrozenSet, PyList, PyString, PyTuple, PyType};
 
 /// StructMixin 子类通过此属性标识自身（由纯 Python 的 StructMixin 设置）。
 const STRUCTMIXIN_COMPILED_ATTR: &str = "_construct_compiled";
@@ -242,7 +238,7 @@ pub fn compile_schema(
     let mut fields: Vec<StructField> = Vec::with_capacity(field_names.len());
     for (i, (name, desc)) in field_names.iter().zip(descriptors.iter()).enumerate() {
         let desc_bound = desc.bind(py);
-        let node = build_node_from_descriptor(
+        let (node, migrated_kind) = build_node_with_meta(
             py,
             desc_bound,
             i,
@@ -251,10 +247,10 @@ pub fn compile_schema(
             bitwise,
         )
         .map_err(|e| with_field_context(e, name))?;
-        // 值来源分类：按根节点单点判定；expr_derived = 该字段的表达式
-        // 程序非空（subcon 树内含表达式消费者）→ Instance 实例化降为 Optional。
+        // 值来源分类：已迁移族用 builder 返回的 ValueKind（值策略单一源，expr_derived 已回填）；
+        // 其余族按根节点单点判定；expr_derived = 该字段的表达式程序非空 → Instance 降为 Optional。
         let expr_derived = expr_programs_slice.get(i).is_some_and(|p| p.is_some());
-        let kind = ValueKind::classify(py, &node, expr_derived);
+        let kind = migrated_kind.unwrap_or_else(|| ValueKind::classify(py, &node, expr_derived));
         // FieldName::new 创建 interned PyString 缓存。
         // mode 从解析后的 modes_resolved 取。
         let field = StructField {
@@ -486,6 +482,97 @@ fn collect_local_names(subcons: &Bound<'_, pyo3::types::PyList>) -> Vec<String> 
 // 描述符 → 节点
 // ---------------------------------------------------------------------------
 
+/// 子槽位递归编译回调（供 constructors::Compiler 的 builder 使用）。
+/// 沿用当前字段的 field_index、表达式程序、field_names；bitwise 由 builder 显式给出。
+fn compile_child_from_compiler(
+    c: &mut crate::constructors::Compiler<'_>,
+    desc: &Bound<'_, PyAny>,
+    bitwise: bool,
+) -> Result<Node, ConstructError> {
+    let node = build_node_with_meta(
+        c.py,
+        desc,
+        c.field_index,
+        c.expr_programs,
+        c.field_names,
+        bitwise,
+    )?;
+    Ok(node.0)
+}
+
+/// BL-07b：`ConstructorId` 分派——类型 MRO 读 `__constructor_id__` → `lookup_with(overlay)` →
+/// builder。仅已迁移族（注册表条目）命中；其余族返回 `None` 继续走旧路径。
+/// 返回 `(node, Some(meta.value))`；`expr_derived` 由编译器按站点程序回填（设计 §2.2）。
+fn build_node_by_constructor_id(
+    py: Python<'_>,
+    desc: &Bound<'_, PyAny>,
+    field_index: usize,
+    expr_programs: &[Option<Py<PyAny>>],
+    field_names: &[String],
+    bitwise: bool,
+) -> Result<Option<(Node, crate::nodes::struct_node::ValueKind)>, ConstructError> {
+    let cls = desc.get_type();
+    let Some(id) = crate::constructors::id_of_type(&cls) else {
+        return Ok(None);
+    };
+    let overlay = crate::constructors::current_overlay();
+    let entry = match crate::constructors::lookup_with(overlay, &id) {
+        Some(e) => e,
+        None => {
+            // 有 ID 但未登记：视为显式声明了未知构造器 → 编译错误（不回落旧路径）。
+            return Err(ConstructError::Compilation {
+                message: format!(
+                    "descriptor type '{}' declares unknown __constructor_id__ '{}' (field index {})",
+                    cls.name().map(|n| n.to_string()).unwrap_or_default(),
+                    id,
+                    field_index
+                ),
+            });
+        }
+    };
+    let Some(builder) = entry.builder else {
+        return Err(ConstructError::Compilation {
+            message: format!(
+                "constructor '{}' has no builder (not migrated; field index {})",
+                id, field_index
+            ),
+        });
+    };
+    let mut compiler = crate::constructors::Compiler {
+        py,
+        overlay,
+        field_index,
+        expr_programs,
+        field_names,
+        bitwise,
+        compile_child: compile_child_from_compiler,
+    };
+    let input = crate::constructors::DescriptorInput { desc };
+    let built = builder(&mut compiler, &input)?;
+    let expr_derived = expr_programs.get(field_index).is_some_and(|p| p.is_some());
+    let built = crate::constructors::pilot::finish_meta(built, expr_derived);
+    Ok(Some((built.node, built.meta.value)))
+}
+
+/// 带值策略的节点构建：已迁移族直接用 builder 返回的 `ValueKind`（值策略单一源），
+/// 其余族由调用方按旧 `ValueKind::classify` 分类。
+fn build_node_with_meta(
+    py: Python<'_>,
+    desc: &Bound<'_, PyAny>,
+    field_index: usize,
+    expr_programs: &[Option<Py<PyAny>>],
+    field_names: &[String],
+    bitwise: bool,
+) -> Result<(Node, Option<crate::nodes::struct_node::ValueKind>), ConstructError> {
+    if let Some((node, kind)) =
+        build_node_by_constructor_id(py, desc, field_index, expr_programs, field_names, bitwise)?
+    {
+        return Ok((node, Some(kind)));
+    }
+    let node = build_node_legacy(py, desc, field_index, expr_programs, field_names, bitwise)?;
+    Ok((node, None))
+}
+
 /// 将单个描述符转换为执行树节点。
 ///
 /// 按优先级尝试 `extract` 为具体描述符类型。详见模块级文档。
@@ -500,6 +587,8 @@ fn collect_local_names(subcons: &Bound<'_, pyo3::types::PyList>) -> Vec<String> 
 ///
 ///   `BitwiseDescriptor` 内部递归传 `true`；`PaddingDescriptor` 分支使用此参数
 ///   选择 `BitPaddingNode`（bit 域）或 `PaddingNode`（字节域）。
+// 旧路径入口包装：先做一次 ConstructorId 分派（build_node_with_meta），未命中走旧 match。
+// 递归子构造器统一经此入口（单一分派，不重复 MRO/ID 查找）。
 fn build_node_from_descriptor(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
@@ -508,84 +597,20 @@ fn build_node_from_descriptor(
     field_names: &[String],
     bitwise: bool,
 ) -> Result<Node, ConstructError> {
-    // 1. FormatFieldDescriptor → Node::FormatField
-    if let Ok(fmt) = desc.extract::<Py<FormatFieldDescriptor>>() {
-        let fmt_ref = fmt.bind(py).get();
-        return Ok(Node::FormatField(FormatFieldNode::new(fmt_ref.format)));
-    }
+    build_node_with_meta(py, desc, field_index, expr_programs, field_names, bitwise).map(|(n, _)| n)
+}
 
-    // 2. BytesDescriptor → Node::Bytes
-    if let Ok(b) = desc.extract::<Py<BytesDescriptor>>() {
-        let b_ref = b.bind(py).get();
-        let length_obj = b_ref.length.bind(py);
-
-        // 尝试 extract 为 usize（常量长度）
-        if let Some(n) = compile_int(length_obj)
-            .ok()
-            .filter(|v| *v >= 0)
-            .map(|v| v as usize)
-        {
-            return Ok(Node::Bytes(BytesNode::new_const(n)));
-        }
-
-        // 编译期整型常量取不出 usize（负数或超出 usize 上界）。Python 侧对
-        // int 常量不再生成 ExprProgram（DEC-13 静态参数），因此下面没有
-        // program 可走表达式路径——但不能把这种 int 误报成 "non-constant"。
-        // - 负数且可放入 i64：走既有 ExprProgram(Const(n)) 求值路径，保留
-        //   parse/build 时 FieldLengthError("...negative...") 的旧行为；
-        // - 其余越界值：编译期给出准确的 CompilationError。
-        if length_obj.is_instance_of::<PyInt>() {
-            if let Ok(n) = compile_int(length_obj) {
-                if n < 0 {
-                    let program = ExprProgram::new(vec![ExprOp::Const(n)]);
-                    return Ok(Node::Bytes(BytesNode::new_expr(program)));
-                }
-            }
-            return Err(ConstructError::Compilation {
-                message: format!(
-                    "Bytes length {} is out of range: constant length must be a \
-                     non-negative integer that fits in usize (0..={}) (field index {})",
-                    length_obj,
-                    usize::MAX,
-                    field_index
-                ),
-            });
-        }
-
-        // 表达式长度：从 expr_programs 取该字段的 "length" 参数
-        let field_exprs = expr_programs.get(field_index).and_then(Option::as_ref).ok_or_else(|| ConstructError::Compilation {
-                message: format!(
-                    "Bytes field has non-constant length but no expression program was provided (field index {})",
-                    field_index
-                ),
-            })?;
-
-        // field_exprs 是一个 dict {param_name: [op_tuples]}
-        let field_exprs_dict =
-            field_exprs
-                .bind(py)
-                .downcast::<PyDict>()
-                .map_err(|_| ConstructError::Compilation {
-                    message: "expression program must be a dict".to_string(),
-                })?;
-        let ops_list_opt =
-            field_exprs_dict
-                .get_item("length")
-                .map_err(|e| ConstructError::Compilation {
-                    message: format!("failed to get 'length' from expression programs: {}", e),
-                })?;
-        let ops_list = ops_list_opt.ok_or_else(|| ConstructError::Compilation {
-                message: format!(
-                    "Bytes field has non-constant length but 'length' key missing in expression program (field index {})",
-                    field_index
-                ),
-            })?;
-
-        let ops = parse_expr_ops_from_py(&ops_list)?;
-        let program = ExprProgram::new(ops);
-        return Ok(Node::Bytes(BytesNode::new_expr(program)));
-    }
-
+/// 旧路径（07c 前其余族）：纯 Python 描述符按类型名/属性识别。**不做** ConstructorId 分派。
+fn build_node_legacy(
+    py: Python<'_>,
+    desc: &Bound<'_, PyAny>,
+    field_index: usize,
+    expr_programs: &[Option<Py<PyAny>>],
+    field_names: &[String],
+    bitwise: bool,
+) -> Result<Node, ConstructError> {
+    // 旧路径：FormatFieldDescriptor / BytesDescriptor 的 extract 分支与 "ArrayDescriptor" 类名臂已删除
+    //（由 ConstructorId 分派，见 build_node_with_meta）。
     // 3. GreedyBytesDescriptor → Node::GreedyBytes
     if desc.extract::<Py<GreedyBytesDescriptor>>().is_ok() {
         return Ok(Node::GreedyBytes(GreedyBytesNode::new()));
@@ -781,23 +806,7 @@ fn build_node_from_descriptor(
                 ByteTransform::ByteSwap,
             )));
         }
-        // ArrayDescriptor → ArrayNode。
-        // 编译路径与 BytesDescriptor 表达式长度路径同模式：
-        // - count 为 int → CountSource::Const
-        // - count 为 FieldRef/ExprRef → 从 expr_programs[field_index]["count"] 取 ExprOp 列表
-        //
-        // v0.1.1 起嵌套描述符的表达式参数递归收集（扁平键 + 同名冲突
-        // 检测），inner subcon 含表达式（如 Array(N, Bytes(m))）可用；同字段内
-        // 同名参数不同表达式报 Compilation。
-        "ArrayDescriptor" => {
-            return Ok(Node::Array(build_array_node(
-                py,
-                desc,
-                field_index,
-                expr_programs,
-                field_names,
-            )?));
-        }
+        // BL-07b："ArrayDescriptor" 类名臂已删除——由 ConstructorId "arrays.array" 分派（见文件头）。
         // GreedyRangeDescriptor → GreedyRangeNode。
         // 对应 Python `GreedyRange(subcon, discard)`。无 count（读到流结束），
         // 无表达式参数（GreedyRangeDescriptor._expr_params = {}）。
@@ -1927,120 +1936,6 @@ fn build_padding_node(
         // 字节域：PaddingNode 接受任意 pattern 字节
         Ok(Node::Padding(PaddingNode::new_const(length, pattern)))
     }
-}
-
-/// 从 `ArrayDescriptor` 构建 `ArrayNode`。
-///
-/// 编译路径参照 [`build_node_from_descriptor`] 的 BytesDescriptor 分支：
-///
-/// 1. 从 desc 读取 count / subcon / discard。
-/// 2. count 分类：
-///    - Python int 常量 → [`CountSource::Const`]（校验非负）。
-///    - 非常量（FieldRef/ExprRef 等）→ 从 `expr_programs[field_index]["count"]` 取
-///      ExprOp 列表 → [`CountSource::Expr`]。
-/// 3. 递归编译 subcon：**沿用同一个 field_index 和 expr_programs 切片**
-///    （与 BitwiseDescriptor / BytewiseDescriptor 同模式）。
-///
-/// # 嵌套表达式（v0.1.1 起）
-///
-/// inner subcon 支持含表达式的子描述符（如 `Array(N, Bytes(m))`）：Python 侧
-/// 递归收集嵌套描述符的表达式参数（扁平键），Rust 侧递归编译 inner 时
-/// 从同一 expr_programs 切片取。同字段内同名参数不同表达式报 Compilation。
-fn build_array_node(
-    py: Python<'_>,
-    desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
-    field_names: &[String],
-) -> Result<ArrayNode, ConstructError> {
-    // 1. 递归编译 subcon（沿用 field_index；与 BitwiseDescriptor 同模式）。
-    let subcon_desc = desc
-        .getattr("subcon")
-        .map_err(|e| ConstructError::Compilation {
-            message: format!(
-                "ArrayDescriptor missing 'subcon' attribute: {} (field index {})",
-                e, field_index
-            ),
-        })?;
-    let inner_node = build_node_from_descriptor(
-        py,
-        &subcon_desc,
-        field_index,
-        expr_programs,
-        field_names,
-        false,
-    )?;
-
-    // 2. 解析 count：常量 or 表达式。
-    let count_obj = desc
-        .getattr("count")
-        .map_err(|e| ConstructError::Compilation {
-            message: format!(
-                "ArrayDescriptor missing 'count' attribute: {} (field index {})",
-                e, field_index
-            ),
-        })?;
-
-    let count =
-        if let Ok(n) = compile_int(&count_obj) {
-            // 常量路径（零运行时开销）。
-            if n < 0 {
-                return Err(ConstructError::Compilation {
-                    message: format!(
-                        "Array count {} must be non-negative (field index {})",
-                        n, field_index
-                    ),
-                });
-            }
-            CountSource::Const(n as usize)
-        } else {
-            // 表达式路径：从 expr_programs[field_index]["count"] 取 ExprOp 列表。
-            // 与 BytesDescriptor 的 "length" 键完全同模式。
-            let field_exprs = expr_programs
-                .get(field_index)
-                .and_then(Option::as_ref)
-                .ok_or_else(|| ConstructError::Compilation {
-                    message: format!(
-                    "Array field has non-constant count but no expression program was provided \
-                     (field index {})",
-                    field_index
-                ),
-                })?;
-
-            let field_exprs_dict = field_exprs.bind(py).downcast::<PyDict>().map_err(|_| {
-                ConstructError::Compilation {
-                    message: "Array expression program must be a dict".to_string(),
-                }
-            })?;
-
-            let ops_list = field_exprs_dict
-                .get_item("count")
-                .map_err(|e| ConstructError::Compilation {
-                    message: format!(
-                        "failed to get 'count' from Array expression programs: {} (field index {})",
-                        e, field_index
-                    ),
-                })?
-                .ok_or_else(|| ConstructError::Compilation {
-                    message: format!(
-                        "Array field has non-constant count but 'count' key missing in expression \
-                     program (field index {})",
-                        field_index
-                    ),
-                })?;
-
-            let ops = parse_expr_ops_from_py(&ops_list)?;
-            let program = ExprProgram::new(ops);
-            CountSource::Expr(program)
-        };
-
-    // 3. discard 标志（默认 false）。
-    let discard: bool = desc
-        .getattr("discard")
-        .and_then(|d| compile_bool(&d))
-        .unwrap_or(false);
-
-    Ok(ArrayNode::new(inner_node, count, discard))
 }
 
 /// 从 `GreedyRangeDescriptor` 构建 `GreedyRangeNode`。
@@ -3244,7 +3139,9 @@ fn build_prefixed_node(
 ///
 /// [`ConstructError::Compilation`]：ops_list 不是列表、元素不是元组、
 /// op_name 不在已知列表中、或参数类型不匹配。
-fn parse_expr_ops_from_py(ops_list: &Bound<'_, PyAny>) -> Result<Vec<ExprOp>, ConstructError> {
+pub(crate) fn parse_expr_ops_from_py(
+    ops_list: &Bound<'_, PyAny>,
+) -> Result<Vec<ExprOp>, ConstructError> {
     let list = ops_list
         .downcast::<PyList>()
         .map_err(|_| ConstructError::Compilation {

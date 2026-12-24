@@ -2,8 +2,10 @@
 // ---------------------------------------------------------------------------
 
 use super::*;
+use crate::descriptors::{BytesDescriptor, FormatFieldDescriptor};
 use crate::nodes::format_field::PythonFormat;
 use pyo3::types::PyBytes;
+use std::collections::HashMap;
 
 fn ensure_python() {
     use std::sync::Once;
@@ -16,7 +18,11 @@ where
     F: for<'py> FnOnce(Python<'py>) -> R,
 {
     ensure_python();
-    Python::with_gil(f)
+    Python::with_gil(|py| {
+        // cargo 单测不经 #[pymodule]：手动挂 pyclass 描述符的 __constructor_id__。
+        let _ = crate::constructors::ensure_type_ids(py);
+        f(py)
+    })
 }
 
 /// 创建一个简单的 Python 类型对象（用于 compile_schema 的 cls 参数）。
@@ -3284,5 +3290,309 @@ fn compile_greedy_range_end_to_end_discard_returns_empty_list() {
         let items = items_binding.downcast::<pyo3::types::PyList>().unwrap();
         // discard=True：返回空 list
         assert_eq!(items.len(), 0);
+    });
+}
+
+// ---------------------------------------------------------------------------
+// BL-07b：ConstructorId 分派 / overlay 接线 / 子构造器 bitwise 旧语义
+// ---------------------------------------------------------------------------
+
+fn build_pass_for_test(
+    _c: &mut crate::constructors::Compiler<'_>,
+    _i: &crate::constructors::DescriptorInput<'_, '_>,
+) -> Result<crate::constructors::BuiltNode, ConstructError> {
+    Ok(crate::constructors::BuiltNode {
+        node: Node::Pass(crate::nodes::pass::PassNode::new()),
+        meta: crate::constructors::NodeMeta {
+            value: crate::nodes::struct_node::ValueKind::Void,
+        },
+    })
+}
+
+const EMPTY_SPEC_PARAMS: &[crate::constructors::ParamSpec] = &[];
+
+fn overlay_entry(
+    id: &'static str,
+    family: crate::constructors::Family,
+) -> crate::constructors::ConstructorEntry {
+    crate::constructors::ConstructorEntry {
+        spec: crate::constructors::ConstructorSpec {
+            id: crate::constructors::ConstructorId(id),
+            family,
+            params: EMPTY_SPEC_PARAMS,
+            expr_sites: &[],
+            children: &[],
+            loop_slots: &[],
+        },
+        builder: Some(build_pass_for_test),
+    }
+}
+
+fn make_array_like_descriptor(py: Python<'_>, count: i64, subcon: Py<PyAny>) -> Py<PyAny> {
+    // 等价于 neoconstruct.Array(count, subcon)：类携带 ID（分派只看 __constructor_id__）。
+    let globals = PyDict::new_bound(py);
+    py.run_bound(
+        "class ArrayLike:\n    __slots__ = ('count', 'subcon', 'discard')\n    __constructor_id__ = 'arrays.array'\n    def __init__(self, count, subcon):\n        self.count = count\n        self.subcon = subcon\n        self.discard = False\n    _expr_params = {}\n",
+        Some(&globals),
+        None,
+    )
+    .unwrap();
+    globals
+        .get_item("ArrayLike")
+        .unwrap()
+        .unwrap()
+        .call1((count, subcon))
+        .unwrap()
+        .unbind()
+}
+
+#[test]
+fn constructor_id_dispatch_overlay_overrides_and_adds() {
+    use crate::constructors::{current_overlay, lookup_with, with_overlay, RegistryOverlay};
+    use crate::nodes::struct_node::ValueKind;
+
+    with_py(|py| {
+        let byte = Py::new(
+            py,
+            FormatFieldDescriptor::new("Int8ub", PythonFormat::UnsignedInt8Big),
+        )
+        .unwrap()
+        .into_any();
+        let array_desc = make_array_like_descriptor(py, 2, byte.clone_ref(py))
+            .into_any()
+            .bind(py)
+            .clone();
+        let ns = PyDict::new_bound(py);
+        py.run_bound(
+            "class Custom:\n    __constructor_id__ = 'wrappers.custom'\n",
+            Some(&ns),
+            None,
+        )
+        .unwrap();
+        let custom_desc = ns
+            .get_item("Custom")
+            .unwrap()
+            .unwrap()
+            .call0()
+            .unwrap()
+            .into_any();
+        let no_exprs: &[Option<Py<PyAny>>] = &[];
+        let names: Vec<String> = Vec::new();
+
+        // 生产（无 overlay）：自定义 ID 未登记 → 编译错误；arrays.array 走生产 builder。
+        assert!(current_overlay().is_none());
+        let err = build_node_with_meta(py, &custom_desc, 0, no_exprs, &names, false)
+            .err()
+            .unwrap();
+        assert!(matches!(err, ConstructError::Compilation { .. }));
+        let (node, kind) =
+            build_node_with_meta(py, &array_desc, 0, no_exprs, &names, false).unwrap();
+        assert!(matches!(node, Node::Array(_)));
+        assert!(matches!(kind, Some(ValueKind::Instance { .. })));
+
+        // overlay：新增 wrappers.custom + 覆盖 arrays.array（同 ID 以 overlay 为准）。
+        let mut overlay: RegistryOverlay = HashMap::new();
+        overlay.insert(
+            "wrappers.custom",
+            overlay_entry("wrappers.custom", crate::constructors::Family::Wrappers),
+        );
+        overlay.insert(
+            "arrays.array",
+            overlay_entry("arrays.array", crate::constructors::Family::Arrays),
+        );
+        let overlay: &'static RegistryOverlay = Box::leak(Box::new(overlay));
+        with_overlay(overlay, || {
+            assert!(std::ptr::eq(current_overlay().unwrap(), overlay));
+            assert!(lookup_with(current_overlay(), "wrappers.custom").is_some());
+            let (node, kind) =
+                build_node_with_meta(py, &custom_desc, 0, no_exprs, &names, false).unwrap();
+            assert!(matches!(node, Node::Pass(_)) && matches!(kind, Some(ValueKind::Void)));
+            let (node, _) =
+                build_node_with_meta(py, &array_desc, 0, no_exprs, &names, false).unwrap();
+            assert!(
+                matches!(node, Node::Pass(_)),
+                "overlay entry must override production"
+            );
+        });
+        // 作用域结束恢复生产。
+        assert!(current_overlay().is_none());
+        let err = build_node_with_meta(py, &custom_desc, 0, no_exprs, &names, false)
+            .err()
+            .unwrap();
+        assert!(matches!(err, ConstructError::Compilation { .. }));
+    });
+}
+
+#[test]
+fn array_child_compilation_keeps_legacy_bitwise_false() {
+    // 旧 build_array_node 递归 bitwise=false：Bitwise(Array(2, Padding(1))) 内的 Padding 走字节域
+    // PaddingNode（而非 BitPaddingNode）——与 43ac8f6 行为一致（有意保持；位域语义留 07c 评审）。
+    with_py(|py| {
+        let byte = Py::new(
+            py,
+            FormatFieldDescriptor::new("Int8ub", PythonFormat::UnsignedInt8Big),
+        )
+        .unwrap()
+        .into_any();
+        let array = make_array_like_descriptor(py, 2, byte.clone_ref(py));
+        let bit_array = make_bitwise_descriptor(py, array)
+            .into_any()
+            .bind(py)
+            .clone();
+        let no_exprs: &[Option<Py<PyAny>>] = &[];
+        let names: Vec<String> = Vec::new();
+        let (node, _) = build_node_with_meta(py, &bit_array, 0, no_exprs, &names, false).unwrap();
+        let Node::Bitwise(b) = &node else {
+            panic!("expected Bitwise")
+        };
+        let Node::Array(a) = b.inner() else {
+            panic!("expected Array")
+        };
+        match a.inner() {
+            Node::FormatField(_) => {}
+            other => panic!("unexpected inner {:?}", other),
+        }
+        // 直接验证：Array 子构造器编译时 bitwise=false（Padding 在 Array 内 → 字节域 PaddingNode）。
+        let pad = make_padding_descriptor(py, 1, 0).into_any();
+        let array_pad = make_array_like_descriptor(py, 2, pad.clone_ref(py)).into_any();
+        let bit_pad = make_bitwise_descriptor(py, array_pad)
+            .into_any()
+            .bind(py)
+            .clone();
+        let (node, _) = build_node_with_meta(py, &bit_pad, 0, no_exprs, &names, false).unwrap();
+        let Node::Bitwise(b) = &node else {
+            panic!("expected Bitwise")
+        };
+        let Node::Array(a) = b.inner() else {
+            panic!("expected Array")
+        };
+        match a.inner() {
+            Node::Padding(_) => {}
+            Node::BitPadding(_) => {
+                panic!("legacy semantics: Array child compiled with bitwise=false")
+            }
+            other => panic!("unexpected inner {:?}", other),
+        }
+    });
+}
+
+#[test]
+fn pilot_error_texts_match_legacy_branches() {
+    // BL-07b：三族由 builder 构造，错误文本按旧分支逐字保留（类别 Compilation；路径由
+    // with_field_context 统一加 "field 'v': " 前缀）。
+    with_py(|py| {
+        let prog = |code: &str| -> Option<Py<PyAny>> {
+            Some(py.eval_bound(code, None, None).unwrap().unbind())
+        };
+        let compile_one = |name: &str,
+                           desc: Bound<'_, PyAny>,
+                           exprs: Option<Py<PyAny>>|
+         -> PyResult<crate::schema::CompiledSchema> {
+            let cls = make_dummy_class(py, name);
+            compile_schema(
+                py,
+                &cls,
+                vec!["v".to_string()],
+                vec![desc.unbind()],
+                None,
+                Some(vec![exprs]),
+                false,
+            )
+        };
+        let msg = |r: PyResult<crate::schema::CompiledSchema>| -> String {
+            match r {
+                Ok(_) => panic!("expected Compilation error"),
+                Err(e) => e.to_string(),
+            }
+        };
+        let bytes_desc: Bound<'_, PyAny> =
+            Py::new(py, BytesDescriptor::new(make_non_int_marker(py)))
+                .unwrap()
+                .into_any()
+                .bind(py)
+                .clone();
+        // Bytes：程序非 dict（旧文本，不带 what/field index）。
+        let m = msg(compile_one("B1", bytes_desc.clone(), prog("1")));
+        assert!(
+            m.contains("expression program must be a dict") && !m.contains("Bytes expression"),
+            "{}",
+            m
+        );
+        // Bytes：缺 length 键 / 无程序。
+        let m = msg(compile_one("B2", bytes_desc.clone(), prog("{}")));
+        assert!(m.contains("Bytes field has non-constant length but 'length' key missing in expression program (field index 0)"), "{}", m);
+        let m = msg(compile_one("B3", bytes_desc.clone(), None));
+        assert!(m.contains("Bytes field has non-constant length but no expression program was provided (field index 0)"), "{}", m);
+
+        let byte: Bound<'_, PyAny> = Py::new(
+            py,
+            FormatFieldDescriptor::new("Int8ub", PythonFormat::UnsignedInt8Big),
+        )
+        .unwrap()
+        .into_any()
+        .bind(py)
+        .clone();
+        let g = PyDict::new_bound(py);
+        g.set_item("byte", &byte).unwrap();
+        py.run_bound(
+            concat!(
+                "class Arr:\n",
+                "    __slots__ = ('count', 'subcon', 'discard')\n",
+                "    __constructor_id__ = 'arrays.array'\n",
+                "    def __init__(self, **kw):\n",
+                "        for k, v in kw.items():\n",
+                "            setattr(self, k, v)\n",
+                "    _expr_params = {}\n",
+            ),
+            Some(&g),
+            None,
+        )
+        .unwrap();
+        let arr = |kw: &[(&str, Bound<'_, PyAny>)]| -> Bound<'_, PyAny> {
+            let d = PyDict::new_bound(py);
+            for (k, v) in kw {
+                d.set_item(k, v).unwrap();
+            }
+            g.get_item("Arr")
+                .unwrap()
+                .unwrap()
+                .call((), Some(&d))
+                .unwrap()
+        };
+        let marker = make_non_int_marker(py).into_bound(py);
+        // Array：缺 subcon / 缺 count 属性（旧文本带 "ArrayDescriptor" 前缀 + field index）。
+        let m = msg(compile_one(
+            "A1",
+            arr(&[("count", marker.clone())]),
+            prog("1"),
+        ));
+        assert!(
+            m.contains("ArrayDescriptor missing 'subcon' attribute:")
+                && m.contains("(field index 0)"),
+            "{}",
+            m
+        );
+        let m = msg(compile_one(
+            "A2",
+            arr(&[("subcon", byte.clone())]),
+            prog("1"),
+        ));
+        assert!(
+            m.contains("ArrayDescriptor missing 'count' attribute:"),
+            "{}",
+            m
+        );
+        // Array：程序非 dict / 缺 count 键 / 无程序。
+        let full = || arr(&[("count", marker.clone()), ("subcon", byte.clone())]);
+        let m = msg(compile_one("A3", full(), prog("1")));
+        assert!(
+            m.contains("Array expression program must be a dict"),
+            "{}",
+            m
+        );
+        let m = msg(compile_one("A4", full(), prog("{}")));
+        assert!(m.contains("Array field has non-constant count but 'count' key missing in expression program (field index 0)"), "{}", m);
+        let m = msg(compile_one("A5", full(), None));
+        assert!(m.contains("Array field has non-constant count but no expression program was provided (field index 0)"), "{}", m);
     });
 }

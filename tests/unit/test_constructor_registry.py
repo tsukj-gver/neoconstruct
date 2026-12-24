@@ -1,4 +1,4 @@
-"""BL-07a：ConstructorSpec 注册表（唯一事实源 = Rust）+ 影子对账（零行为变化）。
+"""BL-07a/07b：ConstructorSpec 注册表（唯一事实源 = Rust）+ 试点族 ConstructorId 分派。
 
 - `constructor_ids()` 唯一且排序；`spec_of()` 对已声明 `__constructor_id__` 的公开描述符类
   成功，`SpecView` 为固定 schema；ID 集合与 Python 侧双向一致（无未知/缺失）。
@@ -222,3 +222,199 @@ def test_no_builder_placeholder_set_is_explicit():
     """Rust 单测 no_builder_is_only_an_07a_placeholder 守护：07b 切分派时必须翻转。"""
     # Python 侧只能观察 ID 集合；占位集合在 Rust 测试中显式列出。
     assert C.constructor_ids() == ("arrays.array", "primitive.bytes", "primitive.format_field")
+
+
+# ---------------------------------------------------------------------------
+# BL-07b：三试点族由 ConstructorId 分派（旧 extract / 类名臂已删除）
+# ---------------------------------------------------------------------------
+
+
+def _roundtrip(cls, data, inst):
+    pkt = cls.parse(data)
+    assert pkt == inst
+    assert pkt.build() == data
+
+
+def test_07b_pilot_families_compile_parse_build_via_id():
+    from dataclasses import dataclass
+    from typing import Any
+
+    from neoconstruct import Byte, Int16ub, StructMixin, field
+
+    @dataclass
+    class P(StructMixin):
+        f: int = field(neoconstruct.Int8ub)  # primitive.format_field
+        b: bytes = field(neoconstruct.Bytes(2))  # primitive.bytes
+        n: int = field(neoconstruct.Int16ub)
+        a: Any = field(neoconstruct.Array(n, Byte))  # arrays.array（站点 count + 子槽位）
+
+    data = bytes([0x07, 0xAA, 0xBB, 0x00, 0x03, 0x01, 0x02, 0x03])
+    _roundtrip(P, data, P(f=7, b=b"\xaa\xbb", n=3, a=[1, 2, 3]))
+
+
+def test_07b_renamed_moved_aliased_and_subclassed_descriptors_still_dispatch():
+    """AC-DESC-02：分派只看 __constructor_id__（MRO），不看类名/模块/别名。"""
+    from dataclasses import dataclass
+    from typing import Any
+
+    from neoconstruct import Byte, StructMixin, field
+    from neoconstruct._descriptors import ArrayDescriptor, BytesDescriptor  # noqa: F401
+
+    assert C.spec_of(type(neoconstruct.Int8ub)).id == "primitive.format_field"
+
+    class Renamed(ArrayDescriptor):  # 类名不再是 "ArrayDescriptor"
+        pass
+
+    Alias = Renamed
+
+    class Deep(Alias):  # 多级继承：ID 沿 MRO
+        pass
+
+    @dataclass
+    class P(StructMixin):
+        a: Any = field(Alias(2, Byte))
+        b: Any = field(Deep(2, Byte))
+
+    data = bytes([0x01, 0x02, 0x03, 0x04])
+    _roundtrip(P, data, P(a=[1, 2], b=[3, 4]))
+    # pyclass 描述符（BytesDescriptor / FormatFieldDescriptor）不可被子类化：ID 由类型对象持有。
+    with pytest.raises(TypeError):
+        class SubBytes(BytesDescriptor):
+            pass
+
+    # 用户子类继承 ID；子类重设 ID 等价于显式声明（此处重设为 bytes 并以 bytes 门面构造）。
+    class Sub(ArrayDescriptor):
+        pass
+
+    assert C.constructor_id_of(Sub) == "arrays.array"
+    assert C.constructor_id_of(Renamed) == "arrays.array"
+
+
+def test_07b_unknown_constructor_id_is_compile_error():
+    from dataclasses import dataclass
+    from typing import Any
+
+    from neoconstruct import Byte, CompilationError, StructMixin, field
+    from neoconstruct._descriptors import ArrayDescriptor
+
+    class Evil(ArrayDescriptor):
+        __constructor_id__ = "arrays.no_such"
+
+    with pytest.raises(CompilationError, match="unknown __constructor_id__ 'arrays.no_such'"):
+
+        @dataclass
+        class P(StructMixin):
+            a: Any = field(Evil(2, Byte))
+
+
+def test_07b_no_id_descriptor_is_not_misrouted():
+    """无 ID 的用户对象不会被试点族误吃：仍走旧路径 → 编译错误（未知描述符）。"""
+    from dataclasses import dataclass
+    from typing import Any
+
+    from neoconstruct import CompilationError, StructMixin, field
+
+    class Lookalike:
+        __constructor_id__ = None  # 显式 None 等价于无 ID
+
+    with pytest.raises(CompilationError):
+
+        @dataclass
+        class P(StructMixin):
+            a: Any = field(Lookalike())
+
+
+@pytest.mark.parametrize(
+    "desc, msg",
+    [
+        (neoconstruct.Bytes(-1), None),  # 负数：Const 程序，运行期 FieldLengthError（旧行为）
+    ],
+)
+def test_07b_bytes_negative_length_keeps_runtime_error(desc, msg):
+    from dataclasses import dataclass
+    from typing import Any
+
+    from neoconstruct import StructMixin, field
+
+    @dataclass
+    class P(StructMixin):
+        b: Any = field(desc)
+
+    with pytest.raises(neoconstruct.FieldLengthError):
+        P.parse(b"")
+    with pytest.raises(neoconstruct.FieldLengthError):
+        P.build(P(b=b""))
+
+
+def test_07b_bytes_out_of_range_and_array_negative_are_compile_errors():
+    from dataclasses import dataclass
+    from typing import Any
+
+    from neoconstruct import Byte, CompilationError, StructMixin, field
+
+    with pytest.raises(CompilationError, match="Bytes length .* is out of range"):
+
+        @dataclass
+        class P(StructMixin):
+            b: Any = field(neoconstruct.Bytes(2**70))
+
+    with pytest.raises(CompilationError, match="Array count -1 must be non-negative"):
+
+        @dataclass
+        class Q(StructMixin):
+            a: Any = field(neoconstruct.Array(-1, Byte))
+
+
+def test_07b_old_class_name_dispatch_is_gone():
+    """旧 “ArrayDescriptor 类名臂” 已删除：同名非子类（无 ID）不再被劫持。"""
+    from dataclasses import dataclass
+    from typing import Any
+
+    from neoconstruct import CompilationError, StructMixin, field
+
+    class ArrayDescriptor:  # 同名、非子类、无 ID
+        def __init__(self):
+            self.count = 2
+            self.subcon = neoconstruct.Byte
+            self.discard = False
+
+    with pytest.raises(CompilationError):
+
+        @dataclass
+        class P(StructMixin):
+            a: Any = field(ArrayDescriptor())
+
+
+def test_07b_array_child_compilation_keeps_legacy_bitwise_false():
+    """旧 build_array_node 递归 bitwise=false：Array 子构造器不继承位域上下文。
+    与 43ac8f6 逐项对账：BitStruct(Array(8, Nibble())) 字节对齐往返一致；
+    Array(2, Nibble())（1 bit×2）非字节对齐 → 同一 StreamError 文本；
+    Array(2, Padding(1)) 内 Padding 走字节域 PaddingNode（与基线一致的既有怪癖）。
+    """
+    from dataclasses import dataclass
+    from typing import Any
+
+    from neoconstruct import BitStructMixin, Nibble, Padding, StreamError, StructMixin, field
+
+    @dataclass
+    class B2(BitStructMixin):
+        x: Any = field(neoconstruct.Array(8, Nibble()))
+        t: int = field(neoconstruct.Int8ub)
+
+    r = B2.parse(bytes([0x12, 0x34, 0x56, 0x78, 0x9A]))
+    assert r == B2(x=[1, 2, 3, 4, 5, 6, 7, 8], t=0x9A) and r.build() == bytes([0x12, 0x34, 0x56, 0x78, 0x9A])
+
+    @dataclass
+    class B1(BitStructMixin):
+        x: Any = field(neoconstruct.Array(2, Nibble()))
+        p: Any = field(Padding(1))
+
+    with pytest.raises(StreamError, match="bit stream not byte-aligned after Bitwise parse"):
+        B1.parse(b"\x12\x30")
+
+    @dataclass
+    class B3(StructMixin):
+        x: Any = field(neoconstruct.Array(2, Padding(1, pattern=b"\xaa")))
+
+    r3 = B3.parse(b"\xaa\xaa\xff")
+    assert r3.x == [None, None]
