@@ -82,14 +82,14 @@ pub struct StructRefNode {
     /// BL-02：节点不持类强引用。类仍被外层类的 `_cached_descriptors`（描述符树）
     /// 保活；没有外部引用时类可被 Python 回收，计划随之释放。
     cls: WeakClass,
-    /// 对方执行树根节点的 **Rust 侧弱缓存**（`Weak<Node>`，首次 parse/build 填充）。
+    /// 对方执行树根节点与计划摘要的 **Rust 侧缓存**（首次 parse/build 填充）。
     ///
     /// `CompiledSchema.root` 以 `Arc<Node>` 持有执行树；这里只存 `Arc::downgrade`：
     /// 不是强根、不是 Python 引用（无需 GC traverse），schema 被回收后
     /// `Arc::upgrade` 失败，`resolve_root` 回退到 `cls._construct_compiled` 重新解析。
     /// 命中时直接拿 `Arc<Node>` 调 `root.parse/build`，省去 Python weakref 升级与
     /// `PyRef<CompiledSchema>` 借用。
-    root_cache: OnceLock<std::sync::Weak<Node>>,
+    root_cache: OnceLock<(std::sync::Weak<Node>, crate::schema::PlanSummary)>,
 }
 
 impl StructRefNode {
@@ -211,19 +211,27 @@ impl StructRefNode {
 }
 
 impl StructRefNode {
-    /// 执行树根（`resolve_root`）：`root_cache` 命中直接返回；否则读当前 schema 取 root
-    /// 并缓存弱引用。
-    fn resolve_root(&self, py: Python<'_>) -> Result<std::sync::Arc<Node>, ConstructError> {
-        if let Some(cached) = self.root_cache.get() {
+    /// 执行树根与计划摘要（`resolve_root`）：缓存命中直接返回；否则读当前 schema 取 root/plan
+    /// 并缓存。root 与 plan 必须来自同一个 schema 对象（旧 schema 的 root 配旧 plan）。
+    fn resolve_root(
+        &self,
+        py: Python<'_>,
+    ) -> Result<(std::sync::Arc<Node>, crate::schema::PlanSummary), ConstructError> {
+        if let Some((cached, plan)) = self.root_cache.get() {
             if let Some(root) = cached.upgrade() {
-                return Ok(root);
+                return Ok((root, plan.clone()));
             }
         }
         let (schema, _cls_name) = self.read_current_schema(py)?;
         // 借用 CompiledSchema 取 root 的 Arc 克隆（调用期间保活执行树），缓存其弱引用。
-        let root = schema.borrow().root_arc();
-        let _ = self.root_cache.set(std::sync::Arc::downgrade(&root));
-        Ok(root)
+        let (root, plan) = {
+            let schema = schema.borrow();
+            (schema.root_arc(), schema.plan().clone())
+        };
+        let _ = self
+            .root_cache
+            .set((std::sync::Arc::downgrade(&root), plan.clone()));
+        Ok((root, plan))
     }
 }
 
@@ -276,7 +284,7 @@ impl Construct for StructRefNode {
         ctx: &mut Context<'py>,
         path: &mut Path,
     ) -> Result<Py<PyAny>, ConstructError> {
-        let root = self.resolve_root(py)?;
+        let (root, _plan) = self.resolve_root(py)?;
         let root: &Node = &root;
 
         // BL-04a INV-CTX-7：嵌套 Struct 独立 Context（独立 frame、空 locals、无父指针）；
@@ -293,12 +301,12 @@ impl Construct for StructRefNode {
         ctx: &mut Context<'_>,
         path: &mut Path,
     ) -> Result<(), ConstructError> {
-        let root = self.resolve_root(py)?;
+        let (root, plan) = self.resolve_root(py)?;
         let root: &Node = &root;
 
         // 同 parse 方向：独立 Context；内层 needs_frame 时由本层创建 scratch sink
         // （内层 StructNode::build 不能在 &mut Context 上新建 sink）。
-        let mut inner_ctx = if root.needs_frame() {
+        let mut inner_ctx = if plan.needs_frame {
             Context::new_struct_context_with_sink(ctx, py).map_err(|e| ConstructError::Generic {
                 message: format!("failed to create child context for nested StructRef: {}", e),
                 path: path.to_string(),
@@ -317,7 +325,8 @@ impl Construct for StructRefNode {
         let (schema, cls_name) = self.read_current_schema(py)?;
         schema
             .borrow()
-            .static_size()
+            .plan()
+            .static_size
             .ok_or_else(|| ConstructError::Sizeof {
                 message: format!("nested struct '{}' has no static size", cls_name),
                 path: String::new(),
@@ -410,14 +419,13 @@ class {name}:
         use crate::nodes::struct_node::{FieldMode, StructField, ValueKind};
         let struct_fields = fields
             .into_iter()
-            .map(|(name, node)| {
-                let kind = ValueKind::classify(py, &node, false);
-                StructField {
-                    name: crate::nodes::struct_node::FieldName::new(py, name),
-                    node,
-                    mode: FieldMode::Rw,
-                    kind,
-                }
+            .map(|(name, node)| StructField {
+                name: crate::nodes::struct_node::FieldName::new(py, name),
+                node,
+                mode: FieldMode::Rw,
+                kind: ValueKind::Instance {
+                    expr_derived: false,
+                },
             })
             .collect();
         let root = Node::Struct(StructNode::new(
@@ -427,7 +435,14 @@ class {name}:
             false,
             false,
         ));
-        let schema = CompiledSchema::new(root, cls.clone_ref(py), py, Vec::new());
+        let static_size = root.sizeof(py, &Context::placeholder(py)).ok();
+        let plan = crate::schema::PlanSummary {
+            uses_expr: false,
+            needs_frame: false,
+            claimed_sites: std::sync::Arc::from([]),
+            static_size,
+        };
+        let schema = CompiledSchema::new(root, cls.clone_ref(py), Vec::new(), plan);
         let schema_py = Py::new(py, schema).expect("Py::new schema");
         cls.bind(py)
             .setattr("_construct_compiled", schema_py.clone_ref(py))
@@ -824,7 +839,7 @@ class {name}:
                     ),
                 ],
             );
-            assert_eq!(outer_schema.bind(py).borrow().static_size(), Some(2));
+            assert_eq!(outer_schema.bind(py).borrow().plan().static_size, Some(2));
             // 内层重编译为 2 字段（旧 schema 仍存活 → root_cache 仍可 upgrade 到旧根）。
             let _new_schema = install_schema_for_class(
                 py,
@@ -835,7 +850,7 @@ class {name}:
             // sizeof 不走 root_cache：读当前 schema → 2。
             assert_eq!(sizeof_of(&inner_ref, py).expect("recompiled size"), 2);
             // 外层 static_size 仍是外层编译期缓存（不随内层重编译刷新，既有语义）。
-            assert_eq!(outer_schema.bind(py).borrow().static_size(), Some(2));
+            assert_eq!(outer_schema.bind(py).borrow().plan().static_size, Some(2));
             drop(old_schema);
         });
     }
@@ -857,7 +872,7 @@ class {name}:
                     ("v".to_string(), u8_node()),
                 ],
             );
-            assert_eq!(_bs.bind(py).borrow().static_size(), Some(2));
+            assert_eq!(_bs.bind(py).borrow().plan().static_size, Some(2));
             let a = define_test_class(py, "A", &["b", "v"]);
             let asch = install_schema_for_class(
                 py,
@@ -870,7 +885,7 @@ class {name}:
                     ("v".to_string(), u8_node()),
                 ],
             );
-            assert_eq!(asch.bind(py).borrow().static_size(), Some(3));
+            assert_eq!(asch.bind(py).borrow().plan().static_size, Some(3));
         });
     }
 

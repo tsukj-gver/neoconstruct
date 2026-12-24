@@ -112,16 +112,6 @@ impl PointerNode {
         &self.subcon
     }
 
-    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
-    pub fn has_context_consumer(&self) -> bool {
-        matches!(self.offset, PointerOffset::Expr(_)) || self.subcon.has_context_consumer()
-    }
-
-    /// has_expressions：Expr offset 或 subcon 含表达式。
-    pub fn has_expressions(&self) -> bool {
-        matches!(self.offset, PointerOffset::Expr(_)) || self.subcon.has_expressions()
-    }
-
     /// 求值 offset（Const 直接返回，Expr 调 eval_expr_int）。
     ///
     /// Expr 路径失败时 push_path_segment("offset")，对齐 PrefixedArray 的 countfield 错误处理
@@ -267,19 +257,6 @@ mod tests {
         assert!(matches!(node.offset(), PointerOffset::Const(8)));
         assert!(!node.relative());
         assert!(matches!(node.subcon(), Node::Bytes(_)));
-    }
-
-    #[test]
-    fn has_expressions_const_no_expr_returns_false() {
-        let node = PointerNode::new(PointerOffset::Const(8), false, bytes_1());
-        assert!(!node.has_expressions());
-    }
-
-    #[test]
-    fn has_expressions_expr_offset_returns_true() {
-        let prog = ExprProgram::new(vec![ExprOp::Const(8)]);
-        let node = PointerNode::new(PointerOffset::Expr(prog), false, bytes_1());
-        assert!(node.has_expressions());
     }
 
     #[test]

@@ -90,21 +90,6 @@ impl IfThenElseNode {
     pub fn else_sub(&self) -> &Node {
         &self.else_sub
     }
-
-    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
-    pub fn has_context_consumer(&self) -> bool {
-        // BL-04a：条件表达式或任一分支内的 Adapter/Probe 等消费者都需要 frame。
-        self.cond.is_expr()
-            || self.then_sub.has_context_consumer()
-            || self.else_sub.has_context_consumer()
-    }
-
-    /// has_expressions：仅 Expr 条件返回 true（触发 StructNode init_expr_values）。
-    /// 与 [`crate::nodes::stop_if::StopIfNode::has_expressions`] 同模式。
-    pub fn has_expressions(&self) -> bool {
-        // BL-04a：分支子树的表达式/按名消费者（Probe into 等）需要宿主 sink。
-        self.cond.is_expr() || self.then_sub.has_expressions() || self.else_sub.has_expressions()
-    }
 }
 
 impl IfThenElseNode {
@@ -223,30 +208,6 @@ mod tests {
         assert!(matches!(node.cond(), StopIfCondition::Always));
         assert!(matches!(node.then_sub(), Node::FormatField(_)));
         assert!(matches!(node.else_sub(), Node::FormatField(_)));
-    }
-
-    #[test]
-    fn has_expressions_only_for_expr_cond() {
-        // Always / Never → false
-        assert!(!IfThenElseNode::new(
-            StopIfCondition::Always,
-            fmt_node(PythonFormat::UnsignedInt8Big),
-            fmt_node(PythonFormat::UnsignedInt16Big)
-        )
-        .has_expressions());
-        assert!(!IfThenElseNode::new(
-            StopIfCondition::Never,
-            fmt_node(PythonFormat::UnsignedInt8Big),
-            fmt_node(PythonFormat::UnsignedInt16Big)
-        )
-        .has_expressions());
-        // Expr → true
-        assert!(IfThenElseNode::new(
-            StopIfCondition::Expr(eq_expr(0, 0)),
-            fmt_node(PythonFormat::UnsignedInt8Big),
-            fmt_node(PythonFormat::UnsignedInt16Big)
-        )
-        .has_expressions());
     }
 
     // ======================================================================

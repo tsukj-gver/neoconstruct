@@ -11,7 +11,7 @@
 //!
 //! ## 描述符类型识别策略
 //!
-//! 见 `build_node_from_descriptor`。按优先级：
+//! 见 `build_node_with_meta`。按优先级：
 //! 1. Rust pyclass 描述符（pyo3 `extract` 向下转型）：`FormatFieldDescriptor`、
 //!    `BytesDescriptor`、`GreedyBytesDescriptor`、`BytesIntegerDescriptor`
 //! 2. StructMixin 子类（类型上有 `_construct_compiled`）→ [`Node::StructRef`]
@@ -35,6 +35,7 @@
 #![allow(clippy::missing_const_for_thread_local)]
 
 use crate::call_user::{call_user_with, CallSite};
+use crate::constructors::{BuilderFrame, BuiltNode, Compiler, NodeMeta};
 use crate::error::ConstructError;
 use crate::expr::{ExprOp, ExprProgram};
 use crate::nodes::adapter_callback::AdapterCallbackNode;
@@ -83,6 +84,14 @@ use crate::value_gate::{
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PyString, PyTuple, PyType};
 
+/// 单个字段的编译期摘要（`PlanSummary` 的聚合来源）。
+pub struct FieldSummary {
+    pub uses_expr: bool,
+    pub needs_frame: bool,
+    pub claimed_sites: Vec<crate::compile::sites::ClaimedSite>,
+    pub value: ValueKind,
+}
+
 /// 编译 Schema 为执行树（一次 FFI 穿越）。
 ///
 /// Python 可见签名：
@@ -108,7 +117,7 @@ use pyo3::types::{PyDict, PyFrozenSet, PyList, PyString, PyTuple, PyType};
 /// - `bitwise`：`true` 时根 `StructNode` 被包入 `BitwiseNode`
 ///   （对应 Python `BitStructMixin`，等价于 `Bitwise(Struct(...))`）。
 ///   字段树在 `bitwise=true` 上下文下编译（影响 `Padding` 描述符的选择，
-///   详见 [`build_node_from_descriptor`]）。
+///   详见 [`build_node_with_meta`]）。
 /// - `site_programs`：可选的每字段站点程序列表。长度与 `field_names` 一致，每个元素为 `None`
 ///   （该字段无表达式站点）或 `[(consumer_descriptor, site_id, [expr_ops]), ...]`（由收集器按站点输出）。
 ///
@@ -185,15 +194,6 @@ pub fn compile_schema_py(
         }
     };
 
-    // 1c. 计算 has_expressions：任一字段带站点程序 → true。
-    //     RepeatUntil 终止表达式引用 Element/Index 字段，需要外层 Struct
-    //     init_expr_values，此处先按站点程序初步判断，节点树构建后再次提升
-    //     （详见步骤 4 之后的二次扫描）。
-    let has_expressions_from_programs = site_programs
-        .as_ref()
-        .map(|progs| progs.iter().any(|p| p.is_some()))
-        .unwrap_or(false);
-
     // 2. 检测 __slots__
     //    手写 __slots__ 在 __init_subclass__ 时已可见，编译期报错（fail fast）。
     //    @dataclass(slots=True) 会通过元类重建类并再次触发 __init_subclass__
@@ -228,35 +228,56 @@ pub fn compile_schema_py(
     let _host_guard = HostGuard::push(&field_names, &modes_resolved);
     let field_names_slice: &[String] = field_names.as_slice();
     let mut fields: Vec<StructField> = Vec::with_capacity(field_names.len());
+    let wo: Vec<bool> = modes_resolved
+        .iter()
+        .map(|m| matches!(m, FieldMode::Wo))
+        .collect();
+    let mut plan_uses_expr = false;
+    let mut plan_needs_frame = false;
+    let mut plan_claimed: Vec<crate::compile::sites::ClaimedSite> = Vec::new();
     for (i, (name, desc)) in field_names.iter().zip(descriptors.iter()).enumerate() {
         let desc_bound = desc.bind(py);
-        {
-            let desc_bound0 = desc.bind(py);
-            if let Some(sp) = site_programs_slice.get(i).and_then(Option::as_ref) {
-                let wo: Vec<bool> = modes_resolved
-                    .iter()
-                    .map(|m| matches!(m, FieldMode::Wo))
-                    .collect();
-                let table =
-                    sites::build_site_table(py, i as u32, i, desc_bound0, Some(sp.bind(py)), &wo)
-                        .map_err(|e| with_field_context(e, name))?;
-                sites::set_field_table(i, Some(table));
-            }
+        let sp_opt = site_programs_slice
+            .get(i)
+            .and_then(Option::as_ref)
+            .map(|p| p.bind(py));
+        let table = sites::build_site_table(py, i as u32, i, desc_bound, sp_opt, &wo)
+            .map_err(|e| with_field_context(e, name))?;
+        let field_has_sites = table.has_sites();
+        if field_has_sites {
+            sites::set_field_table(i, Some(table));
         }
         sites::set_current_field(i);
-        let (node, kind) = build_node_with_meta(py, desc_bound, i, field_names_slice, bitwise)
+        let built = build_node_with_meta(py, desc_bound, i, field_names_slice, bitwise)
             .map_err(|e| with_field_context(e, name))?;
-        // 成员类型已全部回填：对本字段每个站点程序按站点要求统一重新走查一次。
-        sites::rewalk_field_sites(i).map_err(|e| with_field_context(e, name))?;
-        // 值来源分类：全部由 builder 的 NodeMeta 返回（值策略单一源；expr_derived 已按该字段站点程序回填）。
-        // 编译路径不再调用 `ValueKind::classify`。例外：`SequenceField::new_*` 仍用
-        // `classify` 推导成员值策略（nodes 单测亦在用）。
-        // StructRef（唯一非 builder 路径）按该字段站点程序回填 expr_derived（与 pilot::finish_meta 同口径）。
-        let expr_derived = site_programs_slice.get(i).is_some_and(|p| p.is_some());
+        let claimed_sites = if field_has_sites {
+            // 成员类型已全部回填：对本字段每个站点程序按站点要求统一重新走查一次。
+            sites::rewalk_field_sites(i).map_err(|e| with_field_context(e, name))?;
+            sites::finish_field_claims(i).map_err(|e| with_field_context(e, name))?
+        } else {
+            Vec::new()
+        };
+        let BuiltNode { node, meta } = built;
+        let field_uses_expr = meta.uses_expr();
+        let field_needs_frame = meta.needs_frame();
+        // 值来源分类：全部由 builder 的 NodeMeta 返回（值策略单一源）；StructRef（唯一非 builder
+        // 路径）按字段是否有表达式程序回填 Instance.expr_derived。
+        let expr_derived = sites::field_has_expr_program(i);
+        let kind = meta.value;
         let kind = match kind {
             ValueKind::Instance { .. } => ValueKind::Instance { expr_derived },
             other => other,
         };
+        let summary = FieldSummary {
+            uses_expr: field_uses_expr,
+            needs_frame: field_needs_frame,
+            claimed_sites,
+            value: kind,
+        };
+        plan_uses_expr |= summary.uses_expr;
+        plan_needs_frame |= summary.needs_frame;
+        plan_claimed.extend(summary.claimed_sites.iter().copied());
+        let kind = summary.value;
         // 记录根 SiteType（Switch 字段键 Int/Object、GetLoop 改写用）。
         sites::push_field_site_type(node.field_root_value_type(py));
         // FieldName::new 创建 interned PyString 缓存。
@@ -273,27 +294,18 @@ pub fn compile_schema_py(
     // 4b. 实例化默认值派生（I 点，单一事实源＝ValueKind 分类；冷路径一次）。
     let init_defaults: Vec<InitDefault> = fields.iter().map(|f| f.kind.init_default(py)).collect();
 
-    // 5. 组装根 Struct 节点（含 cls + has_post_init + has_expressions）。
-    //    has_expressions 由两部分组合——
-    //    (1) Python 侧站点程序检测（字段表达式：Bytes(m)、Computed(...) 等）
-    //    (2) Rust 侧节点树扫描（RepeatUntil 终止表达式引用 Element/Index 字段
-    //        需要外层 Struct init_expr_values，否则 expr_values_buf 未初始化）。
-    //    两者任一为 true → Struct 走 has_expressions=true 路径，确保 ctx.fields()
-    //    注入实例 dict。
-    let has_expressions_from_tree = fields.iter().any(|f| f.node.has_expressions());
-    let has_expressions = has_expressions_from_programs || has_expressions_from_tree;
-
     // 按字段索引的 locals 表（GetLocal(i) 名字；StructNode 持有，不扩大热路径 StructField）。
     let locals_by_field: Vec<Option<std::sync::Arc<sites::LocalTable>>> = (0..field_names.len())
         .map(sites::field_local_table)
         .collect();
     let struct_root = Node::Struct(
-        StructNode::new(
+        StructNode::new_with_frame(
             py,
             fields,
             cls.clone().unbind(),
             has_post_init,
-            has_expressions,
+            plan_needs_frame,
+            plan_uses_expr,
         )
         .with_locals(locals_by_field),
     );
@@ -306,13 +318,24 @@ pub fn compile_schema_py(
         struct_root
     };
 
-    // 7. 包装为 CompiledSchema（init_defaults 与根 StructNode 字段一一对应；
-    //    bitwise 包裹不改变字段布局）。
+    // 7. 计划快照：纯 Rust 数据（无 Py），随 CompiledSchema 生命周期。
+    let static_size = if !plan_uses_expr {
+        root.sizeof(py, &crate::context::Context::placeholder(py))
+            .ok()
+    } else {
+        None
+    };
+    let plan = crate::schema::PlanSummary {
+        uses_expr: plan_uses_expr,
+        needs_frame: plan_needs_frame,
+        claimed_sites: plan_claimed.into(),
+        static_size,
+    };
     Ok(CompiledSchema::new(
         root,
         cls.clone().unbind(),
-        py,
         init_defaults,
+        plan,
     ))
 }
 
@@ -508,29 +531,27 @@ fn compile_child_from_compiler(
     c: &mut crate::constructors::Compiler<'_>,
     desc: &Bound<'_, PyAny>,
     bitwise: bool,
-) -> Result<Node, ConstructError> {
-    Ok(compile_child_meta_from_compiler(c, desc, bitwise)?.0)
-}
-
-/// 子槽位递归编译并返回值策略（供需要传播内层 ValueKind 的 builder，如 `struct.renamed`）。
-fn compile_child_meta_from_compiler(
-    c: &mut crate::constructors::Compiler<'_>,
-    desc: &Bound<'_, PyAny>,
-    bitwise: bool,
-) -> Result<(Node, crate::nodes::struct_node::ValueKind), ConstructError> {
-    build_node_with_meta(c.py, desc, c.field_index, c.field_names, bitwise)
+) -> Result<BuiltNode, ConstructError> {
+    let built = build_node_with_meta(c.py, desc, c.field_index, c.field_names, bitwise)?;
+    let frame = c
+        .meta_stack
+        .last_mut()
+        .expect("builder frame must exist while compiling children");
+    frame.child_uses_expr |= built.meta.uses_expr();
+    frame.child_needs_frame |= built.meta.needs_frame();
+    Ok(built)
 }
 
 /// `ConstructorId` 分派——类型 MRO 读 `__constructor_id__` → `lookup_with(overlay)` →
 /// builder。未声明 `__constructor_id__` 的描述符返回 `None`，交给 StructRef/未知描述符窄路径。
-/// 返回 `(node, Some(meta.value))`；`expr_derived` 由编译器按站点程序回填（设计 §2.2）。
+/// 返回 builder 的 `BuiltNode`；直接站点在 builder 入口按必需目录认领，子节点只聚合标志。
 fn build_node_by_constructor_id(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
     field_names: &[String],
     bitwise: bool,
-) -> Result<Option<(Node, crate::nodes::struct_node::ValueKind)>, ConstructError> {
+) -> Result<Option<BuiltNode>, ConstructError> {
     let cls = desc.get_type();
     let Some(id) = crate::constructors::id_of_type(&cls) else {
         return Ok(None);
@@ -558,6 +579,11 @@ fn build_node_by_constructor_id(
             ),
         });
     };
+    let direct_claims = if entry.spec.expr_sites.is_empty() {
+        Vec::new()
+    } else {
+        sites::claim_builder_sites(desc, &entry.spec)?
+    };
     let mut compiler = crate::constructors::Compiler {
         py,
         overlay,
@@ -565,13 +591,24 @@ fn build_node_by_constructor_id(
         field_names,
         bitwise,
         compile_child: compile_child_from_compiler,
-        compile_child_meta: compile_child_meta_from_compiler,
+        meta_stack: vec![BuilderFrame {
+            sites: direct_claims,
+            ..Default::default()
+        }],
     };
     let input = crate::constructors::DescriptorInput { desc };
-    let built = builder(&mut compiler, &input)?;
-    let expr_derived = sites::field_has_site_table(field_index);
+    let mut built = builder(&mut compiler, &input)?;
+    let frame = compiler.meta_stack.pop().expect("builder frame");
+    debug_assert!(
+        compiler.meta_stack.is_empty(),
+        "builder left a nested metadata frame"
+    );
+    built.meta.sites = frame.sites;
+    built.meta.child_uses_expr = frame.child_uses_expr;
+    built.meta.child_needs_frame = frame.child_needs_frame;
+    let expr_derived = sites::field_has_expr_program(field_index);
     let built = crate::constructors::pilot::finish_meta(built, expr_derived);
-    Ok(Some((built.node, built.meta.value)))
+    Ok(Some(built))
 }
 
 /// 带值策略的节点构建：注册表族直接用 builder 返回的 `ValueKind`（值策略单一源），
@@ -582,11 +619,10 @@ fn build_node_with_meta(
     field_index: usize,
     field_names: &[String],
     bitwise: bool,
-) -> Result<(Node, crate::nodes::struct_node::ValueKind), ConstructError> {
-    if let Some((node, kind)) =
-        build_node_by_constructor_id(py, desc, field_index, field_names, bitwise)?
+) -> Result<BuiltNode, ConstructError> {
+    if let Some(built) = build_node_by_constructor_id(py, desc, field_index, field_names, bitwise)?
     {
-        return Ok((node, kind));
+        return Ok(built);
     }
     build_node_struct_ref_or_unknown(py, desc, field_index)
 }
@@ -594,21 +630,21 @@ fn build_node_with_meta(
 /// 唯一的非 ConstructorId 路径：StructMixin **类引用**窄例外 → `Node::StructRef`；
 /// 其余一律 CompilationError（未知描述符）。无 `__constructor_id__` 的 `_decode`/`_encode`
 /// 对象不被接受（见 tests）。
-/// StructRef 的值策略为 `Instance{expr_derived}`（由调用方按字段站点程序回填）。
+/// StructRef 对外不聚合内层计划/标志（独立 context）；值策略 `Instance{expr_derived:false}`。
 fn build_node_struct_ref_or_unknown(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     _field_index: usize,
-) -> Result<(Node, crate::nodes::struct_node::ValueKind), ConstructError> {
+) -> Result<BuiltNode, ConstructError> {
     if let Ok(cls_type) = desc.downcast::<PyType>() {
         if is_structmixin_subclass(cls_type) {
             let cls: Py<PyType> = cls_type.clone().unbind();
-            return Ok((
-                Node::StructRef(StructRefNode::new(cls)),
-                crate::nodes::struct_node::ValueKind::Instance {
+            return Ok(BuiltNode {
+                node: Node::StructRef(StructRefNode::new(cls)),
+                meta: NodeMeta::from(crate::nodes::struct_node::ValueKind::Instance {
                     expr_derived: false,
-                },
-            ));
+                }),
+            });
         }
     }
     // 全部失败 → Compilation error
@@ -617,30 +653,6 @@ fn build_node_struct_ref_or_unknown(
     Err(ConstructError::Compilation {
         message: format!("未知的字段描述符类型: {}", repr_str),
     })
-}
-
-/// 将单个描述符转换为执行树节点。
-///
-/// 按优先级尝试 `extract` 为具体描述符类型。详见模块级文档。
-///
-/// # 参数
-///
-/// - `py`：GIL token
-/// - `desc`：描述符的 Python 引用
-/// - `field_index`：当前字段在 fields 列表中的索引（站点程序按消费描述符与字段绑定）
-/// - `bitwise`：当前编译上下文是否在 bit 域内（递归 `bitwise` 上下文传播）。
-///
-///   `BitwiseDescriptor` 内部递归传 `true`；`PaddingDescriptor` 分支使用此参数
-///   选择 `BitPaddingNode`（bit 域）或 `PaddingNode`（字节域）。
-// 递归子构造器统一经此入口（单一分派，不重复 MRO/ID 查找）。
-fn build_node_from_descriptor(
-    py: Python<'_>,
-    desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    field_names: &[String],
-    bitwise: bool,
-) -> Result<Node, ConstructError> {
-    build_node_with_meta(py, desc, field_index, field_names, bitwise).map(|(n, _)| n)
 }
 
 /// 构造编译期错误使用的字段路径字符串（"field {index}"）。
@@ -811,7 +823,7 @@ pub(crate) fn build_greedy_string_node(
 
 /// 从 `PaddedStringDescriptor` 构建 [`PaddedStringNode`]。
 ///
-/// 编译路径（参照 [`build_node_from_descriptor`] 的 BytesDescriptor 分支）：
+/// 编译路径（参照 [`build_node_with_meta`] 的 BytesDescriptor 分支）：
 /// 1. 解析 `encoding` → [`Encoding`]。
 /// 2. 解析 `length`：
 ///    - Python int 常量 → [`BytesLength::Const`]（校验非负）。
@@ -1135,11 +1147,10 @@ fn classify_condfunc(
 
 /// 从 `IfThenElseDescriptor` 构建 `IfThenElseNode`。
 pub(crate) fn build_if_then_else_node(
-    py: Python<'_>,
+    c: &mut Compiler<'_>,
     desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    field_names: &[String],
 ) -> Result<IfThenElseNode, ConstructError> {
+    let field_index = c.field_index;
     let cond_obj = desc
         .getattr("condfunc")
         .map_err(|e| ConstructError::Compilation {
@@ -1158,7 +1169,7 @@ pub(crate) fn build_if_then_else_node(
                 e, field_index
             ),
         })?;
-    let then_node = build_node_from_descriptor(py, &then_desc, field_index, field_names, false)?;
+    let then_node = (c.compile_child)(c, &then_desc, false)?.node;
 
     let else_desc = desc
         .getattr("elsesubcon")
@@ -1168,7 +1179,7 @@ pub(crate) fn build_if_then_else_node(
                 e, field_index
             ),
         })?;
-    let else_node = build_node_from_descriptor(py, &else_desc, field_index, field_names, false)?;
+    let else_node = (c.compile_child)(c, &else_desc, false)?.node;
 
     Ok(IfThenElseNode::new(cond, then_node, else_node))
 }
@@ -1225,11 +1236,11 @@ pub(crate) fn field_key_switch_key(prog: ExprProgram) -> SwitchKey {
 
 /// 从 `SwitchDescriptor` 构建 `SwitchNode`。
 pub(crate) fn build_switch_node(
-    py: Python<'_>,
+    c: &mut Compiler<'_>,
     desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    field_names: &[String],
 ) -> Result<SwitchNode, ConstructError> {
+    let py = c.py;
+    let field_index = c.field_index;
     // 1. 分类 keyfunc
     let key_obj = desc
         .getattr("keyfunc")
@@ -1299,8 +1310,7 @@ pub(crate) fn build_switch_node(
                     e, field_index
                 ),
             })?;
-        let case_node =
-            build_node_from_descriptor(py, &case_subcon, field_index, field_names, false)?;
+        let case_node = (c.compile_child)(c, &case_subcon, false)?.node;
         cases.push(SwitchCase::new(py, case_key.clone().unbind(), case_node)?);
     }
 
@@ -1316,7 +1326,7 @@ pub(crate) fn build_switch_node(
     let default_node = if default_obj.is_none() {
         Node::Pass(PassNode::new())
     } else {
-        build_node_from_descriptor(py, &default_obj, field_index, field_names, false)?
+        (c.compile_child)(c, &default_obj, false)?.node
     };
 
     Ok(SwitchNode::new(key, cases, default_node))
@@ -1324,11 +1334,11 @@ pub(crate) fn build_switch_node(
 
 /// 从 `FocusedSeqDescriptor` 构建 `FocusedSeqNode`。
 pub(crate) fn build_focused_seq_node(
-    py: Python<'_>,
+    c: &mut Compiler<'_>,
     desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    field_names: &[String],
 ) -> Result<FocusedSeqNode, ConstructError> {
+    let py = c.py;
+    let field_index = c.field_index;
     // 1. parsebuildfrom → focus 字段名
     let pbf_obj = desc
         .getattr("parsebuildfrom")
@@ -1368,6 +1378,7 @@ pub(crate) fn build_focused_seq_node(
 
     let mut fields: Vec<FocusedSeqField> = Vec::new();
     let mut focus_idx: Option<usize> = None;
+    let mut child_needs_frame = false;
     // focus 名与 Renamed 成员名均为包装器局部名。
     let mut focus_locals = collect_local_names(subcons_list);
     if !focus_locals.iter().any(|e| e.name == focus_name) {
@@ -1410,7 +1421,9 @@ pub(crate) fn build_focused_seq_node(
             sub_desc_bound.clone()
         };
 
-        let node = build_node_from_descriptor(py, &inner_desc, field_index, field_names, false)?;
+        let built = (c.compile_child)(c, &inner_desc, false)?;
+        child_needs_frame |= built.meta.needs_frame();
+        let node = built.node;
 
         if let Some(n) = &name_opt {
             record_member_type(n, node.site_type(py));
@@ -1440,10 +1453,7 @@ pub(crate) fn build_focused_seq_node(
         ),
     })?;
 
-    // 4. has_expressions：递归 fields 子树
-    let has_expressions = fields.iter().any(|f| f.node().has_expressions());
-
-    Ok(FocusedSeqNode::new(fields, focus_idx, has_expressions))
+    Ok(FocusedSeqNode::new(fields, focus_idx, child_needs_frame))
 }
 
 /// 从 `RebuildDescriptor` 构建 `RebuildNode`。
@@ -1465,11 +1475,10 @@ pub(crate) fn build_focused_seq_node(
 /// （FieldRef/ExprRef/int，与 RepeatUntil 同约束）。字段包装：RO 用 `rfield(Rebuild(...))`；
 /// v0.1.1 起 `field(Rebuild(...))`（RW）也允许（隐式 default=None，build 用表达式值）。
 pub(crate) fn build_rebuild_node(
-    py: Python<'_>,
+    c: &mut Compiler<'_>,
     desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    field_names: &[String],
 ) -> Result<RebuildNode, ConstructError> {
+    let field_index = c.field_index;
     // 1. 递归编译 subcon（沿用 field_index；与 BitwiseDescriptor 同模式）。
     let subcon_desc = desc
         .getattr("subcon")
@@ -1479,7 +1488,7 @@ pub(crate) fn build_rebuild_node(
                 e, field_index
             ),
         })?;
-    let inner_node = build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
+    let inner_node = (c.compile_child)(c, &subcon_desc, false)?.node;
 
     // 按站点程序直取（消费描述符身份 + site_id）。
     if let Some(func) = sites::current_site_program(desc, "func")? {
@@ -1504,11 +1513,11 @@ pub(crate) fn build_rebuild_node(
 /// AdapterCallbackNode 在执行树内，2 次 FFI（parse 入口 + _decode 回调）。
 /// 用户主动继承 Adapter = 显式接受该折衷。
 pub(crate) fn build_adapter_callback_node(
-    py: Python<'_>,
+    c: &mut Compiler<'_>,
     desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    field_names: &[String],
 ) -> Result<AdapterCallbackNode, ConstructError> {
+    let py = c.py;
+    let field_index = c.field_index;
     // 1. 递归编译 subcon（沿用 field_index；与 BitwiseDescriptor 同模式）。
     let subcon_desc = desc
         .getattr("subcon")
@@ -1518,8 +1527,7 @@ pub(crate) fn build_adapter_callback_node(
                 e, field_index
             ),
         })?;
-    let subcon_node =
-        build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
+    let subcon_node = (c.compile_child)(c, &subcon_desc, false)?.node;
 
     // 2. 取 _decode / _encode bound method（含 self）。
     //    AdapterDescriptor 应是用户 Adapter 子类的实例（或包装），其 _decode/_encode
@@ -1883,11 +1891,10 @@ fn with_field_context(err: ConstructError, field_name: &str) -> ConstructError {
 /// ConstDescriptor 字段：subcon（描述符）+ value（任意 Python 对象）。
 /// Python 层在缺省 subcon 时已自动推断为 Bytes(len(value))（针对 bytes value）。
 pub(crate) fn build_const_node(
-    py: Python<'_>,
+    c: &mut Compiler<'_>,
     desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    field_names: &[String],
 ) -> Result<ConstNode, ConstructError> {
+    let field_index = c.field_index;
     // 1. 递归编译 subcon。
     let subcon_desc = desc
         .getattr("subcon")
@@ -1897,7 +1904,7 @@ pub(crate) fn build_const_node(
                 e, field_index
             ),
         })?;
-    let inner_node = build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
+    let inner_node = (c.compile_child)(c, &subcon_desc, false)?.node;
 
     // 2. 取 value（任意 Python 对象，直接 unbind 持有 Py<PyAny>）。
     let value = desc
@@ -1918,11 +1925,10 @@ pub(crate) fn build_const_node(
 /// DefaultDescriptor 字段：subcon（描述符）+ value（FieldRef/ExprRef/int）。
 /// value 取该描述符 `value` 站点的程序（与 Rebuild 同模式）。
 pub(crate) fn build_default_node(
-    py: Python<'_>,
+    c: &mut Compiler<'_>,
     desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    field_names: &[String],
 ) -> Result<DefaultNode, ConstructError> {
+    let field_index = c.field_index;
     // 1. 递归编译 subcon。
     let subcon_desc = desc
         .getattr("subcon")
@@ -1932,7 +1938,7 @@ pub(crate) fn build_default_node(
                 e, field_index
             ),
         })?;
-    let inner_node = build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
+    let inner_node = (c.compile_child)(c, &subcon_desc, false)?.node;
 
     // 按站点程序直取（消费描述符身份 + site_id）。
     if let Some(value_program) = sites::current_site_program(desc, "value")? {
@@ -1948,9 +1954,10 @@ pub(crate) fn build_default_node(
 /// CheckDescriptor 字段：func（FieldRef/ExprRef/int）。
 /// func 取该描述符 `func` 站点的程序。
 pub(crate) fn build_check_node(
+    c: &mut Compiler<'_>,
     desc: &Bound<'_, PyAny>,
-    field_index: usize,
 ) -> Result<CheckNode, ConstructError> {
+    let field_index = c.field_index;
     // 按站点程序直取（消费描述符身份 + site_id）。
     if let Some(func) = sites::current_site_program(desc, "func")? {
         return Ok(CheckNode::new(func));
@@ -1966,10 +1973,11 @@ pub(crate) fn build_check_node(
 ///
 /// into 用 `FieldName`（而非 ExprProgram）承载，详见 probe.rs 模块级注释。
 pub(crate) fn build_probe_node(
-    py: Python<'_>,
+    c: &mut Compiler<'_>,
     desc: &Bound<'_, PyAny>,
-    field_index: usize,
 ) -> Result<ProbeNode, ConstructError> {
+    let py = c.py;
+    let field_index = c.field_index;
     // 1. into: None 或 字段名（PyString → FieldName）。
     let into_obj = desc
         .getattr("into")
@@ -2019,11 +2027,10 @@ pub(crate) fn build_probe_node(
 ///
 /// AlignedDescriptor 字段：modulus（int 或 FieldRef/ExprRef）+ subcon + pattern（bytes len 1）。
 pub(crate) fn build_aligned_node(
-    py: Python<'_>,
+    c: &mut Compiler<'_>,
     desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    field_names: &[String],
 ) -> Result<AlignedNode, ConstructError> {
+    let field_index = c.field_index;
     // 1. 递归编译 subcon。
     let subcon_desc = desc
         .getattr("subcon")
@@ -2033,7 +2040,7 @@ pub(crate) fn build_aligned_node(
                 e, field_index
             ),
         })?;
-    let inner_node = build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
+    let inner_node = (c.compile_child)(c, &subcon_desc, false)?.node;
 
     // 2. 编译 modulus（int 常量或表达式）。
     //    与 BytesDescriptor length / SeekDescriptor at 同模式：
@@ -2108,11 +2115,11 @@ pub(crate) fn build_aligned_node(
 /// HexDescriptor 字段：subcon。display_classes 与 fmtstr 在编译期物化/预算。
 /// fmtstr 编译期 intern 为 `Py<PyString>`，parse 时直接借用。
 pub(crate) fn build_hex_node(
-    py: Python<'_>,
+    c: &mut Compiler<'_>,
     desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    field_names: &[String],
 ) -> Result<HexNode, ConstructError> {
+    let py = c.py;
+    let field_index = c.field_index;
     // 1. 递归编译 subcon。
     let subcon_desc = desc
         .getattr("subcon")
@@ -2122,7 +2129,7 @@ pub(crate) fn build_hex_node(
                 e, field_index
             ),
         })?;
-    let inner_node = build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
+    let inner_node = (c.compile_child)(c, &subcon_desc, false)?.node;
 
     // 2. 编译期物化 3 个 Hex 显示类。
     let classes = load_hex_display_classes(py)?;
@@ -2146,11 +2153,11 @@ pub(crate) fn build_hex_node(
 ///
 /// HexDumpDescriptor 字段：subcon。display_classes 在编译期物化（2 个 HexDump 显示类）。
 pub(crate) fn build_hexdump_node(
-    py: Python<'_>,
+    c: &mut Compiler<'_>,
     desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    field_names: &[String],
 ) -> Result<HexDumpNode, ConstructError> {
+    let py = c.py;
+    let field_index = c.field_index;
     // 1. 递归编译 subcon。
     let subcon_desc = desc
         .getattr("subcon")
@@ -2160,7 +2167,7 @@ pub(crate) fn build_hexdump_node(
                 e, field_index
             ),
         })?;
-    let inner_node = build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
+    let inner_node = (c.compile_child)(c, &subcon_desc, false)?.node;
 
     // 2. 编译期物化 2 个 HexDump 显示类。
     let classes = load_hexdump_display_classes(py)?;
@@ -2180,11 +2187,11 @@ pub(crate) fn build_hexdump_node(
 /// - hashfunc.is_callable() → PythonCallable
 /// - 否则 CompilationError
 pub(crate) fn build_checksum_node(
-    py: Python<'_>,
+    c: &mut Compiler<'_>,
     desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    field_names: &[String],
 ) -> Result<ChecksumNode, ConstructError> {
+    let py = c.py;
+    let field_index = c.field_index;
     // 1. 递归编译 checksumfield。
     let checksumfield_desc =
         desc.getattr("checksumfield")
@@ -2194,8 +2201,7 @@ pub(crate) fn build_checksum_node(
                     e, field_index
                 ),
             })?;
-    let checksumfield_node =
-        build_node_from_descriptor(py, &checksumfield_desc, field_index, field_names, false)?;
+    let checksumfield_node = (c.compile_child)(c, &checksumfield_desc, false)?.node;
 
     // 2. 识别 hashfunc 类型。
     let hashfunc_obj = desc
@@ -2334,11 +2340,11 @@ pub(crate) fn build_checksum_node(
 /// `EnumDescriptor` 字段：`subcon` + `decmapping`（dict int→EnumIntegerString）
 /// 与 `encmapping`（dict str→int）。`EnumInteger` 类从 `neoconstruct._internals` 加载。
 pub(crate) fn build_enum_node(
-    py: Python<'_>,
+    c: &mut Compiler<'_>,
     desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    field_names: &[String],
 ) -> Result<EnumNode, ConstructError> {
+    let py = c.py;
+    let field_index = c.field_index;
     let subcon_desc = desc
         .getattr("subcon")
         .map_err(|e| ConstructError::Compilation {
@@ -2347,7 +2353,7 @@ pub(crate) fn build_enum_node(
                 e, field_index
             ),
         })?;
-    let inner_node = build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
+    let inner_node = (c.compile_child)(c, &subcon_desc, false)?.node;
     let decmapping = desc
         .getattr("decmapping")
         .map_err(|e| ConstructError::Compilation {
@@ -2387,11 +2393,11 @@ pub(crate) fn build_enum_node(
 
 /// 从 `FlagsEnumDescriptor` 构建 `FlagsEnumNode`。
 pub(crate) fn build_flags_enum_node(
-    py: Python<'_>,
+    c: &mut Compiler<'_>,
     desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    field_names: &[String],
 ) -> Result<FlagsEnumNode, ConstructError> {
+    let py = c.py;
+    let field_index = c.field_index;
     let subcon_desc = desc
         .getattr("subcon")
         .map_err(|e| ConstructError::Compilation {
@@ -2400,7 +2406,7 @@ pub(crate) fn build_flags_enum_node(
                 e, field_index
             ),
         })?;
-    let inner_node = build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
+    let inner_node = (c.compile_child)(c, &subcon_desc, false)?.node;
     // flags 是 Python dict {name: value}，编译期物化为 Vec<(Py<PyString>, i64)>。
     let flags_dict = desc
         .getattr("flags")
@@ -2439,11 +2445,10 @@ pub(crate) fn build_flags_enum_node(
 
 /// 从 `MappingDescriptor` 构建 `MappingNode`（TypeError 捕获在 Node 内实现）。
 pub(crate) fn build_mapping_node(
-    py: Python<'_>,
+    c: &mut Compiler<'_>,
     desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    field_names: &[String],
 ) -> Result<MappingNode, ConstructError> {
+    let field_index = c.field_index;
     let subcon_desc = desc
         .getattr("subcon")
         .map_err(|e| ConstructError::Compilation {
@@ -2452,7 +2457,7 @@ pub(crate) fn build_mapping_node(
                 e, field_index
             ),
         })?;
-    let inner_node = build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
+    let inner_node = (c.compile_child)(c, &subcon_desc, false)?.node;
     let decmapping = desc
         .getattr("decmapping")
         .map_err(|e| ConstructError::Compilation {
@@ -2477,11 +2482,11 @@ pub(crate) fn build_mapping_node(
 /// 从 `OneOfDescriptor` 构建 `OneOfNode`。
 /// valids 编译期转 frozenset 物化（list/set 输入统一）。
 pub(crate) fn build_one_of_node(
-    py: Python<'_>,
+    c: &mut Compiler<'_>,
     desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    field_names: &[String],
 ) -> Result<OneOfNode, ConstructError> {
+    let py = c.py;
+    let field_index = c.field_index;
     let subcon_desc = desc
         .getattr("subcon")
         .map_err(|e| ConstructError::Compilation {
@@ -2490,7 +2495,7 @@ pub(crate) fn build_one_of_node(
                 e, field_index
             ),
         })?;
-    let inner_node = build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
+    let inner_node = (c.compile_child)(c, &subcon_desc, false)?.node;
     let valids_obj = desc
         .getattr("valids")
         .map_err(|e| ConstructError::Compilation {
@@ -2515,11 +2520,11 @@ pub(crate) fn build_one_of_node(
 
 /// 从 `NoneOfDescriptor` 构建 `NoneOfNode`。
 pub(crate) fn build_none_of_node(
-    py: Python<'_>,
+    c: &mut Compiler<'_>,
     desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    field_names: &[String],
 ) -> Result<NoneOfNode, ConstructError> {
+    let py = c.py;
+    let field_index = c.field_index;
     let subcon_desc = desc
         .getattr("subcon")
         .map_err(|e| ConstructError::Compilation {
@@ -2528,7 +2533,7 @@ pub(crate) fn build_none_of_node(
                 e, field_index
             ),
         })?;
-    let inner_node = build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
+    let inner_node = (c.compile_child)(c, &subcon_desc, false)?.node;
     let invalids_obj = desc
         .getattr("invalids")
         .map_err(|e| ConstructError::Compilation {
@@ -2557,11 +2562,11 @@ pub(crate) fn build_none_of_node(
 /// parsefrom 编译期分类：None / int Index / str Name（编译期 name→index 解析）/
 /// 表达式 Expr（编译为 ExprProgram）。
 pub(crate) fn build_union_node(
-    py: Python<'_>,
+    c: &mut Compiler<'_>,
     desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    field_names: &[String],
 ) -> Result<UnionNode, ConstructError> {
+    let py = c.py;
+    let field_index = c.field_index;
     let subcons_obj = desc
         .getattr("subcons")
         .map_err(|e| ConstructError::Compilation {
@@ -2581,7 +2586,7 @@ pub(crate) fn build_union_node(
     let mut subcons: Vec<UnionSubcon> = Vec::with_capacity(subcons_list.len());
     let mut name_to_index: std::collections::HashMap<String, usize> =
         std::collections::HashMap::new();
-    let mut has_expressions = false;
+    let mut child_needs_frame = false;
     // 成员名为包装器局部名，进入作用域（候选/分支内按名消费者可见）。
     let _locals_guard = LocalsGuard::push(collect_local_names(subcons_list));
     for (idx, sub_desc) in subcons_list.iter().enumerate() {
@@ -2612,12 +2617,11 @@ pub(crate) fn build_union_node(
         } else {
             (None, sub_desc.clone())
         };
-        let node = build_node_from_descriptor(py, &inner_desc, field_index, field_names, false)?;
+        let built = (c.compile_child)(c, &inner_desc, false)?;
+        child_needs_frame |= built.meta.needs_frame();
+        let node = built.node;
         if let Some(name) = &name_opt {
             record_member_type(name.rust_name(), node.site_type(py));
-        }
-        if node.has_expressions() {
-            has_expressions = true;
         }
         let subcon = match name_opt {
             Some(name) => UnionSubcon::new_named(name, node),
@@ -2656,16 +2660,16 @@ pub(crate) fn build_union_node(
         });
     };
 
-    Ok(UnionNode::new(subcons, parsefrom, has_expressions))
+    Ok(UnionNode::new(subcons, parsefrom, child_needs_frame))
 }
 
 /// 从 `SequenceDescriptor` 构建 `SequenceNode`（RO 字段不从 list 取值）。
 pub(crate) fn build_sequence_node(
-    py: Python<'_>,
+    c: &mut Compiler<'_>,
     desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    field_names: &[String],
 ) -> Result<SequenceNode, ConstructError> {
+    let py = c.py;
+    let field_index = c.field_index;
     let subcons_obj = desc
         .getattr("subcons")
         .map_err(|e| ConstructError::Compilation {
@@ -2682,7 +2686,7 @@ pub(crate) fn build_sequence_node(
             })?;
 
     let mut fields: Vec<SequenceField> = Vec::with_capacity(subcons_list.len());
-    let mut has_expressions = false;
+    let mut child_needs_frame = false;
     // 成员名为包装器局部名（Renamed）。
     let _locals_guard = LocalsGuard::push(collect_local_names(subcons_list));
     for (member_index, sub_desc) in subcons_list.iter().enumerate() {
@@ -2711,30 +2715,35 @@ pub(crate) fn build_sequence_node(
         } else {
             (None, sub_desc.clone(), FieldMode::Rw)
         };
-        let node = build_node_from_descriptor(py, &inner_desc, field_index, field_names, false)?;
+        let built = (c.compile_child)(c, &inner_desc, false)?;
+        child_needs_frame |= built.meta.needs_frame();
+        let node = built.node;
+        // Sequence 成员不会用于 Struct 字段的实例化默认值推导：Instance 的 expr_derived 保持 false。
+        let value_kind = match built.meta.value {
+            ValueKind::Instance { .. } => ValueKind::Instance {
+                expr_derived: false,
+            },
+            other => other,
+        };
         if let Some(name) = &name_opt {
             record_member_type(name.rust_name(), node.site_type(py));
         }
-        if node.has_expressions() {
-            has_expressions = true;
-        }
         let field = match name_opt {
-            Some(name) => SequenceField::new_named_with_kind(py, name, node, kind),
-            None => SequenceField::new_anonymous(py, node),
+            Some(name) => SequenceField::new_named_with_kind(name, node, kind, value_kind),
+            None => SequenceField::new_anonymous(node, value_kind),
         };
         fields.push(field);
     }
 
-    Ok(SequenceNode::new(fields, has_expressions))
+    Ok(SequenceNode::new(fields, child_needs_frame))
 }
 
 /// 从 `ProcessXorDescriptor` 构建 `ProcessXorNode`。
 pub(crate) fn build_process_xor_node(
-    py: Python<'_>,
+    c: &mut Compiler<'_>,
     desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    field_names: &[String],
 ) -> Result<ProcessXorNode, ConstructError> {
+    let field_index = c.field_index;
     let subcon_desc = desc
         .getattr("subcon")
         .map_err(|e| ConstructError::Compilation {
@@ -2743,7 +2752,7 @@ pub(crate) fn build_process_xor_node(
                 e, field_index
             ),
         })?;
-    let inner_node = build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
+    let inner_node = (c.compile_child)(c, &subcon_desc, false)?.node;
     // padfunc：int/bytes 物化；FieldRef/ExprRef 走 ExprProgram。
     let padfunc = desc
         .getattr("padfunc")
@@ -2767,11 +2776,10 @@ pub(crate) fn build_process_xor_node(
 
 /// 从 `ProcessRotateLeftDescriptor` 构建 `ProcessRotateLeftNode`。
 pub(crate) fn build_process_rotate_left_node(
-    py: Python<'_>,
+    c: &mut Compiler<'_>,
     desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    field_names: &[String],
 ) -> Result<ProcessRotateLeftNode, ConstructError> {
+    let field_index = c.field_index;
     let subcon_desc = desc
         .getattr("subcon")
         .map_err(|e| ConstructError::Compilation {
@@ -2780,7 +2788,7 @@ pub(crate) fn build_process_rotate_left_node(
                 e, field_index
             ),
         })?;
-    let inner_node = build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
+    let inner_node = (c.compile_child)(c, &subcon_desc, false)?.node;
     // amount/group：int 包装为单 op Const ExprProgram；FieldRef/ExprRef 走 ExprProgram。
     let amount_prog = compile_int_or_expr_program(desc, "amount", field_index)?;
     let group_prog = compile_int_or_expr_program(desc, "group", field_index)?;
@@ -2793,11 +2801,11 @@ pub(crate) fn build_process_rotate_left_node(
 
 /// 从 `NamedTupleDescriptor` 构建 `NamedTupleNode`。
 pub(crate) fn build_named_tuple_node(
-    py: Python<'_>,
+    c: &mut Compiler<'_>,
     desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    field_names: &[String],
 ) -> Result<NamedTupleNode, ConstructError> {
+    let py = c.py;
+    let field_index = c.field_index;
     let subcon_desc = desc
         .getattr("subcon")
         .map_err(|e| ConstructError::Compilation {
@@ -2806,7 +2814,7 @@ pub(crate) fn build_named_tuple_node(
                 e, field_index
             ),
         })?;
-    let inner_node = build_node_from_descriptor(py, &subcon_desc, field_index, field_names, false)?;
+    let inner_node = (c.compile_child)(c, &subcon_desc, false)?.node;
     // 编译期调用 collections.namedtuple 物化 factory
     let tuplename: String = desc
         .getattr("tuplename")

@@ -307,7 +307,7 @@ def wfield(subcon, *, default=_MISSING, context=None):
 # Tell / Computed 描述符
 #
 # 这些描述符是纯 Python 类（不需要 Rust pyclass），通过 type name 识别。
-# compile_schema 的 build_node_from_descriptor 通过 ``type(desc).__name__``
+# compile_schema 的 build_node_with_meta 通过 ``type(desc).__name__``
 # 匹配到对应的 Node 变体。
 # ---------------------------------------------------------------------------
 

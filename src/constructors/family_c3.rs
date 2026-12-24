@@ -2,7 +2,7 @@
 //!
 //! 分派：`id_of_type → lookup → builder`。参数读取/校验/错误文本保持既有对外文案；
 //! 复杂族复用 `compile` 模块 helper（`build_*_node`，其内部递归经
-//! `build_node_from_descriptor` 单一分派入口）；简单包装器（Bitwise/Bytewise/
+//! `build_node_with_meta` 单一分派入口）；简单包装器（Bitwise/Bytewise/
 //! BitsSwapped/ByteSwapped/Subconstruct/Peek/RawCopy/Pass）在此直接构造并改经
 //! `Compiler.compile_child(.., bitwise)`。值由 `NodeMeta` 返回
 //!（Rebuild 的表达式从构建出的节点读取，仍是单一来源）。
@@ -28,17 +28,13 @@ use super::pilot::required_attr;
 use super::{BuiltNode, Compiler, DescriptorInput, NodeMeta};
 
 fn instance() -> NodeMeta {
-    NodeMeta {
-        value: ValueKind::Instance {
-            expr_derived: false,
-        },
-    }
+    NodeMeta::from(ValueKind::Instance {
+        expr_derived: false,
+    })
 }
 
 fn control() -> NodeMeta {
-    NodeMeta {
-        value: ValueKind::Control,
-    }
+    NodeMeta::from(ValueKind::Control)
 }
 
 /// 单子槽位包装器通用实现（缺 subcon 文本 = `"{owner} missing 'subcon' attribute: {e} (field index {i})"`）。
@@ -50,7 +46,7 @@ fn wrap_single(
     f: impl FnOnce(Node) -> Node,
 ) -> Result<BuiltNode, ConstructError> {
     let inner_desc = required_attr(c, i.desc, owner, "subcon")?;
-    let inner_node = (c.compile_child)(c, &inner_desc, bitwise)?;
+    let inner_node = (c.compile_child)(c, &inner_desc, bitwise)?.node;
     Ok(BuiltNode {
         node: f(inner_node),
         meta: instance(),
@@ -112,7 +108,7 @@ pub fn build_peek(
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
     let inner_desc = required_attr(c, i.desc, "PeekDescriptor", "subcon")?;
-    let inner_node = (c.compile_child)(c, &inner_desc, false)?;
+    let inner_node = (c.compile_child)(c, &inner_desc, false)?.node;
     Ok(BuiltNode {
         node: Node::Peek(PeekNode::new(inner_node)),
         meta: control(),
@@ -134,19 +130,14 @@ pub fn build_rebuild(
     c: &mut Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
-    let node = Node::Rebuild(build_rebuild_node(
-        c.py,
-        i.desc,
-        c.field_index,
-        c.field_names,
-    )?);
+    let node = Node::Rebuild(build_rebuild_node(c, i.desc)?);
     let value = match &node {
         Node::Rebuild(r) => ValueKind::Rebuild(Arc::new(r.func().clone())),
         _ => unreachable!(),
     };
     Ok(BuiltNode {
         node,
-        meta: NodeMeta { value },
+        meta: NodeMeta::from(value).with_self_uses_expr(),
     })
 }
 
@@ -157,9 +148,7 @@ pub fn build_pass(
 ) -> Result<BuiltNode, ConstructError> {
     Ok(BuiltNode {
         node: Node::Pass(PassNode::new()),
-        meta: NodeMeta {
-            value: ValueKind::Void,
-        },
+        meta: NodeMeta::from(ValueKind::Void),
     })
 }
 
@@ -171,9 +160,7 @@ pub fn build_padding(
     let node = build_padding_node(c.py, i.desc, c.field_index, c.bitwise)?;
     Ok(BuiltNode {
         node,
-        meta: NodeMeta {
-            value: ValueKind::Void,
-        },
+        meta: NodeMeta::from(ValueKind::Void),
     })
 }
 
@@ -182,12 +169,7 @@ pub fn build_aligned(
     c: &mut Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
-    let node = Node::Aligned(build_aligned_node(
-        c.py,
-        i.desc,
-        c.field_index,
-        c.field_names,
-    )?);
+    let node = Node::Aligned(build_aligned_node(c, i.desc)?);
     Ok(BuiltNode {
         node,
         meta: instance(),
@@ -199,7 +181,7 @@ pub fn build_hex(
     c: &mut Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
-    let node = Node::Hex(build_hex_node(c.py, i.desc, c.field_index, c.field_names)?);
+    let node = Node::Hex(build_hex_node(c, i.desc)?);
     Ok(BuiltNode {
         node,
         meta: instance(),
@@ -210,12 +192,7 @@ pub fn build_hex_dump(
     c: &mut Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
-    let node = Node::HexDump(build_hexdump_node(
-        c.py,
-        i.desc,
-        c.field_index,
-        c.field_names,
-    )?);
+    let node = Node::HexDump(build_hexdump_node(c, i.desc)?);
     Ok(BuiltNode {
         node,
         meta: instance(),
@@ -227,12 +204,7 @@ pub fn build_process_xor(
     c: &mut Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
-    let node = Node::ProcessXor(build_process_xor_node(
-        c.py,
-        i.desc,
-        c.field_index,
-        c.field_names,
-    )?);
+    let node = Node::ProcessXor(build_process_xor_node(c, i.desc)?);
     Ok(BuiltNode {
         node,
         meta: instance(),
@@ -244,12 +216,7 @@ pub fn build_process_rotate_left(
     c: &mut Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
-    let node = Node::ProcessRotateLeft(build_process_rotate_left_node(
-        c.py,
-        i.desc,
-        c.field_index,
-        c.field_names,
-    )?);
+    let node = Node::ProcessRotateLeft(build_process_rotate_left_node(c, i.desc)?);
     Ok(BuiltNode {
         node,
         meta: instance(),

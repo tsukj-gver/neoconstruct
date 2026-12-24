@@ -116,20 +116,6 @@ impl BytesNode {
     pub fn length(&self) -> &BytesLength {
         &self.length
     }
-
-    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
-    pub fn has_context_consumer(&self) -> bool {
-        matches!(self.length, BytesLength::Expr(_))
-    }
-
-    /// 是否含表达式（长度为 [`BytesLength::Expr`]）。
-    ///
-    /// 供 [`Node::has_expressions`](crate::nodes::Node::has_expressions) 递归判定：
-    /// 表达式长度需要外层 Struct 初始化 `expr_values`，外层包装器（Sequence /
-    /// Union / FocusedSeq 等）据此决定 child Context 是否继承外层表达式环境。
-    pub fn has_expressions(&self) -> bool {
-        matches!(self.length, BytesLength::Expr(_))
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -294,13 +280,6 @@ mod tests {
         let prog = ExprProgram::new(vec![ExprOp::GetInt(0)]);
         let node = BytesNode::new_expr(prog);
         assert!(matches!(node.length(), BytesLength::Expr(_)));
-    }
-
-    #[test]
-    fn has_expressions_only_for_expr_length() {
-        assert!(!BytesNode::new_const(4).has_expressions());
-        let prog = ExprProgram::new(vec![ExprOp::Const(4)]);
-        assert!(BytesNode::new_expr(prog).has_expressions());
     }
 
     #[test]

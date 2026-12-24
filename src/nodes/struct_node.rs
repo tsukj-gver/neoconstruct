@@ -31,7 +31,7 @@
 //! ## 关于 Context 的嵌套
 //!
 //! parse 路径中 StructNode 自行管理 dict：先创建实例，inject 实例 `__dict__`
-//! 到 ctx（has_expressions=true 时），随后 `set_field_at` 同时写 dict 与
+//! 到 ctx（uses_expr=true 时），随后 `set_field_at` 同时写 dict 与
 //! expr_values_buf。无表达式的 Struct 不读写 ctx（直接操作实例 dict）。
 //!
 //! build 方向不变：有表达式时 `new_root` 创建独立 dict 作为表达式求值的临时存储。
@@ -149,7 +149,7 @@ pub enum FieldMode {
 
 /// 字段 build 值来源分类（编译期封闭枚举，静态 match 分派，无 trait 抽象）。
 ///
-/// 分类在编译期按字段 subcon **根节点**单点判定（`ValueKind::classify`），
+/// 分类由各构造器 builder 按字段 subcon **根节点**在返回的 `NodeMeta` 中声明，
 /// build 循环统一走"resolve → 有效值 → ctx 回写 → node.build"：
 ///
 /// - resolve 只做**缺省补值**（Const 补常量 / Default 求值 / Control 补哑值
@@ -209,43 +209,6 @@ pub enum ValueKind {
 }
 
 impl ValueKind {
-    /// 按字段 subcon 根节点分类（编译期单点判定，封闭规则）。
-    ///
-    /// 分类规则（按根节点类型，不递归拆包——字段持有根节点）：
-    /// ConstNode→`Const`、DefaultNode→`Default`、RebuildNode→`Rebuild`、
-    /// ComputedNode→`Computed`、TellNode→`Tell`、Padding/BitPadding/Pass→`Void`、
-    /// StopIf/Check/Terminated/Element/Peek/Seek/Checksum/Probe→`Control`、
-    /// IfThenElse/Switch/Select→`Conditional`（条件根：None 透传，分支自治）、
-    /// IndexNode→`Index`、其余（含一切包装器根，如 Prefixed 内嵌 If）→
-    /// `Instance{expr_derived}`。
-    ///
-    /// # 参数
-    ///
-    /// - `py`：GIL token（Const 分支 clone_ref 常量对象）。
-    /// - `node`：字段 subcon 的执行树根节点。
-    /// - `expr_derived`：该字段的表达式程序是否非空（树内含表达式消费者）。
-    pub fn classify(py: Python<'_>, node: &Node, expr_derived: bool) -> Self {
-        match node {
-            Node::Const(c) => ValueKind::Const(c.value().clone_ref(py)),
-            Node::Default(d) => ValueKind::Default(Arc::new(d.value().clone())),
-            Node::Rebuild(r) => ValueKind::Rebuild(Arc::new(r.func().clone())),
-            Node::Computed(c) => ValueKind::Computed(Arc::new(c.expr().clone())),
-            Node::Tell(_) => ValueKind::Tell,
-            Node::Padding(_) | Node::BitPadding(_) | Node::Pass(_) => ValueKind::Void,
-            Node::StopIf(_)
-            | Node::Check(_)
-            | Node::Terminated(_)
-            | Node::Element(_)
-            | Node::Peek(_)
-            | Node::Seek(_)
-            | Node::Checksum(_)
-            | Node::Probe(_) => ValueKind::Control,
-            Node::IfThenElse(_) | Node::Switch(_) | Node::Select(_) => ValueKind::Conditional,
-            Node::Index(_) => ValueKind::Index,
-            _ => ValueKind::Instance { expr_derived },
-        }
-    }
-
     /// 按分类推导实例化默认值（I 点，单一事实源＝本分类）。
     ///
     /// 规则：
@@ -364,7 +327,7 @@ struct LocalsByField(Vec<Option<std::sync::Arc<crate::compile::sites::LocalTable
 /// 4. 若 `has_post_init`：调用 `instance.__post_init__()`（dict 填充之后）。
 /// 5. 返回实例（无需 `force_setattr`——dict 本就是实例的 `__dict__`）。
 ///
-/// `has_expressions` 控制 dict 填充方式：
+/// `uses_expr` 控制 dict 填充方式：
 /// - `false`：直接 `dict.set_item`（不经过 context）。
 /// - `true`：`ctx.inject_fields(dict)` 让 Context 使用此 dict，
 ///   通过 `ctx.set_field_at` 同步写入 expr_values_buf（供 GetInt 按索引快速取值）。
@@ -400,11 +363,8 @@ pub struct StructNode {
     cls: WeakClass,
     /// 编译期检测：用户类是否定义了 `__post_init__`。
     has_post_init: bool,
-    /// 该 Struct 是否含有表达式（决定 parse/build 入口用 `new_root` 还是 `placeholder`）。
-    ///
-    /// - `false` → `placeholder`（性能优化）
-    /// - `true` → `new_root`（恢复 context 使用）
-    has_expressions: bool,
+    /// 该 Struct 是否需要表达式槽位值（build 时决定 frame 是否装投影 sink）。
+    uses_expr: bool,
     /// 按字段索引的 locals 表（`GetLocal(i)` 名字；同字段多站点/包装器子节点共享同一 `Arc`；
     /// 由 StructNode 持有，不扩大热路径 `StructField`）。**空** = 无局部名表达式，parse/build 热路径
     /// 跳过每字段安装检查（常规 Struct 零成本）。
@@ -427,13 +387,26 @@ impl StructNode {
     /// - `fields`：有序字段列表（`StructField` 已含 interned PyString + mode）。
     /// - `cls`：用户类 Python 引用（`@dataclass` 装饰的 StructMixin 子类）。
     /// - `has_post_init`：编译期检测用户类是否定义了 `__post_init__`。
-    /// - `has_expressions`：该 Struct 是否含有表达式字段（决定 context 模式）。
+    /// - `uses_expr`：该 Struct 是否需要表达式槽位值；`needs_frame` 取同值（手工/测试构造简写）。
+    #[cfg(test)]
     pub fn new(
         py: Python<'_>,
         fields: Vec<StructField>,
         cls: Py<PyType>,
         has_post_init: bool,
-        has_expressions: bool,
+        uses_expr: bool,
+    ) -> Self {
+        Self::new_with_frame(py, fields, cls, has_post_init, uses_expr, uses_expr)
+    }
+
+    /// 编译产物构造：`needs_frame` 与 `uses_expr` 由字段元数据聚合得到，构造器不再扫描节点树。
+    pub fn new_with_frame(
+        py: Python<'_>,
+        fields: Vec<StructField>,
+        cls: Py<PyType>,
+        has_post_init: bool,
+        needs_frame: bool,
+        uses_expr: bool,
     ) -> Self {
         // 节点只保存弱引用（GC 生命周期修复）：类 → _construct_compiled →
         // CompiledSchema → Node → 类的强环在此断开。
@@ -445,7 +418,6 @@ impl StructNode {
             // 这里保留一份强引用以兼容旧单测（不进入发布扩展，不影响 Python GC 回归）。
             std::mem::forget(cls);
         }
-        let needs_frame = has_expressions || fields.iter().any(|f| f.node.has_context_consumer());
         // locals 表由 compile_schema 经 `with_locals` 附加（默认空）。
         let locals_by_field = None;
         let frame = needs_frame.then(|| {
@@ -460,7 +432,7 @@ impl StructNode {
             fields,
             cls: cls_weak,
             has_post_init,
-            has_expressions,
+            uses_expr,
             locals_by_field,
             frame,
         }
@@ -483,7 +455,7 @@ impl StructNode {
     /// 测试专用构造器：用给定的字段名（非 interned）与默认 mock 类创建 StructNode。
     ///
     /// 自动 intern 传入的字段名，并创建一个最小 Python `object` 子类作为 `cls`，
-    /// `has_post_init = false`，`has_expressions = false`，所有字段 `mode = Rw`。
+    /// `has_post_init = false`，`uses_expr = false`，所有字段 `mode = Rw`。
     /// 供单元测试无需手工构造 `Py<PyType>` 与 `FieldName`。
     ///
     /// # 参数
@@ -495,7 +467,9 @@ impl StructNode {
         let struct_fields = fields
             .into_iter()
             .map(|(name, node)| {
-                let kind = ValueKind::classify(py, &node, false);
+                let kind = ValueKind::Instance {
+                    expr_derived: false,
+                };
                 StructField {
                     name: FieldName::new(py, name),
                     node,
@@ -537,26 +511,10 @@ impl StructNode {
         &self.cls
     }
 
-    /// 子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
-    pub fn has_context_consumer(&self) -> bool {
-        self.frame.is_some()
-    }
-
-    /// 是否需要 EnvFrame（含表达式或子树内有 Adapter/Probe 等消费者）。
-    #[inline]
-    pub fn needs_frame(&self) -> bool {
-        self.frame.is_some()
-    }
-
     /// EnvFrame 宿主字段名表的 `Arc` 克隆（调用方保证 `needs_frame`）。
     #[inline]
     fn frame_names(&self) -> crate::context::FrameNames {
         crate::context::FrameNames::clone(self.frame.as_deref().expect("needs_frame"))
-    }
-
-    /// 返回该 Struct 是否含有表达式字段（决定 context 模式）。
-    pub fn has_expressions(&self) -> bool {
-        self.has_expressions
     }
 }
 
@@ -600,7 +558,7 @@ impl StructNode {
             fields,
             cls,
             has_post_init: _,
-            has_expressions: _,
+            uses_expr: _,
             locals_by_field,
             frame,
         } = self;
@@ -903,7 +861,7 @@ impl Construct for StructNode {
         // build 侧同样以 owned 槽位为唯一权威，scratch dict 为投影
         // （有表达式时 schema 已 new_root；仅 Adapter 等消费者时在此新建独立 frame）。
         if self.frame.is_some() {
-            if self.has_expressions {
+            if self.uses_expr {
                 ctx.rebegin_frame(self.frame_names()).map_err(invariant)?;
             } else {
                 // 仅 Adapter 等消费者、无按名 dict 读取者：无投影 sink，零 PyDict。
@@ -1061,9 +1019,14 @@ mod tests {
         Node::FormatField(FormatFieldNode::new(PythonFormat::UnsignedInt16Big))
     }
 
+    fn instance_kind() -> ValueKind {
+        ValueKind::Instance {
+            expr_derived: false,
+        }
+    }
+
     /// 构造 Rw StructField 的便捷函数（测试专用）。
-    fn rw_field(py: Python<'_>, name: &str, node: Node) -> StructField {
-        let kind = ValueKind::classify(py, &node, false);
+    fn rw_field(py: Python<'_>, name: &str, node: Node, kind: ValueKind) -> StructField {
         StructField {
             name: FieldName::new(py, name),
             node,
@@ -1146,9 +1109,9 @@ mod tests {
             let node = StructNode::new(
                 py,
                 vec![
-                    rw_field(py, "a", u16_node()),
-                    stop_field(py, "stop", stop_if_always_node()),
-                    rw_field(py, "b", u16_node()),
+                    rw_field(py, "a", u16_node(), instance_kind()),
+                    stop_field(py, "stop", stop_if_always_node(), ValueKind::Control),
+                    rw_field(py, "b", u16_node(), instance_kind()),
                 ],
                 mock_cls(py),
                 false,
@@ -1169,9 +1132,9 @@ mod tests {
             let node = StructNode::new(
                 py,
                 vec![
-                    rw_field(py, "a", u16_node()),
-                    rw_field(py, "b", u16_node()),
-                    rw_field(py, "c", u16_node()),
+                    rw_field(py, "a", u16_node(), instance_kind()),
+                    rw_field(py, "b", u16_node(), instance_kind()),
+                    rw_field(py, "c", u16_node(), instance_kind()),
                 ],
                 mock_cls(py),
                 false,
@@ -1831,7 +1794,7 @@ mod tests {
                 .extract::<Py<PyType>>()
                 .expect("extract Py<PyType>");
 
-            let fields = vec![rw_field(py, "x", u8_node())];
+            let fields = vec![rw_field(py, "x", u8_node(), instance_kind())];
             let node = StructNode::new(py, fields, cls, true, false);
             let mut stream = ParseStream::new(&[0x42]);
             let mut ctx = Context::new_root(py).expect("ctx");
@@ -1872,7 +1835,7 @@ mod tests {
                 .extract::<Py<PyType>>()
                 .expect("extract Py<PyType>");
 
-            let fields = vec![rw_field(py, "x", u8_node())];
+            let fields = vec![rw_field(py, "x", u8_node(), instance_kind())];
             let node = StructNode::new(py, fields, cls, false, false);
             let mut stream = ParseStream::new(&[0x42]);
             let mut ctx = Context::new_root(py).expect("ctx");
@@ -1911,7 +1874,10 @@ mod tests {
                 .extract::<Py<PyType>>()
                 .expect("extract");
 
-            let fields = vec![rw_field(py, "x", u8_node()), rw_field(py, "y", u8_node())];
+            let fields = vec![
+                rw_field(py, "x", u8_node(), instance_kind()),
+                rw_field(py, "y", u8_node(), instance_kind()),
+            ];
             let node = StructNode::new(py, fields, cls, false, false);
             let mut stream = ParseStream::new(&[0xAA, 0xBB]);
             let mut ctx = Context::new_root(py).expect("ctx");
@@ -1952,7 +1918,7 @@ mod tests {
                 .extract::<Py<PyType>>()
                 .expect("extract");
 
-            let fields = vec![rw_field(py, "x", u8_node())];
+            let fields = vec![rw_field(py, "x", u8_node(), instance_kind())];
             let node = StructNode::new(py, fields, cls, false, false);
             let mut stream = ParseStream::new(&[0x42]);
             let mut ctx = Context::placeholder(py);
@@ -1986,8 +1952,7 @@ mod tests {
     // ======================================================================
 
     /// 构造 WO StructField 的便捷函数（测试专用）。
-    fn wo_field(py: Python<'_>, name: &str, node: Node) -> StructField {
-        let kind = ValueKind::classify(py, &node, false);
+    fn wo_field(py: Python<'_>, name: &str, node: Node, kind: ValueKind) -> StructField {
         StructField {
             name: FieldName::new(py, name),
             node,
@@ -1997,8 +1962,7 @@ mod tests {
     }
 
     /// 构造 RO StructField 的便捷函数（测试专用）。
-    fn ro_field(py: Python<'_>, name: &str, node: Node) -> StructField {
-        let kind = ValueKind::classify(py, &node, false);
+    fn ro_field(py: Python<'_>, name: &str, node: Node, kind: ValueKind) -> StructField {
         StructField {
             name: FieldName::new(py, name),
             node,
@@ -2020,9 +1984,9 @@ mod tests {
         // WO 字段 parse 时消费字节，但不存入实例 dict。
         with_py(|py| {
             let fields = vec![
-                rw_field(py, "a", u8_node()),
-                wo_field(py, "pad", u8_node()),
-                rw_field(py, "b", u8_node()),
+                rw_field(py, "a", u8_node(), instance_kind()),
+                wo_field(py, "pad", u8_node(), instance_kind()),
+                rw_field(py, "b", u8_node(), instance_kind()),
             ];
             let node = StructNode::new(py, fields, mock_cls(py), false, false);
             let mut stream = ParseStream::new(&[0x01, 0xFF, 0x02]);
@@ -2050,7 +2014,10 @@ mod tests {
     fn wo_field_build_reads_from_instance_and_writes_bytes() {
         // WO 字段 build 时从实例 getattr 取值并写字节（与 RW 行为一致）。
         with_py(|py| {
-            let fields = vec![rw_field(py, "a", u8_node()), wo_field(py, "pad", u8_node())];
+            let fields = vec![
+                rw_field(py, "a", u8_node(), instance_kind()),
+                wo_field(py, "pad", u8_node(), instance_kind()),
+            ];
             let node = StructNode::new(py, fields, mock_cls(py), false, false);
             let obj = py
                 .eval_bound("type('O', (), {'a': 0x01, 'pad': 0xFF})()", None, None)
@@ -2069,7 +2036,10 @@ mod tests {
         // RO 字段携带 Instance 分类（如 FormatField 根）→ build 从实例取值
         // （FieldMode 退出 build 分派后的放宽：显式提供实例值即可 build）。
         with_py(|py| {
-            let fields = vec![rw_field(py, "a", u8_node()), ro_field(py, "v", u8_node())];
+            let fields = vec![
+                rw_field(py, "a", u8_node(), instance_kind()),
+                ro_field(py, "v", u8_node(), instance_kind()),
+            ];
             let node = StructNode::new(py, fields, mock_cls(py), false, false);
             let obj = py
                 .eval_bound("type('O', (), {'a': 1, 'v': 0xFF})()", None, None)
@@ -2088,7 +2058,10 @@ mod tests {
         // RO + Instance 分类且从零实例无该属性 → 缺值（错误判据单源收敛：
         // AttributeError ≡ 缺值 → BuildValueMissing）。
         with_py(|py| {
-            let fields = vec![rw_field(py, "a", u8_node()), ro_field(py, "v", u8_node())];
+            let fields = vec![
+                rw_field(py, "a", u8_node(), instance_kind()),
+                ro_field(py, "v", u8_node(), instance_kind()),
+            ];
             let node = StructNode::new(py, fields, mock_cls(py), false, false);
             let obj = py
                 .eval_bound("type('O', (), {'a': 1})()", None, None)
@@ -2120,8 +2093,8 @@ mod tests {
         with_py(|py| {
             let terminated_node = Node::Terminated(crate::nodes::terminated::TerminatedNode::new());
             let fields = vec![
-                rw_field(py, "a", u8_node()),
-                ro_field(py, "t", terminated_node),
+                rw_field(py, "a", u8_node(), instance_kind()),
+                ro_field(py, "t", terminated_node, ValueKind::Control),
             ];
             let node = StructNode::new(py, fields, mock_cls(py), false, false);
             // obj 只有 RW 字段 'a'，无需为 RO Terminated 提供 't' 属性
@@ -2146,11 +2119,12 @@ mod tests {
         with_py(|py| {
             let inner = u8_node();
             let value = crate::expr::ExprProgram::new(vec![crate::expr::ExprOp::Const(0)]);
+            let value_kind = ValueKind::Default(std::sync::Arc::new(value.clone()));
             let default_node =
                 Node::Default(crate::nodes::default_node::DefaultNode::new(inner, value));
             let fields = vec![
-                rw_field(py, "a", u8_node()),
-                ro_field(py, "d", default_node),
+                rw_field(py, "a", u8_node(), instance_kind()),
+                ro_field(py, "d", default_node, value_kind),
             ];
             let node = StructNode::new(py, fields, mock_cls(py), false, false);
             // obj 只有 RW 字段 'a'，Default 的值由 resolve 求值补齐
@@ -2175,9 +2149,10 @@ mod tests {
         // rfield(Const(...)) 场景：用户无需为该字段提供实例属性。
         with_py(|py| {
             let const_node = crate::nodes::const_node::ConstNode::new(u8_node(), 5i64.into_py(py));
+            let value_kind = ValueKind::Const(const_node.value().clone_ref(py));
             let fields = vec![
-                rw_field(py, "a", u8_node()),
-                ro_field(py, "c", Node::Const(const_node)),
+                rw_field(py, "a", u8_node(), instance_kind()),
+                ro_field(py, "c", Node::Const(const_node), value_kind),
             ];
             let node = StructNode::new(py, fields, mock_cls(py), false, false);
             // obj 只有 RW 字段 'a'，Const 的值由 resolve 补齐
@@ -2202,9 +2177,9 @@ mod tests {
         with_py(|py| {
             let padding_node = crate::nodes::padding::PaddingNode::new_const(2, 0x00);
             let fields = vec![
-                rw_field(py, "a", u8_node()),
-                ro_field(py, "p", Node::Padding(padding_node)),
-                rw_field(py, "b", u8_node()),
+                rw_field(py, "a", u8_node(), instance_kind()),
+                ro_field(py, "p", Node::Padding(padding_node), ValueKind::Void),
+                rw_field(py, "b", u8_node(), instance_kind()),
             ];
             let node = StructNode::new(py, fields, mock_cls(py), false, false);
             let obj = py
@@ -2224,7 +2199,10 @@ mod tests {
     fn ro_field_parse_stores_value_in_instance() {
         // RO 字段 parse 时正常解析并存入实例（与 RW 相同）。
         with_py(|py| {
-            let fields = vec![rw_field(py, "a", u8_node()), ro_field(py, "c", u8_node())];
+            let fields = vec![
+                rw_field(py, "a", u8_node(), instance_kind()),
+                ro_field(py, "c", u8_node(), instance_kind()),
+            ];
             let node = StructNode::new(py, fields, mock_cls(py), false, false);
             let mut stream = ParseStream::new(&[0x10, 0x20]);
             let mut ctx = Context::placeholder(py);
@@ -2263,63 +2241,10 @@ mod tests {
     }
 
     #[test]
-    fn classify_conditional_roots() {
-        // 条件根单点判定：IfThenElse/Switch/Select 根 → Conditional
-        // （expr_derived 参数不影响该分支——分类在 Conditional 臂提前收敛）。
-        with_py(|py| {
-            use crate::nodes::if_then_else::IfThenElseNode;
-            use crate::nodes::pass::PassNode;
-            use crate::nodes::select::SelectNode;
-            use crate::nodes::stop_if::StopIfCondition;
-            use crate::nodes::switch::{SwitchKey, SwitchNode};
-
-            let ite = Node::IfThenElse(IfThenElseNode::new(
-                StopIfCondition::Always,
-                u8_node(),
-                Node::Pass(PassNode::new()),
-            ));
-            assert!(matches!(
-                ValueKind::classify(py, &ite, true),
-                ValueKind::Conditional
-            ));
-
-            let sw = Node::Switch(SwitchNode::new(
-                SwitchKey::ConstInt(99),
-                Vec::new(),
-                Node::Pass(PassNode::new()),
-            ));
-            assert!(matches!(
-                ValueKind::classify(py, &sw, false),
-                ValueKind::Conditional
-            ));
-
-            let sel = Node::Select(SelectNode::new(vec![u8_node()]));
-            assert!(matches!(
-                ValueKind::classify(py, &sel, false),
-                ValueKind::Conditional
-            ));
-        });
-    }
-
-    #[test]
-    fn classify_prefixed_conditional_inner_is_instance() {
-        // 根单点判定规则不变：Prefixed 包装的条件内层 → Instance
-        // （非条件根，None 仍按缺值报 BuildValueMissing）。
-        with_py(|py| {
-            use crate::nodes::prefixed::PrefixedNode;
-            let prefixed = Node::Prefixed(PrefixedNode::new(u8_node(), if_gt_zero_node(), false));
-            assert!(matches!(
-                ValueKind::classify(py, &prefixed, true),
-                ValueKind::Instance { expr_derived: true }
-            ));
-        });
-    }
-
-    #[test]
     fn conditional_init_default_is_optional() {
         // 条件根 init_default → Optional（实例化可省）。
         with_py(|py| {
-            let kind = ValueKind::classify(py, &if_gt_zero_node(), true);
+            let kind = ValueKind::Conditional;
             assert!(matches!(kind.init_default(py), InitDefault::Optional));
         });
     }
@@ -2330,8 +2255,8 @@ mod tests {
         // → cond 假 → Pass 分支不写字节（无 BuildValueMissing）。
         with_py(|py| {
             let fields = vec![
-                rw_field(py, "x", u8_node()),
-                rw_field(py, "c", if_gt_zero_node()),
+                rw_field(py, "x", u8_node(), instance_kind()),
+                rw_field(py, "c", if_gt_zero_node(), ValueKind::Conditional),
             ];
             let node = StructNode::new(py, fields, mock_cls(py), false, true);
             let obj = py
@@ -2351,8 +2276,8 @@ mod tests {
         // 显式 c=None 与属性不存在同语义：cond 假 → Pass → 不写字节。
         with_py(|py| {
             let fields = vec![
-                rw_field(py, "x", u8_node()),
-                rw_field(py, "c", if_gt_zero_node()),
+                rw_field(py, "x", u8_node(), instance_kind()),
+                rw_field(py, "c", if_gt_zero_node(), ValueKind::Conditional),
             ];
             let node = StructNode::new(py, fields, mock_cls(py), false, true);
             let obj = py
@@ -2373,8 +2298,8 @@ mod tests {
         //（FormatFieldError，非 BuildValueMissing——分支自治）。
         with_py(|py| {
             let fields = vec![
-                rw_field(py, "x", u8_node()),
-                rw_field(py, "c", if_gt_zero_node()),
+                rw_field(py, "x", u8_node(), instance_kind()),
+                rw_field(py, "c", if_gt_zero_node(), ValueKind::Conditional),
             ];
             let node = StructNode::new(py, fields, mock_cls(py), false, true);
             let obj = py
@@ -2399,8 +2324,8 @@ mod tests {
         // 显式值透传：x=1, c=0x7F → b"\x01\x7f"。
         with_py(|py| {
             let fields = vec![
-                rw_field(py, "x", u8_node()),
-                rw_field(py, "c", if_gt_zero_node()),
+                rw_field(py, "x", u8_node(), instance_kind()),
+                rw_field(py, "c", if_gt_zero_node(), ValueKind::Conditional),
             ];
             let node = StructNode::new(py, fields, mock_cls(py), false, true);
             let obj = py
@@ -2420,8 +2345,8 @@ mod tests {
         // parse → build 回环：cond 真分支值与 Pass 分支 None 均可回 build。
         with_py(|py| {
             let fields = vec![
-                rw_field(py, "x", u8_node()),
-                rw_field(py, "c", if_gt_zero_node()),
+                rw_field(py, "x", u8_node(), instance_kind()),
+                rw_field(py, "c", if_gt_zero_node(), ValueKind::Conditional),
             ];
             let node = StructNode::new(py, fields, mock_cls(py), false, true);
 
@@ -2452,25 +2377,16 @@ mod tests {
         });
     }
 
-    // ======================================================================
-    // has_expressions 标志测试
-    // ======================================================================
-
     #[test]
-    fn has_expressions_getter_returns_false_by_default() {
-        with_py(|py| {
-            let node = StructNode::new_for_test(py, vec![("x".to_string(), u8_node())]);
-            assert!(!node.has_expressions());
-        });
-    }
-
-    #[test]
-    fn has_expressions_true_injects_instance_dict_into_context() {
-        // has_expressions=true 时，parse 先创建实例，借用实例 __dict__ 注入 ctx。
+    fn uses_expr_true_injects_instance_dict_into_context() {
+        // uses_expr=true 时，parse 先创建实例，借用实例 __dict__ 注入 ctx。
         // parse 后 ctx.fields() 为 Some（持有实例 __dict__ 的引用），不再 take。
         // 验证：实例属性正确 + ctx.fields() 为 Some + ctx dict 与实例 __dict__ 同一对象。
         with_py(|py| {
-            let fields = vec![rw_field(py, "a", u8_node()), rw_field(py, "b", u8_node())];
+            let fields = vec![
+                rw_field(py, "a", u8_node(), instance_kind()),
+                rw_field(py, "b", u8_node(), instance_kind()),
+            ];
             let node = StructNode::new(py, fields, mock_cls(py), false, true);
             let mut stream = ParseStream::new(&[0x01, 0x02]);
             // 统一用 placeholder（生产路径 _parse_raw 也用 placeholder）
@@ -2500,15 +2416,15 @@ mod tests {
     }
 
     #[test]
-    fn has_expressions_true_with_wo_field_skips_context_write() {
-        // has_expressions=true + WO 字段：WO 不写入实例 dict（不 set_field_at）。
+    fn uses_expr_true_with_wo_field_skips_context_write() {
+        // uses_expr=true + WO 字段：WO 不写入实例 dict（不 set_field_at）。
         // dict 被 inject 到 ctx，parse 后 ctx.fields() 为 Some（实例 __dict__），
         // 通过实例 __dict__ 验证 WO 字段不存在。
         with_py(|py| {
             let fields = vec![
-                rw_field(py, "a", u8_node()),
-                wo_field(py, "pad", u8_node()),
-                rw_field(py, "b", u8_node()),
+                rw_field(py, "a", u8_node(), instance_kind()),
+                wo_field(py, "pad", u8_node(), instance_kind()),
+                rw_field(py, "b", u8_node(), instance_kind()),
             ];
             let node = StructNode::new(py, fields, mock_cls(py), false, true);
             let mut stream = ParseStream::new(&[0x01, 0xFF, 0x02]);
@@ -2531,10 +2447,13 @@ mod tests {
     }
 
     #[test]
-    fn has_expressions_true_build_writes_to_context() {
-        // has_expressions=true 时，build 的 RW 字段写入 ctx dict。
+    fn uses_expr_true_build_writes_to_context() {
+        // uses_expr=true 时，build 的 RW 字段写入 ctx dict。
         with_py(|py| {
-            let fields = vec![rw_field(py, "a", u8_node()), rw_field(py, "b", u8_node())];
+            let fields = vec![
+                rw_field(py, "a", u8_node(), instance_kind()),
+                rw_field(py, "b", u8_node(), instance_kind()),
+            ];
             let node = StructNode::new(py, fields, mock_cls(py), false, true);
             let obj = py
                 .eval_bound("type('O', (), {'a': 0x01, 'b': 0x02})()", None, None)
@@ -2552,10 +2471,10 @@ mod tests {
     }
 
     #[test]
-    fn has_expressions_false_build_does_not_write_context() {
-        // has_expressions=false 时，build 不写入 ctx（placeholder 为 no-op）。
+    fn uses_expr_false_build_does_not_write_context() {
+        // uses_expr=false 时，build 不写入 ctx（placeholder 为 no-op）。
         with_py(|py| {
-            let fields = vec![rw_field(py, "a", u8_node())];
+            let fields = vec![rw_field(py, "a", u8_node(), instance_kind())];
             let node = StructNode::new(py, fields, mock_cls(py), false, false);
             let obj = py
                 .eval_bound("type('O', (), {'a': 42})()", None, None)
@@ -2573,9 +2492,12 @@ mod tests {
 
     #[test]
     fn wo_field_with_expressions_does_not_write_context_on_build() {
-        // has_expressions=true + WO 字段 build：不写入 ctx dict。
+        // uses_expr=true + WO 字段 build：不写入 ctx dict。
         with_py(|py| {
-            let fields = vec![rw_field(py, "a", u8_node()), wo_field(py, "pad", u8_node())];
+            let fields = vec![
+                rw_field(py, "a", u8_node(), instance_kind()),
+                wo_field(py, "pad", u8_node(), instance_kind()),
+            ];
             let node = StructNode::new(py, fields, mock_cls(py), false, true);
             let obj = py
                 .eval_bound("type('O', (), {'a': 1, 'pad': 0xFF})()", None, None)
@@ -2613,9 +2535,9 @@ mod tests {
         // RO Tell 字段 build：不在实例中取值，从 stream.tell() 计算。
         with_py(|py| {
             let fields = vec![
-                rw_field(py, "a", u8_node()),
-                ro_field(py, "pos", tell_node()),
-                rw_field(py, "b", u8_node()),
+                rw_field(py, "a", u8_node(), instance_kind()),
+                ro_field(py, "pos", tell_node(), ValueKind::Tell),
+                rw_field(py, "b", u8_node(), instance_kind()),
             ];
             let node = StructNode::new(py, fields, mock_cls(py), false, false);
             // 对象只有 RW 字段
@@ -2633,12 +2555,12 @@ mod tests {
     }
 
     #[test]
-    fn ro_tell_field_build_writes_to_context_when_has_expressions() {
-        // has_expressions=true + RO Tell：build 时位置写入 ctx dict（供后续表达式引用）。
+    fn ro_tell_field_build_writes_to_context_when_uses_expr() {
+        // uses_expr=true + RO Tell：build 时位置写入 ctx dict（供后续表达式引用）。
         with_py(|py| {
             let fields = vec![
-                rw_field(py, "a", u8_node()),
-                ro_field(py, "pos", tell_node()),
+                rw_field(py, "a", u8_node(), instance_kind()),
+                ro_field(py, "pos", tell_node(), ValueKind::Tell),
             ];
             let node = StructNode::new(py, fields, mock_cls(py), false, true);
             let obj = py
@@ -2670,8 +2592,13 @@ mod tests {
             use crate::expr::{ExprOp, ExprProgram};
             let prog = ExprProgram::new(vec![ExprOp::GetInt(0), ExprOp::Const(2), ExprOp::Mul]);
             let fields = vec![
-                rw_field(py, "a", u8_node()),
-                ro_field(py, "doubled", computed_node(prog)),
+                rw_field(py, "a", u8_node(), instance_kind()),
+                ro_field(
+                    py,
+                    "doubled",
+                    computed_node(prog.clone()),
+                    ValueKind::Computed(std::sync::Arc::new(prog)),
+                ),
             ];
             let node = StructNode::new(py, fields, mock_cls(py), false, true);
             let obj = py
@@ -2700,9 +2627,9 @@ mod tests {
         // build 不写字节给 RO 字段；parse 时 Tell 返回流位置。
         with_py(|py| {
             let fields = vec![
-                rw_field(py, "a", u8_node()),
-                ro_field(py, "pos", tell_node()),
-                rw_field(py, "b", u8_node()),
+                rw_field(py, "a", u8_node(), instance_kind()),
+                ro_field(py, "pos", tell_node(), ValueKind::Tell),
+                rw_field(py, "b", u8_node(), instance_kind()),
             ];
             let node = StructNode::new(py, fields, mock_cls(py), false, false);
 
@@ -2744,10 +2671,15 @@ mod tests {
             // pos_at_b = pos (GetInt(1)，pos 是 field index 1)
             let prog = ExprProgram::new(vec![ExprOp::GetInt(1)]);
             let fields = vec![
-                rw_field(py, "a", u8_node()),
-                ro_field(py, "pos", tell_node()),
-                ro_field(py, "pos_at_b", computed_node(prog)),
-                rw_field(py, "b", u8_node()),
+                rw_field(py, "a", u8_node(), instance_kind()),
+                ro_field(py, "pos", tell_node(), ValueKind::Tell),
+                ro_field(
+                    py,
+                    "pos_at_b",
+                    computed_node(prog.clone()),
+                    ValueKind::Computed(std::sync::Arc::new(prog)),
+                ),
+                rw_field(py, "b", u8_node(), instance_kind()),
             ];
             let node = StructNode::new(py, fields, mock_cls(py), false, true);
             let obj = py
@@ -2784,8 +2716,8 @@ mod tests {
         // 即使实例没有该字段属性，build 也不应失败。
         with_py(|py| {
             let fields = vec![
-                rw_field(py, "a", u8_node()),
-                ro_field(py, "pos", tell_node()),
+                rw_field(py, "a", u8_node(), instance_kind()),
+                ro_field(py, "pos", tell_node(), ValueKind::Tell),
             ];
             let node = StructNode::new(py, fields, mock_cls(py), false, false);
             // 对象没有 'pos' 属性
@@ -2820,8 +2752,7 @@ mod tests {
     }
 
     /// 构造 RO 模式的 StopIf StructField（StopIf 作为 RO 字段，不从实例取值）。
-    fn stop_field(py: Python<'_>, name: &str, stop_node: Node) -> StructField {
-        let kind = ValueKind::classify(py, &stop_node, false);
+    fn stop_field(py: Python<'_>, name: &str, stop_node: Node, kind: ValueKind) -> StructField {
         StructField {
             name: FieldName::new(py, name),
             node: stop_node,
@@ -2833,13 +2764,13 @@ mod tests {
     #[test]
     fn parse_stop_if_always_stops_subsequent_fields_no_expr_path() {
         // Struct 内：StopIf(Always) 触发 → 后续字段不解析
-        // has_expressions=false 路径
+        // uses_expr=false 路径
         with_py(|py| {
             let fields = vec![
-                rw_field(py, "a", u8_node()),
+                rw_field(py, "a", u8_node(), instance_kind()),
                 // StopIf(Always) 作为 RO 字段（不从实例取值，build 时检查条件）
-                stop_field(py, "stop", stop_if_always_node()),
-                rw_field(py, "b", u8_node()),
+                stop_field(py, "stop", stop_if_always_node(), ValueKind::Control),
+                rw_field(py, "b", u8_node(), instance_kind()),
             ];
             let node = StructNode::new(py, fields, mock_cls(py), false, false);
             // 数据 2 字节，但只应解析 a（b 被跳过）
@@ -2865,14 +2796,14 @@ mod tests {
 
     #[test]
     fn parse_stop_if_always_stops_subsequent_fields_expr_path() {
-        // 同上，has_expressions=true 路径
+        // 同上，uses_expr=true 路径
         with_py(|py| {
             let fields = vec![
-                rw_field(py, "a", u8_node()),
-                stop_field(py, "stop", stop_if_always_node()),
-                rw_field(py, "b", u8_node()),
+                rw_field(py, "a", u8_node(), instance_kind()),
+                stop_field(py, "stop", stop_if_always_node(), ValueKind::Control),
+                rw_field(py, "b", u8_node(), instance_kind()),
             ];
-            // has_expressions=true：触发 init_expr_values 路径
+            // uses_expr=true：触发 init_expr_values 路径
             let node = StructNode::new(py, fields, mock_cls(py), false, true);
             let mut stream = ParseStream::new(&[0x10, 0x20]);
             let mut ctx = Context::new_root(py).expect("ctx");
@@ -2896,9 +2827,9 @@ mod tests {
         // StopIf(Never) 不停止，后续字段正常解析
         with_py(|py| {
             let fields = vec![
-                rw_field(py, "a", u8_node()),
-                stop_field(py, "stop", stop_if_never_node()),
-                rw_field(py, "b", u8_node()),
+                rw_field(py, "a", u8_node(), instance_kind()),
+                stop_field(py, "stop", stop_if_never_node(), ValueKind::Control),
+                rw_field(py, "b", u8_node(), instance_kind()),
             ];
             let node = StructNode::new(py, fields, mock_cls(py), false, false);
             let mut stream = ParseStream::new(&[0x10, 0x20]);
@@ -2921,8 +2852,8 @@ mod tests {
         // StopIf 作为第一个字段：实例 dict 为空
         with_py(|py| {
             let fields = vec![
-                stop_field(py, "stop", stop_if_always_node()),
-                rw_field(py, "b", u8_node()),
+                stop_field(py, "stop", stop_if_always_node(), ValueKind::Control),
+                rw_field(py, "b", u8_node(), instance_kind()),
             ];
             let node = StructNode::new(py, fields, mock_cls(py), false, false);
             let mut stream = ParseStream::new(&[0x99]);
@@ -2949,9 +2880,9 @@ mod tests {
         // StopIf 作为 RO 字段，不从实例 getattr 'stop'
         with_py(|py| {
             let fields = vec![
-                rw_field(py, "a", u8_node()),
-                stop_field(py, "stop", stop_if_always_node()),
-                rw_field(py, "b", u8_node()),
+                rw_field(py, "a", u8_node(), instance_kind()),
+                stop_field(py, "stop", stop_if_always_node(), ValueKind::Control),
+                rw_field(py, "b", u8_node(), instance_kind()),
             ];
             let node = StructNode::new(py, fields, mock_cls(py), false, false);
             // 对象只有 a 和 b 属性（不需要 stop——StopIf 是 RO 字段）
@@ -2973,9 +2904,9 @@ mod tests {
         // build 方向：StopIf(Never) 不停止，后续字段正常 build
         with_py(|py| {
             let fields = vec![
-                rw_field(py, "a", u8_node()),
-                stop_field(py, "stop", stop_if_never_node()),
-                rw_field(py, "b", u8_node()),
+                rw_field(py, "a", u8_node(), instance_kind()),
+                stop_field(py, "stop", stop_if_never_node(), ValueKind::Control),
+                rw_field(py, "b", u8_node(), instance_kind()),
             ];
             let node = StructNode::new(py, fields, mock_cls(py), false, false);
             let obj = py
@@ -2995,9 +2926,9 @@ mod tests {
         // round-trip：StopIf(Never) 不影响数据保存
         with_py(|py| {
             let fields = vec![
-                rw_field(py, "a", u8_node()),
-                stop_field(py, "stop", stop_if_never_node()),
-                rw_field(py, "b", u8_node()),
+                rw_field(py, "a", u8_node(), instance_kind()),
+                stop_field(py, "stop", stop_if_never_node(), ValueKind::Control),
+                rw_field(py, "b", u8_node(), instance_kind()),
             ];
             let node = StructNode::new(py, fields, mock_cls(py), false, false);
 
@@ -3033,12 +2964,13 @@ mod tests {
         // 非 StopField 错误仍应正常向上传播（不被 StopField 捕获分支吞掉）
         with_py(|py| {
             let fields = vec![
-                rw_field(py, "a", u8_node()),
+                rw_field(py, "a", u8_node(), instance_kind()),
                 // 第二字段需要 4 字节但只有 1 字节 → Stream 错误
                 rw_field(
                     py,
                     "b",
                     Node::FormatField(FormatFieldNode::new(PythonFormat::UnsignedInt32Big)),
+                    instance_kind(),
                 ),
             ];
             let node = StructNode::new(py, fields, mock_cls(py), false, false);
@@ -3111,7 +3043,10 @@ mod tests {
     #[test]
     fn parse_o1b_knownhash_writes_dict_correctly_no_expr_path() {
         with_py(|py| {
-            let fields = vec![rw_field(py, "x", u8_node()), rw_field(py, "y", u8_node())];
+            let fields = vec![
+                rw_field(py, "x", u8_node(), instance_kind()),
+                rw_field(py, "y", u8_node(), instance_kind()),
+            ];
             let node = StructNode::new(py, fields, mock_cls(py), false, false);
             let mut stream = ParseStream::new(&[0xAA, 0xBB]);
             let mut ctx = Context::placeholder(py);
@@ -3127,11 +3062,14 @@ mod tests {
         });
     }
 
-    /// KnownHash 写入路径验证：has_expressions 路径（set_field_at_knownhash）。
+    /// KnownHash 写入路径验证：uses_expr 路径（set_field_at_knownhash）。
     #[test]
     fn parse_o1b_knownhash_writes_dict_correctly_expr_path() {
         with_py(|py| {
-            let fields = vec![rw_field(py, "a", u8_node()), rw_field(py, "b", u8_node())];
+            let fields = vec![
+                rw_field(py, "a", u8_node(), instance_kind()),
+                rw_field(py, "b", u8_node(), instance_kind()),
+            ];
             let node = StructNode::new(py, fields, mock_cls(py), false, true);
             let mut stream = ParseStream::new(&[0x11, 0x22]);
             let mut ctx = Context::placeholder(py);
@@ -3152,7 +3090,7 @@ mod tests {
     #[test]
     fn parse_o1a_generic_getdict_dict_is_instance_dict() {
         with_py(|py| {
-            let fields = vec![rw_field(py, "x", u8_node())];
+            let fields = vec![rw_field(py, "x", u8_node(), instance_kind())];
             let node = StructNode::new(py, fields, mock_cls(py), false, false);
             let mut stream = ParseStream::new(&[0x42]);
             let mut ctx = Context::placeholder(py);
@@ -3187,7 +3125,7 @@ mod tests {
                 .expect("class exists")
                 .extract::<Py<PyType>>()
                 .expect("extract");
-            let fields = vec![rw_field(py, "x", u8_node())];
+            let fields = vec![rw_field(py, "x", u8_node(), instance_kind())];
             let node = StructNode::new(py, fields, cls, false, false);
             let mut stream = ParseStream::new(&[0x42]);
             let mut ctx = Context::placeholder(py);

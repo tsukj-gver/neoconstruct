@@ -15,7 +15,7 @@
 //!   写入当前元素的 owned clone）
 //! - build 是 no-op（sizeof=0，不写字节）
 //! - sizeof 返回 0
-//! - has_expressions 返回 false（ElementNode 自身不引用 Struct 字段，仅作为引用入口）
+//! - uses_expr 返回 false（ElementNode 自身不引用 Struct 字段，仅作为引用入口）
 //!
 //! ## 用户访问 RepeatUntil 当前元素的机制
 //!
@@ -74,20 +74,6 @@ impl ElementNode {
     /// 创建 ElementNode。
     pub fn new() -> Self {
         Self
-    }
-
-    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
-    pub fn has_context_consumer(&self) -> bool {
-        false
-    }
-
-    /// has_expressions 判断。
-    ///
-    /// 返回 `false`——ElementNode 自身不引用 Struct 字段（仅作为引用入口）。
-    /// RepeatUntilNode 的 has_expressions 始终返回 true，覆盖 Element 字段的
-    /// init_expr_values 需求。
-    pub fn has_expressions(&self) -> bool {
-        false
     }
 }
 
@@ -169,12 +155,6 @@ mod tests {
     #[test]
     fn default_creates_element_node() {
         let _node = ElementNode;
-    }
-
-    #[test]
-    fn has_expressions_returns_false() {
-        let node = ElementNode::new();
-        assert!(!node.has_expressions());
     }
 
     // ======================================================================

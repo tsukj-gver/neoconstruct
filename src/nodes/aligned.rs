@@ -81,31 +81,6 @@ impl AlignedNode {
     pub fn pattern(&self) -> u8 {
         self.pattern
     }
-
-    /// 返回 modulus 是否为编译期常量（单条 [`ExprOp::Const`] 指令）。
-    ///
-    /// 编译期常量 modulus 不需要 ctx 字段求值（Const 指令不入 ctx），
-    /// 因此 sizeof 可静态计算，Struct static_size 预分配可恢复。
-    fn modulus_is_const(&self) -> bool {
-        matches!(self.modulus.ops(), [ExprOp::Const(_)])
-    }
-
-    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
-    pub fn has_context_consumer(&self) -> bool {
-        !self.modulus_is_const() || self.inner.has_context_consumer()
-    }
-
-    /// 判断此节点（含子树）是否含运行期表达式字段。
-    ///
-    /// - modulus 是运行期表达式（非单条 Const）→ `true`
-    /// - inner 子树含表达式 → `true`
-    /// - modulus 是编译期常量且 inner 无表达式 → `false`
-    ///
-    /// 决定 Struct build 入口 context 模式（new_root vs placeholder）与
-    /// static_size 缓存（schema.rs 在 has_expressions=false 时计算预分配容量）。
-    pub fn has_expressions(&self) -> bool {
-        !self.modulus_is_const() || self.inner.has_expressions()
-    }
 }
 
 impl AlignedNode {
@@ -275,46 +250,8 @@ mod tests {
     }
 
     // ======================================================================
-    // has_expressions — 编译期常量 modulus 不计入表达式
+    // uses_expr — 编译期常量 modulus 不计入表达式
     // ======================================================================
-
-    #[test]
-    fn has_expressions_const_modulus_no_expr_inner_returns_false() {
-        // modulus=Const(4) + inner 无表达式 → false
-        // 允许 Struct static_size 预分配恢复（schema.rs L86-90）。
-        let inner = Node::FormatField(FormatFieldNode::new(PythonFormat::UnsignedInt16Big));
-        let node = AlignedNode::new(inner, modulus_four(), 0x00);
-        assert!(
-            !node.has_expressions(),
-            "const modulus + no-expr inner should not count as expression"
-        );
-    }
-
-    #[test]
-    fn has_expressions_runtime_modulus_returns_true() {
-        // modulus 是运行期表达式（GetInt）→ true
-        let inner = Node::FormatField(FormatFieldNode::new(PythonFormat::UnsignedInt16Big));
-        let modulus = ExprProgram::new(vec![ExprOp::GetInt(0)]);
-        let node = AlignedNode::new(inner, modulus, 0x00);
-        assert!(
-            node.has_expressions(),
-            "runtime modulus expression should count as expression"
-        );
-    }
-
-    #[test]
-    fn has_expressions_const_modulus_with_expr_inner_returns_true() {
-        // modulus=Const(4) 但 inner 含表达式（Rebuild）→ true（递归检查子树）
-        let inner = Node::Rebuild(crate::nodes::rebuild::RebuildNode::new(
-            Node::FormatField(FormatFieldNode::new(PythonFormat::UnsignedInt16Big)),
-            ExprProgram::new(vec![ExprOp::GetInt(0), ExprOp::Const(1), ExprOp::Add]),
-        ));
-        let node = AlignedNode::new(inner, modulus_four(), 0x00);
-        assert!(
-            node.has_expressions(),
-            "const modulus but expr inner should count as expression"
-        );
-    }
 
     // ======================================================================
     // parse

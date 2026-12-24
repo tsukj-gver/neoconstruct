@@ -122,7 +122,7 @@ use prefixed::PrefixedNode;
 use prefixed_array::PrefixedArrayNode;
 use probe::ProbeNode;
 use process_rotate_left::ProcessRotateLeftNode;
-use process_xor::{ProcessXorNode, XorPad};
+use process_xor::ProcessXorNode;
 use pyo3::prelude::*;
 pub(crate) use pyo3::pyclass::{PyTraverseError, PyVisit};
 use raw_copy::RawCopyNode;
@@ -298,7 +298,7 @@ pub enum Node {
     /// RepeatUntil 当前元素引用入口节点（Python construct 无对应物）。
     /// parse 始终返回 Py_None，值由
     /// RepeatUntilNode 在迭代时 set_expr_value_py 写入 owned clone；build 是 no-op；
-    /// sizeof 返回 0；has_expressions 返回 false。
+    /// sizeof 返回 0；uses_expr 返回 false。
     Element(ElementNode),
     /// 单子构造器包装节点（对应 Python Subconstruct）。
     /// 持有 `Box<Node>`，parse/build/sizeof 全部转发给 inner。
@@ -416,216 +416,9 @@ pub enum Node {
 }
 
 impl Node {
-    /// 判断此节点（或其子树）是否含有表达式字段。
-    ///
-    /// 递归覆盖全部携带表达式的节点：表达式长度 `Bytes(Expr)`、`Computed`、
-    /// `Rebuild`/`Default`/`Check`/`Checksum`/`ProcessRotateLeft`，以及所有包装器
-    /// 内部的子树（`Bitwise` / `Transform` / `Array` / `Prefixed*` / 条件 / 字符串 /
-    /// `Union` / `Sequence` / `FocusedSeq` / `Enum` 家族等）。
-    ///
-    /// `match` 穷尽所有 [`Node`] 变体（无通配 `_`）：新增节点类型时编译器会强制
-    /// 在此声明是否含表达式，避免再出现 `Bytes(Expr)`/`Computed` 被静默漏判。
-    ///
-    /// `struct_ref.rs` 与 `schema.rs` 通过此方法判断内层/根节点是否含表达式，
-    /// 决定是否创建带 `PyDict` 的 context（避免重复 `matches!(root, Node::Struct(s) if ...)`）。
-    pub fn has_expressions(&self) -> bool {
-        match self {
-            // ===== 原子节点 =====
-            // FormatField / GreedyBytes / BitsInteger / VarInt / ZigZag /
-            // BytesInteger：格式/位宽编译期固定，无表达式。
-            Node::FormatField(_) => false,
-            Node::GreedyBytes(_) => false,
-            Node::BitsInteger(_) => false,
-            Node::VarInt(_) => false,
-            Node::ZigZag(_) => false,
-            Node::BytesInteger(_) => false,
-            // Bytes：长度可为表达式（BytesLength::Expr）→ 需要外层 Struct
-            // init_expr_values（修复：此前落到通配返回 false，导致
-            // Sequence/Union 等 child Context 未初始化）。
-            Node::Bytes(b) => b.has_expressions(),
-            // ===== Struct =====
-            Node::Struct(s) => s.has_expressions(),
-            // StructRef：嵌套 StructMixin 子类在自己的编译期决定 has_expressions，
-            // 并在运行时用独立 child context 求值；对外层而言不触发 init_expr_values。
-            Node::StructRef(_) => false,
-            // ===== RO =====
-            // Tell 无表达式；Computed 恒含表达式（此前落到通配返回 false → 修复）。
-            Node::Tell(_) => false,
-            Node::Computed(c) => c.has_expressions(),
-            // ===== 包装器（递归 inner） =====
-            Node::Bitwise(b) => b.inner().has_expressions(),
-            Node::Bytewise(b) => b.inner().has_expressions(),
-            Node::Transform(t) => t.inner().has_expressions(),
-            Node::Array(a) => a.has_expressions(),
-            Node::GreedyRange(g) => g.has_expressions(),
-            Node::PrefixedArray(p) => p.has_expressions(),
-            Node::RepeatUntil(r) => r.has_expressions(),
-            Node::Index(i) => i.has_expressions(),
-            Node::StopIf(s) => s.has_expressions(),
-            Node::Element(e) => e.has_expressions(),
-            // Subconstruct / Peek / RawCopy 递归检查 inner（与 Bitwise/Transform 同模式）。
-            Node::Subconstruct(s) => s.inner().has_expressions(),
-            Node::Peek(p) => p.inner().has_expressions(),
-            Node::RawCopy(r) => r.inner().has_expressions(),
-            // Rebuild 含 func 表达式，总返回 true。
-            Node::Rebuild(_) => true,
-            // Pass / AdapterCallback 无表达式字段（AdapterCallback 的 _decode/_encode
-            // 是 Python 回调，不走 ExprProgram）。
-            Node::Pass(_) => false,
-            Node::AdapterCallback(_) => false,
-            // 填充节点无表达式。
-            Node::BitPadding(_) => false,
-            Node::Padding(_) => false,
-            // Strings：
-            // PaddedString 的 BytesLength::Expr 时返回 true；
-            // PascalString / NullTerminated / NullStripped 递归检查 inner 子树；
-            // CString / GreedyString 无表达式（encoding 是编译期 enum）。
-            Node::CString(_) => false,
-            Node::GreedyString(_) => false,
-            Node::PaddedString(p) => p.has_expressions(),
-            Node::PascalString(p) => p.has_expressions(),
-            Node::NullTerminated(n) => n.has_expressions(),
-            Node::NullStripped(n) => n.has_expressions(),
-            // Conditional 系列。
-            // IfThenElse：仅 Expr 条件返回 true（与 StopIf 同模式）。
-            // Switch：IntExpr / FieldRef 引用字段返回 true（ConstInt 返回 false）。
-            // Select / FocusedSeq：递归检查子树（与 Bitwise / Transform 同模式）。
-            Node::IfThenElse(i) => i.has_expressions(),
-            Node::Switch(s) => s.has_expressions(),
-            Node::Select(s) => s.has_expressions(),
-            Node::FocusedSeq(f) => f.has_expressions(),
-            // Streams 系列。
-            // Seek：仅 Expr at 返回 true（与 StopIf 同模式）。
-            // Pointer：Expr offset 或 subcon 含表达式。
-            // Prefixed：lengthfield 或 subcon 含表达式（与 PrefixedArray 同模式）。
-            Node::Seek(s) => s.has_expressions(),
-            Node::Pointer(p) => p.has_expressions(),
-            Node::Prefixed(p) => p.has_expressions(),
-            // Const 递归检查 inner（与 Subconstruct 同模式）。
-            Node::Const(c) => c.inner().has_expressions(),
-            // Default 含 value 表达式，总返回 true（与 Rebuild 同模式）。
-            Node::Default(_) => true,
-            // Check 含 func 表达式，总返回 true（与 Computed 同模式）。
-            Node::Check(_) => true,
-            // Aligned 含 modulus 表达式。
-            // - modulus 是编译期常量（Const）且 inner 无表达式 → false（恢复 static_size 预分配）
-            // - modulus 是运行期表达式 或 inner 含表达式 → true
-            Node::Aligned(a) => a.has_expressions(),
-            // Hex/HexDump 递归检查 inner（与 Subconstruct 同模式）。
-            Node::Hex(h) => h.inner().has_expressions(),
-            Node::HexDump(h) => h.inner().has_expressions(),
-            // Checksum 递归 checksumfield + 含 start/end 表达式（StreamRange），
-            // 总返回 true（保守处理，与 Rebuild 同模式）。
-            Node::Checksum(_) => true,
-            // Terminated 是单元结构体，无表达式。
-            Node::Terminated(_) => false,
-            // Probe 含 into FieldName，引用 Struct 字段时返回 true（与 Switch FieldRef 同模式）。
-            Node::Probe(p) => p.into_field().is_some(),
-            // Enum/FlagsEnum/Mapping 递归检查 inner（与 Subconstruct 同模式）。
-            Node::Enum(e) => e.inner().has_expressions(),
-            Node::FlagsEnum(f) => f.inner().has_expressions(),
-            Node::Mapping(m) => m.inner().has_expressions(),
-            // OneOf/NoneOf 递归检查 inner。
-            Node::OneOf(o) => o.inner().has_expressions(),
-            Node::NoneOf(n) => n.inner().has_expressions(),
-            // Union 编译期预算（与 FocusedSeq 同模式）。
-            Node::Union(u) => u.has_expressions(),
-            // Sequence 编译期预算（与 FocusedSeq 同模式）。
-            Node::Sequence(s) => s.has_expressions(),
-            // ProcessXor inner 子树 + 可能含 Expr pad。
-            Node::ProcessXor(p) => {
-                p.inner().has_expressions() || matches!(p.pad(), XorPad::Expr(_))
-            }
-            // ProcessRotateLeft：amount/group 均为单条 Const 且 inner 无表达式 → false；
-            // 任一为运行期表达式（字段引用）或 inner 含表达式 → true（与 Aligned 同型）。
-            Node::ProcessRotateLeft(p) => p.has_expressions(),
-            // NamedTuple 递归检查 inner（与 Subconstruct 同模式）。
-            Node::NamedTuple(n) => n.inner().has_expressions(),
-        }
-    }
-
-    /// 子树内是否存在**按名/整体读取 context 的消费者**（BL-04a `needs_frame`）。
-    ///
-    /// 与 [`Node::has_expressions`] 同样无通配：新增变体必须在此声明。叶子规则：
-    /// `AdapterCallback`（`context` 快照）、`Probe(into=...)` 为 true；Switch/Checksum
-    /// 的 FieldRef/ContextBytes 读取已由 `has_expressions` 保守覆盖（恒 true），
-    /// 此处不重复；其余原子节点 false，容器递归子树。
-    pub fn has_context_consumer(&self) -> bool {
-        match self {
-            Node::FormatField(_) => false,
-            Node::GreedyBytes(_) => false,
-            Node::BitsInteger(_) => false,
-            Node::VarInt(_) => false,
-            Node::ZigZag(_) => false,
-            Node::BytesInteger(_) => false,
-            Node::Bytes(_) => false,
-            Node::Struct(s) => s.needs_frame(),
-            Node::StructRef(_) => false,
-            Node::Tell(_) => false,
-            Node::Computed(_) => false,
-            Node::Bitwise(b) => b.inner().has_context_consumer(),
-            Node::Bytewise(b) => b.inner().has_context_consumer(),
-            Node::Transform(t) => t.inner().has_context_consumer(),
-            Node::Array(a) => a.has_context_consumer(),
-            Node::GreedyRange(g) => g.has_context_consumer(),
-            Node::PrefixedArray(p) => p.has_context_consumer(),
-            Node::RepeatUntil(r) => r.has_context_consumer(),
-            Node::Index(_) => false,
-            Node::StopIf(_) => false,
-            Node::Element(_) => false,
-            Node::Subconstruct(s) => s.inner().has_context_consumer(),
-            Node::Peek(p) => p.inner().has_context_consumer(),
-            Node::RawCopy(r) => r.inner().has_context_consumer(),
-            Node::Rebuild(_) => false,
-            Node::Pass(_) => false,
-            Node::AdapterCallback(_) => true,
-            Node::BitPadding(_) => false,
-            Node::Padding(_) => false,
-            Node::CString(_) => false,
-            Node::GreedyString(_) => false,
-            Node::PaddedString(p) => p.has_context_consumer(),
-            Node::PascalString(p) => p.has_context_consumer(),
-            Node::NullTerminated(n) => n.has_context_consumer(),
-            Node::NullStripped(n) => n.has_context_consumer(),
-            Node::IfThenElse(i) => i.has_context_consumer(),
-            Node::Switch(s) => s.has_context_consumer(),
-            Node::Select(s) => s.has_context_consumer(),
-            Node::FocusedSeq(f) => f.has_context_consumer(),
-            Node::Seek(_) => false,
-            Node::Pointer(p) => p.has_context_consumer(),
-            Node::Prefixed(p) => p.has_context_consumer(),
-            Node::Const(c) => c.inner().has_context_consumer(),
-            Node::Default(_) => false,
-            Node::Check(_) => false,
-            Node::Aligned(a) => a.has_context_consumer(),
-            Node::Hex(h) => h.inner().has_context_consumer(),
-            Node::HexDump(h) => h.inner().has_context_consumer(),
-            Node::Checksum(_) => false,
-            Node::Terminated(_) => false,
-            // BL-04a：Probe 无论是否 into 都读取/打印 context（按设计计入 needs_frame）。
-            Node::Probe(_) => true,
-            Node::Enum(e) => e.inner().has_context_consumer(),
-            Node::FlagsEnum(f) => f.inner().has_context_consumer(),
-            Node::Mapping(m) => m.inner().has_context_consumer(),
-            Node::OneOf(o) => o.inner().has_context_consumer(),
-            Node::NoneOf(n) => n.inner().has_context_consumer(),
-            Node::Union(u) => u.has_context_consumer(),
-            Node::Sequence(s) => s.has_context_consumer(),
-            Node::ProcessXor(p) => p.inner().has_context_consumer(),
-            Node::ProcessRotateLeft(p) => p.inner().has_context_consumer(),
-            Node::NamedTuple(n) => n.inner().has_context_consumer(),
-        }
-    }
-
-    /// 当前 Struct/容器是否需要 EnvFrame：含表达式，或子树内有 context 消费者。
-    #[inline]
-    pub fn needs_frame(&self) -> bool {
-        self.has_expressions() || self.has_context_consumer()
-    }
-
     /// GC traverse：穷尽访问本节点（及其子树）拥有的全部 Python 强引用。
     ///
-    /// 供 `CompiledSchema::__traverse__` 调用。与 [`Node::has_expressions`] 一样
+    /// 供 `CompiledSchema::__traverse__` 调用。与节点元数据声明一样
     /// 使用**无通配**的 match：新增节点变体时编译器会强制在此声明它的
     /// owning Py 引用/子节点访问方式，避免 GC 漏报（漏报会导致 refcount under-count
     /// 继续泄漏）。

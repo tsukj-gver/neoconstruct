@@ -58,7 +58,7 @@ pub enum StopIfCondition {
 }
 
 impl StopIfCondition {
-    /// 是否为表达式条件（供 [`crate::nodes::stop_if::StopIfNode::has_expressions`] 使用）。
+    /// 是否为表达式条件。
     pub fn is_expr(&self) -> bool {
         matches!(self, StopIfCondition::Expr(_))
     }
@@ -103,22 +103,6 @@ impl StopIfNode {
     /// 返回条件引用。
     pub fn cond(&self) -> &StopIfCondition {
         &self.cond
-    }
-
-    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
-    pub fn has_context_consumer(&self) -> bool {
-        self.cond.is_expr()
-    }
-
-    /// has_expressions 判断。
-    ///
-    /// **关键**：`StopIf(Expr)` 中的表达式（如 `x == 0`）**确实引用 Struct 字段**
-    /// （此例中的 `x`）。`has_expressions()` 必须返回 true，触发 StructNode 创建
-    /// child context 并 init_expr_values。
-    ///
-    /// `StopIf(Always)` / `StopIf(Never)` 不引用字段（编译期常量），返回 false。
-    pub fn has_expressions(&self) -> bool {
-        self.cond.is_expr()
     }
 
     /// 求值条件。
@@ -281,15 +265,6 @@ mod tests {
         assert!(!StopIfCondition::Always.is_expr());
         assert!(!StopIfCondition::Never.is_expr());
         assert!(StopIfCondition::Expr(eq_expr(0, 0)).is_expr());
-    }
-
-    #[test]
-    fn has_expressions_depends_on_cond() {
-        // Always / Never → false
-        assert!(!StopIfNode::new(StopIfCondition::Always).has_expressions());
-        assert!(!StopIfNode::new(StopIfCondition::Never).has_expressions());
-        // Expr → true（关键：触发 StructNode init_expr_values）
-        assert!(StopIfNode::new(StopIfCondition::Expr(eq_expr(0, 0))).has_expressions());
     }
 
     // ======================================================================

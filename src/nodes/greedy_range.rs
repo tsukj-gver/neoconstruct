@@ -96,16 +96,6 @@ impl GreedyRangeNode {
     pub fn discard(&self) -> bool {
         self.discard
     }
-
-    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
-    pub fn has_context_consumer(&self) -> bool {
-        self.inner.has_context_consumer()
-    }
-
-    /// has_expressions 判断：GreedyRange 无 count 表达式，仅递归检查 inner。
-    pub fn has_expressions(&self) -> bool {
-        self.inner.has_expressions()
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -309,12 +299,6 @@ mod tests {
     fn new_discard_true() {
         let node = GreedyRangeNode::new(byte_node(), true);
         assert!(node.discard());
-    }
-
-    #[test]
-    fn has_expressions_inner_no_expr_returns_false() {
-        let node = GreedyRangeNode::new(byte_node(), false);
-        assert!(!node.has_expressions());
     }
 
     // ======================================================================
@@ -620,7 +604,9 @@ mod tests {
                     name: FieldName::new(py, "x"),
                     node: byte_node(),
                     mode: FieldMode::Rw,
-                    kind: ValueKind::classify(py, &byte_node(), false),
+                    kind: ValueKind::Instance {
+                        expr_derived: false,
+                    },
                 },
                 StructField {
                     name: FieldName::new(py, "stop"),
@@ -703,7 +689,9 @@ mod tests {
                     name: FieldName::new(py, "x"),
                     node: byte_node(),
                     mode: FieldMode::Rw,
-                    kind: ValueKind::classify(py, &byte_node(), false),
+                    kind: ValueKind::Instance {
+                        expr_derived: false,
+                    },
                 },
                 StructField {
                     name: FieldName::new(py, "stop"),
@@ -832,7 +820,9 @@ mod tests {
                 name: FieldName::new(py, "x"),
                 node: byte_node(),
                 mode: FieldMode::Rw,
-                kind: ValueKind::classify(py, &byte_node(), false),
+                kind: ValueKind::Instance {
+                    expr_derived: false,
+                },
             }];
             let cls = py
                 .eval_bound("type('Item', (), {})", None, None)

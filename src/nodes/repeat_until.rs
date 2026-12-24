@@ -216,22 +216,6 @@ impl RepeatUntilNode {
         self.discard
     }
 
-    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
-    pub fn has_context_consumer(&self) -> bool {
-        true
-    }
-
-    /// has_expressions 判断。
-    ///
-    /// **始终返回 true**：终止表达式始终引用 Element 字段，需要外层 Struct
-    /// 通过 `init_expr_values` 初始化 `expr_values_buf`，使 `set_expr_value_*` 可用。
-    ///
-    /// 此外，inner 子树可能含表达式（当前暂不支持 inner 表达式，但
-    /// 防御性返回 true 避免扩展时遗漏 init）。
-    pub fn has_expressions(&self) -> bool {
-        true
-    }
-
     /// 把当前迭代下标同步到 Index 字段槽位（仅写 expr_values，不写 PyDict）。
     ///
     /// 使终止表达式中引用的 Index 字段能取到当前下标。
@@ -538,15 +522,6 @@ mod tests {
         let elem_name = with_py(|py| intern_pystring(py, "e"));
         let node = RepeatUntilNode::new(byte_node(), terminator, 0, elem_name, vec![], true);
         assert!(node.discard());
-    }
-
-    #[test]
-    fn has_expressions_returns_true() {
-        let node = make_ru_gt(byte_node(), 5, 0);
-        assert!(
-            node.has_expressions(),
-            "v5 RepeatUntil.has_expressions should always be true"
-        );
     }
 
     // ======================================================================

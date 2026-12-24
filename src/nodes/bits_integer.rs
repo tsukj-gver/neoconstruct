@@ -9,7 +9,7 @@
 //! ## 范围与约束
 //!
 //! - `length` 为编译期常量（`usize`）。表达式 length 由编译管线在
-//!   `build_node_from_descriptor` 中拒绝（返回 `Compilation` 错误）。
+//!   `build_node_with_meta` 中拒绝（返回 `Compilation` 错误）。
 //! - `length` 上限 64（`MAX_BITS_INTEGER`），编译期校验。
 //! - parse 调用 `ParseStream::read_bits(length)` 获取 MSB-first `u64`。
 //! - build 接收 Python `int`，校验范围后转 `u64` 写入。
@@ -97,7 +97,7 @@ impl BitsIntegerNode {
     /// 创建 `BitsIntegerNode`。
     ///
     /// 注意：本构造函数不做参数校验（length 范围、swapped 与 length 关系等）。
-    /// 校验在编译管线（`build_node_from_descriptor`）与 parse/build 时进行：
+    /// 校验在编译管线（`build_node_with_meta`）与 parse/build 时进行：
     /// - length<=0 / >64 / swapped+%8!=0 在 parse/build 时返回 `Integer` 错误
     /// - length<0 / >64 在编译期返回 `Compilation` 错误（更早暴露）
     ///

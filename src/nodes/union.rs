@@ -88,17 +88,17 @@ pub struct UnionNode {
     subcons: Vec<UnionSubcon>,
     /// parsefrom 策略（编译期编译）。
     parsefrom: ParseFrom,
-    /// 是否含表达式（编译期递归子树计算）。
-    has_expressions: bool,
+    /// 子树是否需要 EnvFrame（无外层 frame 时本层自建槽位环境）。
+    needs_frame: bool,
 }
 
 impl UnionNode {
     /// 创建 `UnionNode`。
-    pub fn new(subcons: Vec<UnionSubcon>, parsefrom: ParseFrom, has_expressions: bool) -> Self {
+    pub fn new(subcons: Vec<UnionSubcon>, parsefrom: ParseFrom, needs_frame: bool) -> Self {
         Self {
             subcons,
             parsefrom,
-            has_expressions,
+            needs_frame,
         }
     }
 
@@ -110,16 +110,6 @@ impl UnionNode {
     /// 返回 parsefrom 引用。
     pub fn parsefrom(&self) -> &ParseFrom {
         &self.parsefrom
-    }
-
-    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
-    pub fn has_context_consumer(&self) -> bool {
-        self.subcons.iter().any(|sc| sc.node.has_context_consumer())
-    }
-
-    /// 返回是否含表达式。
-    pub fn has_expressions(&self) -> bool {
-        self.has_expressions
     }
 }
 
@@ -153,7 +143,7 @@ impl UnionNode {
         let Self {
             subcons,
             parsefrom,
-            has_expressions: _,
+            needs_frame: _,
         } = self;
         for subcon in subcons {
             subcon.visit_py(visit)?;
@@ -178,7 +168,7 @@ impl Construct for UnionNode {
         // 旧语义：本层自建槽位环境。
         let no_frame = !ctx.has_frame();
         let mut child_ctx = ctx.push_locals(py).map_err(invariant)?;
-        if no_frame && self.has_expressions {
+        if no_frame && self.needs_frame {
             child_ctx.init_expr_values(self.subcons.len());
         }
 
@@ -242,7 +232,7 @@ impl Construct for UnionNode {
         // 旧语义：本层自建槽位环境。
         let no_frame = !ctx.has_frame();
         let mut child_ctx = ctx.push_locals(py).map_err(invariant)?;
-        if no_frame && self.has_expressions {
+        if no_frame && self.needs_frame {
             child_ctx.init_expr_values(self.subcons.len());
         }
         // obj 是 PyDict（用户传 dict({name: value})）

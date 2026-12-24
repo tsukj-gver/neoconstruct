@@ -48,6 +48,21 @@ use pyo3::prelude::*;
 use pyo3::pyclass::{PyTraverseError, PyVisit};
 use pyo3::types::{PyAny, PyBytes, PyType};
 
+/// 编译期计划摘要（纯 Rust 数据：无 Python 引用，无需 GC traverse）。
+///
+/// 每个 schema 一份快照；`StructRef` 内层帧决策读取内层当前 schema 自己的 plan。
+#[derive(Debug, Clone)]
+pub struct PlanSummary {
+    /// 任一字段需要表达式槽位值。
+    pub uses_expr: bool,
+    /// 任一字段需要 EnvFrame（表达式或按名/整体读取 context）。
+    pub needs_frame: bool,
+    /// 编译期静态大小（仅无表达式结构计算）。
+    pub static_size: Option<usize>,
+    /// 按字段索引拼接的认领站点（含 Static/StaticBool），顺序与 builder 认领顺序一致。
+    pub claimed_sites: std::sync::Arc<[crate::compile::sites::ClaimedSite]>,
+}
+
 /// 编译产物：一棵不可变的执行树，关联到用户类。
 ///
 /// `#[pyclass(frozen)]` 使 Python 侧无法修改其属性。Rust 侧 `root`（[`Node`]）
@@ -71,13 +86,8 @@ use pyo3::types::{PyAny, PyBytes, PyType};
 pub struct CompiledSchema {
     /// 执行树根节点（通常是 [`Node::Struct`]）。
     root: std::sync::Arc<Node>,
-    /// 是否含表达式（build 入口是否需要 scratch dict 作为投影 sink）。
-    has_expressions: bool,
-    /// 缓存：静态大小（无表达式时为 `Some(n)`，有表达式时为 `None`）。
-    ///
-    /// 创建时调用一次 `root.sizeof(py, placeholder)`。`_build_raw` 直接读此缓存
-    /// 决定 `BuildStream::with_capacity` 预分配，消除每次 build 的 sizeof 递归遍历。
-    static_size: Option<usize>,
+    /// 编译期计划摘要（表达式/帧需求、认领站点、静态大小）。
+    plan: PlanSummary,
     /// 每字段的实例化默认值三态（编译期由 [`crate::nodes::struct_node::ValueKind`]
     /// 推导，冷路径一次计算）。
     ///
@@ -93,34 +103,23 @@ pub struct CompiledSchema {
 impl CompiledSchema {
     /// 创建一个新的编译产物。
     ///
-    /// 在创建时一次性计算并缓存 `has_expressions` 与 `static_size`，
-    /// 避免每次 parse/build 的重复计算（sizeof 递归遍历 + match）。
-    ///
     /// # 参数
     ///
     /// - `root`：执行树根节点（通常是 `Node::Struct(StructNode { ... })`）
     /// - `_cls`：用户类（`StructMixin` 子类）的 Python 引用。**仅为兼容既有调用
     ///   签名保留；不再存入 `CompiledSchema`**（BL-02：避免 GC 不可见强环，
     ///   类引用在函数返回时释放；节点内部只保存弱引用）。
-    /// - `py`：GIL token（用于 sizeof 的 placeholder context）
     /// - `init_defaults`：每字段的实例化默认值三态（编译期推导）
+    /// - `plan`：编译期计划摘要
     pub fn new(
         root: Node,
         _cls: Py<PyType>,
-        py: Python<'_>,
         init_defaults: Vec<InitDefault>,
+        plan: PlanSummary,
     ) -> Self {
-        let has_expressions = root.has_expressions();
-        // 仅对无表达式结构尝试 sizeof（含表达式时 sizeof 必然失败，跳过无用计算）。
-        let static_size = if !has_expressions {
-            root.sizeof(py, &Context::placeholder(py)).ok()
-        } else {
-            None
-        };
         Self {
             root: std::sync::Arc::new(root),
-            has_expressions,
-            static_size,
+            plan,
             init_defaults,
         }
     }
@@ -133,11 +132,9 @@ impl CompiledSchema {
         &self.root
     }
 
-    /// 执行树编译期静态大小（BL-06b）：`Some(n)` 当且仅当整棵树在 `placeholder` 下可算
-    /// （含 `StructRef` 指向当前 `static_size=Some` 的类）。仅内部（`StructRefNode::sizeof`
-    /// / build 预分配）；不开放公共 sizeof API（DEC-15）。
-    pub(crate) fn static_size(&self) -> Option<usize> {
-        self.static_size
+    /// 编译期计划摘要（唯一读取口）。
+    pub fn plan(&self) -> &PlanSummary {
+        &self.plan
     }
 
     /// 执行树根的共享句柄（`StructRefNode` 以 `Weak<Node>` 缓存，命中时直接
@@ -211,7 +208,7 @@ impl CompiledSchema {
     ///
     /// 1. 从 `PyBytes` 提取 `&[u8]`，创建 `ParseStream`（纯 Rust）。
     /// 2. 统一使用 `Context::placeholder`（不分配 `PyDict`）——StructNode.parse
-    ///    内部根据 `has_expressions` 自行创建实例并 inject 实例 `__dict__`。
+    ///    内部根据 `uses_expr` 自行创建实例并 inject 实例 `__dict__`。
     /// 3. 调用 `self.root.parse(...)`——进入执行树遍历。
     /// 4. StructNode.parse 内部完整构造用户类实例（create_class → getattr
     ///    `__dict__` → 填充 dict → 可选 `__post_init__`），无需 `force_setattr`。
@@ -250,9 +247,9 @@ impl CompiledSchema {
         };
 
         let mut stream = ParseStream::new(bytes);
-        // 统一使用 placeholder。StructNode.parse 内部根据 has_expressions
-        // 自行创建实例并 inject dict（has_expressions=true 时）或直接操作实例
-        // dict（has_expressions=false 时）。入口处无需判断 has_expressions。
+        // 统一使用 placeholder。StructNode.parse 内部根据 uses_expr
+        // 自行创建实例并 inject dict（uses_expr=true 时）或直接操作实例
+        // dict（uses_expr=false 时）。入口处无需判断 uses_expr。
         let mut ctx = Context::placeholder(py);
         let mut path = Path::new();
         // 顶层 catch CancelParsing（对齐 Python core.py L416-419）。
@@ -294,14 +291,14 @@ impl CompiledSchema {
         // 避免 Vec 扩容 realloc。`static_size` 在创建时缓存（一次 sizeof 调用），
         // 消除每次 build 的 sizeof 递归遍历。含表达式结构 static_size 为 None，
         // 直接用 new()。
-        let mut stream = match self.static_size {
+        let mut stream = match self.plan.static_size {
             Some(cap) => BuildStream::with_capacity(cap),
             None => BuildStream::new(),
         };
         // 根据 root 是否含表达式选择 context 模式（build 方向）。
         // 注意：parse 方向统一用 placeholder，build 方向仍需区分。
         // BL-04a：build 入口 context 模式由 needs_frame 决定（含 Adapter/Probe 等消费者）。
-        let has_expr = self.has_expressions;
+        let has_expr = self.plan.uses_expr;
         let mut ctx = if has_expr {
             Context::new_root(py)?
         } else {
@@ -334,6 +331,15 @@ mod tests {
         Python::with_gil(f)
     }
 
+    fn test_plan(uses_expr: bool, static_size: Option<usize>) -> PlanSummary {
+        PlanSummary {
+            uses_expr,
+            needs_frame: uses_expr,
+            claimed_sites: std::sync::Arc::from([]),
+            static_size,
+        }
+    }
+
     /// 构造一个最小的 Struct 根节点（无字段），用于测试。
     fn empty_root(py: Python<'_>) -> Node {
         // 用 object 作为 cls（无字段的 mock 类），has_post_init=false。
@@ -358,7 +364,12 @@ mod tests {
                 .expect("extract type");
 
             let root = empty_root(py);
-            let schema = CompiledSchema::new(root, object_cls.clone_ref(py), py, Vec::new());
+            let schema = CompiledSchema::new(
+                root,
+                object_cls.clone_ref(py),
+                Vec::new(),
+                test_plan(false, None),
+            );
 
             // root 返回的 Node 是 Struct 变体
             assert!(matches!(schema.root(), Node::Struct(s) if s.is_empty()));
@@ -375,7 +386,8 @@ mod tests {
                 .expect("create type")
                 .extract::<Py<PyType>>()
                 .expect("extract");
-            let schema = CompiledSchema::new(empty_root(py), cls, py, Vec::new());
+            let schema =
+                CompiledSchema::new(empty_root(py), cls, Vec::new(), test_plan(false, None));
             match schema.root() {
                 Node::Struct(s) => assert_eq!(s.len(), 0),
                 _ => panic!("expected Node::Struct"),
@@ -393,7 +405,12 @@ mod tests {
                 .expect("create type")
                 .extract::<Py<PyType>>()
                 .expect("extract");
-            let schema = CompiledSchema::new(empty_root(py), cls.clone_ref(py), py, Vec::new());
+            let schema = CompiledSchema::new(
+                empty_root(py),
+                cls.clone_ref(py),
+                Vec::new(),
+                test_plan(false, None),
+            );
             let schema_py = Py::new(py, schema).expect("Py::new");
 
             // setattr 到 cls
@@ -413,79 +430,23 @@ mod tests {
         });
     }
 
-    /// 验证 Aligned 字段 sizeof 支持编译期常量 modulus：含 Aligned 字段的
-    /// Struct static_size 预分配可用。
-    ///
-    /// Aligned.sizeof 对编译期常量 modulus 返回 Ok → 含 Aligned 字段的 Struct
-    /// static_size = Some(n)，BuildStream 走预分配模式（避免每次 build realloc）。
+    /// 验证 CompiledSchema::new 只存储调用方传入的 plan（不在这里扫描树或计算 sizeof）；
+    /// 真实的 Aligned 计算路径在 compile tests 的 plan_static_size_for_aligned_const_and_runtime_modulus。
     #[test]
-    fn static_size_restored_when_aligned_has_const_modulus() {
-        use crate::expr::{ExprOp, ExprProgram};
-        use crate::nodes::aligned::AlignedNode;
-        use crate::nodes::format_field::{FormatFieldNode, PythonFormat};
-
+    fn new_stores_supplied_plan_summary() {
         with_py(|py| {
-            // 构造 Struct 含一个 Aligned(4, Int16ub) 字段。
-            // new_for_test 强制 StructNode.has_expressions=false（模拟编译期
-            // 正确识别 Aligned 常量 modulus 不含表达式的情况）。
-            let aligned = Node::Aligned(AlignedNode::new(
-                Node::FormatField(FormatFieldNode::new(PythonFormat::UnsignedInt16Big)),
-                ExprProgram::new(vec![ExprOp::Const(4)]),
-                0x00,
-            ));
-            let root = Node::Struct(StructNode::new_for_test(
-                py,
-                vec![("field1".to_string(), aligned)],
-            ));
             let cls = py
                 .eval_bound("type('S', (), {})", None, None)
                 .expect("create type")
                 .extract::<Py<PyType>>()
                 .expect("extract");
-            let schema = CompiledSchema::new(root, cls, py, Vec::new());
-
-            // static_size 应为 Some(4)（Int16ub=2 + pad=2）；
-            // 若 sizeof 失败则为 None（对照下一测试）。
-            assert_eq!(
-                schema.static_size,
-                Some(4),
-                "Aligned(4, Int16ub) const modulus should restore static_size prealloc"
-            );
-        });
-    }
-
-    /// 对照测试：Aligned 字段含运行期 modulus 表达式时，static_size 为 None
-    /// （运行期表达式 sizeof 返回 Err，对齐 Python SizeofError）。
-    #[test]
-    fn static_size_none_when_aligned_has_runtime_modulus() {
-        use crate::expr::{ExprOp, ExprProgram};
-        use crate::nodes::aligned::AlignedNode;
-        use crate::nodes::format_field::{FormatFieldNode, PythonFormat};
-
-        with_py(|py| {
-            let aligned = Node::Aligned(AlignedNode::new(
-                Node::FormatField(FormatFieldNode::new(PythonFormat::UnsignedInt16Big)),
-                ExprProgram::new(vec![ExprOp::GetInt(0)]),
-                0x00,
-            ));
-            // 注意：new_for_test 强制 StructNode.has_expressions=false，
-            // 但 schema.rs 仍会尝试 sizeof（因为 has_expressions=false），
-            // 此时 Aligned.sizeof 对运行期 modulus 返回 Err → static_size=None。
-            let root = Node::Struct(StructNode::new_for_test(
-                py,
-                vec![("field1".to_string(), aligned)],
-            ));
-            let cls = py
-                .eval_bound("type('S', (), {})", None, None)
-                .expect("create type")
-                .extract::<Py<PyType>>()
-                .expect("extract");
-            let schema = CompiledSchema::new(root, cls, py, Vec::new());
-
-            assert_eq!(
-                schema.static_size, None,
-                "Aligned with runtime modulus should keep static_size None (SizeofError)"
-            );
+            let schema =
+                CompiledSchema::new(empty_root(py), cls, Vec::new(), test_plan(false, Some(4)));
+            let plan = schema.plan();
+            assert!(!plan.uses_expr);
+            assert!(!plan.needs_frame);
+            assert_eq!(plan.static_size, Some(4));
+            assert!(plan.claimed_sites.is_empty());
         });
     }
 
@@ -512,7 +473,7 @@ mod tests {
                 .expect("create type")
                 .extract::<Py<PyType>>()
                 .expect("extract");
-            let schema = CompiledSchema::new(root, cls, py, Vec::new());
+            let schema = CompiledSchema::new(root, cls, Vec::new(), test_plan(false, None));
             // 5 字节输入，schema 只消费 1（剩余忽略）
             let input: &[u8] = &[0xAA, 0xBB, 0xCC, 0xDD, 0xEE];
             let data = PyBytes::new_bound(py, input);
@@ -534,7 +495,7 @@ mod tests {
                 .expect("create type")
                 .extract::<Py<PyType>>()
                 .expect("extract");
-            let schema = CompiledSchema::new(root, cls, py, Vec::new());
+            let schema = CompiledSchema::new(root, cls, Vec::new(), test_plan(false, None));
             let data = PyBytes::new_bound(py, b"");
             let result = schema._parse_raw(py, &data).expect("parse ok");
             // 空 schema 返回实例（不是 None），验证返回路径正常
@@ -555,7 +516,7 @@ mod tests {
                 .expect("create type")
                 .extract::<Py<PyType>>()
                 .expect("extract");
-            let schema = CompiledSchema::new(root, cls, py, Vec::new());
+            let schema = CompiledSchema::new(root, cls, Vec::new(), test_plan(false, None));
             let data = PyBytes::new_bound(py, b"");
             let _ = schema._parse_raw(py, &data).expect("parse empty ok");
         });

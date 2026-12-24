@@ -283,11 +283,9 @@ mod tests {
                             PythonFormat::UnsignedInt8Big,
                         )),
                         mode: FieldMode::Rw,
-                        kind: ValueKind::classify(
-                            py,
-                            &Node::FormatField(FormatFieldNode::new(PythonFormat::UnsignedInt8Big)),
-                            false,
-                        ),
+                        kind: ValueKind::Instance {
+                            expr_derived: false,
+                        },
                     },
                     StructField {
                         name: FieldName::new(py, "y"),
@@ -295,11 +293,9 @@ mod tests {
                             PythonFormat::UnsignedInt8Big,
                         )),
                         mode: FieldMode::Rw,
-                        kind: ValueKind::classify(
-                            py,
-                            &Node::FormatField(FormatFieldNode::new(PythonFormat::UnsignedInt8Big)),
-                            false,
-                        ),
+                        kind: ValueKind::Instance {
+                            expr_derived: false,
+                        },
                     },
                 ],
                 py.eval_bound("type('MockStruct', (), {})", None, None)
@@ -346,11 +342,9 @@ mod tests {
                             PythonFormat::UnsignedInt8Big,
                         )),
                         mode: FieldMode::Rw,
-                        kind: ValueKind::classify(
-                            py,
-                            &Node::FormatField(FormatFieldNode::new(PythonFormat::UnsignedInt8Big)),
-                            false,
-                        ),
+                        kind: ValueKind::Instance {
+                            expr_derived: false,
+                        },
                     },
                     StructField {
                         name: FieldName::new(py, "y"),
@@ -358,11 +352,9 @@ mod tests {
                             PythonFormat::UnsignedInt8Big,
                         )),
                         mode: FieldMode::Rw,
-                        kind: ValueKind::classify(
-                            py,
-                            &Node::FormatField(FormatFieldNode::new(PythonFormat::UnsignedInt8Big)),
-                            false,
-                        ),
+                        kind: ValueKind::Instance {
+                            expr_derived: false,
+                        },
                     },
                 ],
                 py.eval_bound("type('MockStruct', (), {})", None, None)

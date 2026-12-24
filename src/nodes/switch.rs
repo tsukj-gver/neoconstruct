@@ -197,23 +197,6 @@ impl SwitchNode {
         &self.default
     }
 
-    /// 子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
-    pub fn has_context_consumer(&self) -> bool {
-        // key 引用字段，或任一 case/default 子树内有消费者。
-        !matches!(self.key, SwitchKey::ConstInt(_) | SwitchKey::ConstObj(_))
-            || self.cases.iter().any(|c| c.subcon.has_context_consumer())
-            || self.default.has_context_consumer()
-    }
-
-    /// has_expressions：IntExpr 与 Object 都引用 Struct 字段，返回 true。
-    /// ConstInt 不引用字段，返回 false。
-    pub fn has_expressions(&self) -> bool {
-        // 所有 case 与 default 子树的表达式/按名消费者都需要宿主 sink。
-        !matches!(self.key, SwitchKey::ConstInt(_) | SwitchKey::ConstObj(_))
-            || self.cases.iter().any(|c| c.subcon.has_expressions())
-            || self.default.has_expressions()
-    }
-
     /// 求值 keyfunc，返回 (i64 快速匹配值, PyObject 慢匹配值)。
     ///
     /// - [`SwitchKey::ConstInt`] → `(Some(k), None)` —— 仅走快速路径
@@ -488,31 +471,6 @@ mod tests {
             assert!(matches!(node.key(), SwitchKey::ConstInt(_)));
             assert_eq!(node.cases().len(), 1);
             assert!(matches!(node.default(), Node::Pass(_)));
-        });
-    }
-
-    #[test]
-    fn has_expressions_depends_on_key_kind() {
-        with_py(|_py| {
-            // ConstInt → false
-            let node = SwitchNode::new(SwitchKey::ConstInt(1), vec![], Node::Pass(PassNode::new()));
-            assert!(!node.has_expressions());
-
-            // IntExpr → true
-            let node = SwitchNode::new(
-                SwitchKey::IntExpr(int_expr_key(0)),
-                vec![],
-                Node::Pass(PassNode::new()),
-            );
-            assert!(node.has_expressions());
-
-            // Object（对象字段键）→ true
-            let node = SwitchNode::new(
-                SwitchKey::Object(object_key_field0()),
-                vec![],
-                Node::Pass(PassNode::new()),
-            );
-            assert!(node.has_expressions());
         });
     }
 

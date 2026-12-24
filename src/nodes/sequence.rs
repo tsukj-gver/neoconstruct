@@ -49,36 +49,36 @@ pub struct SequenceField {
 }
 
 impl SequenceField {
-    /// 创建命名的 Rw SequenceField（值来源分类按节点推导，无表达式派生）。
-    pub fn new_named(py: Python<'_>, name: FieldName, node: Node) -> Self {
+    /// 创建命名的 Rw SequenceField。
+    pub fn new_named(name: FieldName, node: Node, value_kind: ValueKind) -> Self {
         Self {
             name: Some(name),
-            value_kind: ValueKind::classify(py, &node, false),
+            value_kind,
             node,
             field_kind: FieldMode::Rw,
         }
     }
 
-    /// 创建命名的 SequenceField（指定 field_kind，值来源分类按节点推导）。
+    /// 创建命名的 SequenceField（指定 field_kind）。
     pub fn new_named_with_kind(
-        py: Python<'_>,
         name: FieldName,
         node: Node,
         kind: FieldMode,
+        value_kind: ValueKind,
     ) -> Self {
         Self {
             name: Some(name),
-            value_kind: ValueKind::classify(py, &node, false),
+            value_kind,
             node,
             field_kind: kind,
         }
     }
 
-    /// 创建匿名的 Rw SequenceField（值来源分类按节点推导）。
-    pub fn new_anonymous(py: Python<'_>, node: Node) -> Self {
+    /// 创建匿名的 Rw SequenceField。
+    pub fn new_anonymous(node: Node, value_kind: ValueKind) -> Self {
         Self {
             name: None,
-            value_kind: ValueKind::classify(py, &node, false),
+            value_kind,
             node,
             field_kind: FieldMode::Rw,
         }
@@ -93,32 +93,22 @@ impl SequenceField {
 pub struct SequenceNode {
     /// 有序字段列表。
     fields: Vec<SequenceField>,
-    /// 是否含表达式（编译期递归子树计算）。
-    has_expressions: bool,
+    /// 子树是否需要 EnvFrame（无外层 frame 时本层自建槽位环境）。
+    needs_frame: bool,
 }
 
 impl SequenceNode {
     /// 创建 `SequenceNode`。
-    pub fn new(fields: Vec<SequenceField>, has_expressions: bool) -> Self {
+    pub fn new(fields: Vec<SequenceField>, needs_frame: bool) -> Self {
         Self {
             fields,
-            has_expressions,
+            needs_frame,
         }
     }
 
     /// 返回字段列表切片。
     pub fn fields(&self) -> &[SequenceField] {
         &self.fields
-    }
-
-    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
-    pub fn has_context_consumer(&self) -> bool {
-        self.fields.iter().any(|f| f.node.has_context_consumer())
-    }
-
-    /// 返回是否含表达式。
-    pub fn has_expressions(&self) -> bool {
-        self.has_expressions
     }
 }
 
@@ -144,7 +134,7 @@ impl SequenceNode {
     pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
         let Self {
             fields,
-            has_expressions: _,
+            needs_frame: _,
         } = self;
         for field in fields {
             field.visit_py(visit)?;
@@ -169,7 +159,7 @@ impl Construct for SequenceNode {
         // 旧语义：本层自建槽位环境。
         let no_frame = !ctx.has_frame();
         let mut child_ctx = ctx.push_locals(py).map_err(invariant)?;
-        if no_frame && self.has_expressions {
+        if no_frame && self.needs_frame {
             child_ctx.init_expr_values(self.fields.len());
         }
 
@@ -219,7 +209,7 @@ impl Construct for SequenceNode {
         // 旧语义：本层自建槽位环境。
         let no_frame = !ctx.has_frame();
         let mut child_ctx = ctx.push_locals(py).map_err(invariant)?;
-        if no_frame && self.has_expressions {
+        if no_frame && self.needs_frame {
             child_ctx.init_expr_values(self.fields.len());
         }
 
@@ -351,11 +341,21 @@ mod tests {
         Node::FormatField(FormatFieldNode::new(fmt))
     }
 
+    fn instance_kind() -> ValueKind {
+        ValueKind::Instance {
+            expr_derived: false,
+        }
+    }
+
+    fn conditional_kind() -> ValueKind {
+        ValueKind::Conditional
+    }
+
     /// 构造 Sequence(Byte, Byte) 测试 fixture。
-    fn make_simple_sequence(py: Python<'_>) -> SequenceNode {
+    fn make_simple_sequence(_py: Python<'_>) -> SequenceNode {
         let fields = vec![
-            SequenceField::new_anonymous(py, fmt_node(PythonFormat::UnsignedInt8Big)),
-            SequenceField::new_anonymous(py, fmt_node(PythonFormat::UnsignedInt8Big)),
+            SequenceField::new_anonymous(fmt_node(PythonFormat::UnsignedInt8Big), instance_kind()),
+            SequenceField::new_anonymous(fmt_node(PythonFormat::UnsignedInt8Big), instance_kind()),
         ];
         SequenceNode::new(fields, false)
     }
@@ -453,16 +453,19 @@ mod tests {
     #[test]
     fn build_with_named_field_writes_context() {
         // Sequence("count"/Byte, Byte).build([3, 99])
-        // 这里第二个字段用 Bytes(count) 表达式会触发 has_expressions=true，
+        // 这里第二个字段用 Bytes(count) 表达式会触发 uses_expr=true，
         // 但简化测试仅验证命名字段不破坏 build 流程。
         with_py(|py| {
             let fields = vec![
                 SequenceField::new_named(
-                    py,
                     FieldName::new(py, "count"),
                     fmt_node(PythonFormat::UnsignedInt8Big),
+                    instance_kind(),
                 ),
-                SequenceField::new_anonymous(py, fmt_node(PythonFormat::UnsignedInt8Big)),
+                SequenceField::new_anonymous(
+                    fmt_node(PythonFormat::UnsignedInt8Big),
+                    instance_kind(),
+                ),
             ];
             let node = SequenceNode::new(fields, false);
             let obj = py.eval_bound("[3, 99]", None, None).expect("list");
@@ -523,11 +526,11 @@ mod tests {
         with_py(|py| {
             let fields = vec![
                 SequenceField::new_named(
-                    py,
                     FieldName::new(py, "x"),
                     fmt_node(PythonFormat::UnsignedInt8Big),
+                    instance_kind(),
                 ),
-                SequenceField::new_anonymous(py, switch_pass_node()),
+                SequenceField::new_anonymous(switch_pass_node(), conditional_kind()),
             ];
             let node = SequenceNode::new(fields, false);
             let obj = py.eval_bound("[0, None]", None, None).expect("list");
@@ -546,11 +549,11 @@ mod tests {
         with_py(|py| {
             let fields = vec![
                 SequenceField::new_named(
-                    py,
                     FieldName::new(py, "x"),
                     fmt_node(PythonFormat::UnsignedInt8Big),
+                    instance_kind(),
                 ),
-                SequenceField::new_anonymous(py, switch_pass_node()),
+                SequenceField::new_anonymous(switch_pass_node(), conditional_kind()),
             ];
             let node = SequenceNode::new(fields, false);
             let obj = py.eval_bound("[0]", None, None).expect("list");
@@ -570,11 +573,11 @@ mod tests {
         with_py(|py| {
             let fields = vec![
                 SequenceField::new_named(
-                    py,
                     FieldName::new(py, "x"),
                     fmt_node(PythonFormat::UnsignedInt8Big),
+                    instance_kind(),
                 ),
-                SequenceField::new_anonymous(py, if_gt_zero_node()),
+                SequenceField::new_anonymous(if_gt_zero_node(), conditional_kind()),
             ];
             let node = SequenceNode::new(fields, true);
 
@@ -608,11 +611,11 @@ mod tests {
         with_py(|py| {
             let fields = vec![
                 SequenceField::new_named(
-                    py,
                     FieldName::new(py, "x"),
                     fmt_node(PythonFormat::UnsignedInt8Big),
+                    instance_kind(),
                 ),
-                SequenceField::new_anonymous(py, if_gt_zero_node()),
+                SequenceField::new_anonymous(if_gt_zero_node(), conditional_kind()),
             ];
             let node = SequenceNode::new(fields, true);
 

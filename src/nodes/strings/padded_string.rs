@@ -85,16 +85,6 @@ impl PaddedStringNode {
         &self.pad
     }
 
-    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
-    pub fn has_context_consumer(&self) -> bool {
-        matches!(self.length, BytesLength::Expr(_))
-    }
-
-    /// has_expressions：Expr 长度时返回 true（StructNode 编译期检查用）。
-    pub fn has_expressions(&self) -> bool {
-        matches!(self.length, BytesLength::Expr(_))
-    }
-
     /// 求值 length（parse/build 共用）。负数表达式返回 FieldLength 错误。
     fn eval_length(
         &self,
@@ -239,20 +229,12 @@ mod tests {
         let node = PaddedStringNode::new(BytesLength::Const(10), Encoding::Utf8);
         assert_eq!(node.encoding(), Encoding::Utf8);
         assert_eq!(node.pad(), b"\x00");
-        assert!(!node.has_expressions());
     }
 
     #[test]
     fn new_const_sets_default_pad_for_utf16() {
         let node = PaddedStringNode::new(BytesLength::Const(10), Encoding::Utf16Le);
         assert_eq!(node.pad(), b"\x00\x00");
-    }
-
-    #[test]
-    fn new_expr_has_expressions() {
-        let prog = ExprProgram::new(vec![ExprOp::Const(5)]);
-        let node = PaddedStringNode::new(BytesLength::Expr(prog), Encoding::Utf8);
-        assert!(node.has_expressions());
     }
 
     // ======================================================================

@@ -305,7 +305,7 @@ def BytesInteger(length, signed=False, swapped=False):
 # BitsInteger / Bit / Nibble / Octet 纯 Python 描述符
 #
 # 这些描述符是纯 Python 类（不需要 Rust pyclass），通过 type name 识别。
-# compile_schema 的 build_node_from_descriptor 通过 ``type(desc).__name__``
+# compile_schema 的 build_node_with_meta 通过 ``type(desc).__name__``
 # 匹配到 "BitsIntegerDescriptor" 字符串，构建对应的 ``Node::BitsInteger``。
 # （详见 compile.rs 的 build_bits_integer_node）
 #
@@ -1302,7 +1302,7 @@ def RepeatUntil(terminator, subcon, discard=False):
 # VarInt / ZigZag 描述符
 #
 # 这些描述符是纯 Python 类（不需要 Rust pyclass），通过 type name 识别。
-# compile.rs 的 build_node_from_descriptor 通过 ``type(desc).__name__``
+# compile.rs 的 build_node_with_meta 通过 ``type(desc).__name__``
 # 匹配到 "VarIntDescriptor" / "ZigZagDescriptor" 字符串，构建对应的 Node 变体。
 #
 # VarInt: LEB128 无符号变长整数（Google Protocol Buffers 编码）。
@@ -1398,7 +1398,7 @@ except NameError:  # pragma: no cover - 仅在扩展未构建时触发
 # Strings 描述符（6 个）
 #
 # 这些描述符是纯 Python 类（不需要 Rust pyclass），通过 type name 识别。
-# compile.rs 的 build_node_from_descriptor 通过 ``type(desc).__name__``
+# compile.rs 的 build_node_with_meta 通过 ``type(desc).__name__``
 # 匹配到 "CStringDescriptor" / "GreedyStringDescriptor" / ... 字符串，
 # 构建对应的 Node 变体（详见 compile.rs 对应分支）。
 #
@@ -1834,7 +1834,7 @@ def NullStripped(subcon, pad=b"\x00"):
 # 内置 Adapter 描述符（Subconstruct / Peek / RawCopy / Rebuild / Pass）
 #
 # 这些描述符是纯 Python 类（不需要 Rust pyclass），通过 type name 识别。
-# compile_schema 的 build_node_from_descriptor 通过 ``type(desc).__name__``
+# compile_schema 的 build_node_with_meta 通过 ``type(desc).__name__``
 # 匹配到对应的 Node 变体（详见 compile.rs 对应分支）。
 #
 # 双层分工：
@@ -2099,7 +2099,7 @@ Pass = PassDescriptor()
 # Streams 描述符（Seek / Pointer / Prefixed）
 #
 # 这些描述符是纯 Python 类（不需要 Rust pyclass），通过 type name 识别。
-# compile.rs 的 build_node_from_descriptor 通过 ``type(desc).__name__``
+# compile.rs 的 build_node_with_meta 通过 ``type(desc).__name__``
 # 匹配到 "SeekDescriptor" / "PointerDescriptor" / "PrefixedDescriptor" 字符串，
 # 构建对应的 Node 变体（详见 compile.rs 对应分支）。
 #
@@ -2375,7 +2375,7 @@ def Prefixed(lengthfield, subcon, includelength=False):
 # Const / Default / Check 描述符
 #
 # 这些描述符是纯 Python 类（不需要 Rust pyclass），通过 type name 识别。
-# compile.rs 的 build_node_from_descriptor 通过 ``type(desc).__name__``
+# compile.rs 的 build_node_with_meta 通过 ``type(desc).__name__``
 # 匹配到 "ConstDescriptor" / "DefaultDescriptor" / "CheckDescriptor" 字符串，
 # 构建对应的 Node 变体（详见 compile.rs 对应分支）。
 #

@@ -55,7 +55,7 @@ use super::{Construct, PyTraverseError, PyVisit};
 /// # 支持范围
 ///
 /// 仅支持常量 length（编译期校验）。表达式 length 由编译管线在
-/// `build_node_from_descriptor` 中拒绝（返回 `Compilation` 错误）。
+/// `build_node_with_meta` 中拒绝（返回 `Compilation` 错误）。
 #[derive(Debug, Clone, Copy)]
 pub struct PaddingNode {
     /// 字节长度。

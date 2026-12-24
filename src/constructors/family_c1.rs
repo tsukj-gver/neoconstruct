@@ -18,11 +18,9 @@ use crate::nodes::Node;
 use super::{BuiltNode, Compiler, DescriptorInput, NodeMeta};
 
 fn instance_meta() -> NodeMeta {
-    NodeMeta {
-        value: ValueKind::Instance {
-            expr_derived: false,
-        },
-    }
+    NodeMeta::from(ValueKind::Instance {
+        expr_derived: false,
+    })
 }
 
 /// `primitive.greedy_bytes`：无参数（读到流结束）。
@@ -129,7 +127,7 @@ pub fn build_pascal_string(
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
     let lf_desc = super::pilot::required_attr(c, i.desc, "PascalStringDescriptor", "lengthfield")?;
-    let lengthfield_node = (c.compile_child)(c, &lf_desc, false)?;
+    let lengthfield_node = (c.compile_child)(c, &lf_desc, false)?.node;
     let encoding = parse_encoding_attr(i.desc, c.field_index)?;
     Ok(BuiltNode {
         node: Node::PascalString(crate::nodes::strings::PascalStringNode::new(
@@ -146,7 +144,7 @@ pub fn build_null_terminated(
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
     let inner_desc = super::pilot::required_attr(c, i.desc, "NullTerminatedDescriptor", "subcon")?;
-    let inner_node = (c.compile_child)(c, &inner_desc, false)?;
+    let inner_node = (c.compile_child)(c, &inner_desc, false)?.node;
     let node = build_null_terminated_node_with(c.py, i.desc, c.field_index, inner_node)?;
     Ok(BuiltNode {
         node: Node::NullTerminated(node),
@@ -160,7 +158,7 @@ pub fn build_null_stripped(
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
     let inner_desc = super::pilot::required_attr(c, i.desc, "NullStrippedDescriptor", "subcon")?;
-    let inner_node = (c.compile_child)(c, &inner_desc, false)?;
+    let inner_node = (c.compile_child)(c, &inner_desc, false)?.node;
     let node = build_null_stripped_node_with(c.py, i.desc, c.field_index, inner_node)?;
     Ok(BuiltNode {
         node: Node::NullStripped(node),

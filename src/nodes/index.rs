@@ -122,20 +122,7 @@ impl super::Construct for IndexNode {
     }
 }
 
-impl IndexNode {
-    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
-    pub fn has_context_consumer(&self) -> bool {
-        false
-    }
-
-    /// has_expressions 判断。
-    ///
-    /// IndexNode 仅读 `ctx._index`（不走 ExprProgram），不引用 Struct 字段。
-    /// 返回 `false`——不需要触发 StructNode 的 init_expr_values 路径。
-    pub fn has_expressions(&self) -> bool {
-        false
-    }
-}
+impl IndexNode {}
 
 // ---------------------------------------------------------------------------
 // 单元测试
@@ -173,12 +160,6 @@ mod tests {
     #[test]
     fn default_creates_index_node() {
         let _node = IndexNode;
-    }
-
-    #[test]
-    fn has_expressions_returns_false() {
-        let node = IndexNode::new();
-        assert!(!node.has_expressions());
     }
 
     // ======================================================================

@@ -21,6 +21,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 use pyo3::IntoPy;
 
+use crate::compile::sites::ClaimedSite;
 use crate::nodes::struct_node::ValueKind;
 use crate::nodes::Node;
 
@@ -32,11 +33,67 @@ pub use spec::{
     LoopSlot, ParamKind, ParamSpec,
 };
 
-/// 节点元数据：完整承载值策略（`ValueKind` 含载荷；builder 返回类型强制每个 builder 给出）。
-/// 由族 builder 填充并替代 `ValueKind::classify` 调用点。
+/// 节点元数据：值策略 + 本节点自身的表达式/帧需求 + 直接认领站点 + 子节点聚合标志。
 #[derive(Debug)]
 pub struct NodeMeta {
     pub value: ValueKind,
+    /// 本节点自身运行期需要 owned 槽位值（Computed/Rebuild/Default/Check/Checksum、
+    /// Probe(into)）。
+    pub self_uses_expr: bool,
+    /// 本节点自身需要 EnvFrame 而不依赖表达式槽位（Probe、Adapter context 快照、
+    /// Checksum ContextBytes）。
+    pub self_needs_frame: bool,
+    /// 本 builder 直接认领的站点（不含子 builder 的）。
+    pub sites: Vec<ClaimedSite>,
+    /// 子 builder 的 `uses_expr()` 聚合。
+    pub child_uses_expr: bool,
+    /// 子 builder 的 `needs_frame()` 聚合。
+    pub child_needs_frame: bool,
+}
+
+impl From<ValueKind> for NodeMeta {
+    fn from(value: ValueKind) -> Self {
+        Self {
+            value,
+            self_uses_expr: false,
+            self_needs_frame: false,
+            sites: Vec::new(),
+            child_uses_expr: false,
+            child_needs_frame: false,
+        }
+    }
+}
+
+impl NodeMeta {
+    /// 本节点自身需要 owned 槽位值。
+    pub fn with_self_uses_expr(mut self) -> Self {
+        self.self_uses_expr = true;
+        self
+    }
+
+    /// 本节点自身需要 EnvFrame。
+    pub fn with_self_needs_frame(mut self) -> Self {
+        self.self_needs_frame = true;
+        self
+    }
+
+    /// 本节点及其子树是否需要表达式槽位值。
+    pub fn uses_expr(&self) -> bool {
+        self.self_uses_expr || self.sites.iter().any(|s| s.is_expr) || self.child_uses_expr
+    }
+
+    /// 本节点及其子树是否需要 EnvFrame（表达式槽位或按名/整体读取 context）。
+    pub fn needs_frame(&self) -> bool {
+        self.uses_expr() || self.self_needs_frame || self.child_needs_frame
+    }
+}
+
+/// 一个 builder 的直接认领帧与子节点标志聚合；builder 入口 push、返回时 pop 写入 `NodeMeta`。
+#[derive(Debug, Default)]
+pub struct BuilderFrame {
+    pub sites: Vec<ClaimedSite>,
+    pub child_uses_expr: bool,
+    pub child_needs_frame: bool,
 }
 
 /// builder 产出：节点 + 元数据。
@@ -49,15 +106,7 @@ pub struct BuiltNode {
 /// 子槽位递归编译回调：沿用当前字段的 field_index 与 field_names；`bitwise` 由
 /// builder 显式给出（位域包装器传 `c.bitwise`，Array 保持 `false`）。
 pub type CompileChildFn =
-    for<'b> fn(&mut Compiler<'_>, &'b Bound<'b, PyAny>, bool) -> Result<Node, ConstructError>;
-
-/// 子槽位递归编译并返回 `(Node, ValueKind)`（值策略单一源；需要传播内层策略的 builder 使用）。
-pub type CompileChildMetaFn =
-    for<'b> fn(
-        &mut Compiler<'_>,
-        &'b Bound<'b, PyAny>,
-        bool,
-    ) -> Result<(Node, crate::nodes::struct_node::ValueKind), ConstructError>;
+    for<'b> fn(&mut Compiler<'_>, &'b Bound<'b, PyAny>, bool) -> Result<BuiltNode, ConstructError>;
 
 // 测试专用注册表 overlay 的编译期接线（AC-DESC-11）：`with_overlay` 作用域内，所有
 // `lookup_with` / `Compiler.overlay` 看见该 overlay；生产路径恒 `None`（无 mutable registry）。
@@ -89,7 +138,8 @@ pub struct Compiler<'a> {
     pub field_names: &'a [String],
     pub bitwise: bool,
     pub compile_child: CompileChildFn,
-    pub compile_child_meta: CompileChildMetaFn,
+    /// 当前 builder 的元数据帧栈（builder 入口 push、返回时 pop）。
+    pub meta_stack: Vec<BuilderFrame>,
 }
 
 /// builder 输入：描述符对象引用（按 spec 的 params/children 读取属性）。

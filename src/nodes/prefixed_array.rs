@@ -92,17 +92,6 @@ impl PrefixedArrayNode {
     pub fn inner(&self) -> &crate::nodes::Node {
         &self.inner
     }
-
-    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
-    pub fn has_context_consumer(&self) -> bool {
-        self.countfield.has_context_consumer() || self.inner.has_context_consumer()
-    }
-
-    /// has_expressions 判断。
-    /// countfield 与 inner 任一含表达式即返回 true。
-    pub fn has_expressions(&self) -> bool {
-        self.countfield.has_expressions() || self.inner.has_expressions()
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -317,12 +306,6 @@ mod tests {
             node.countfield(),
             crate::nodes::Node::FormatField(_)
         ));
-    }
-
-    #[test]
-    fn has_expressions_no_expr_returns_false() {
-        let node = PrefixedArrayNode::new(byte_node(), byte_node());
-        assert!(!node.has_expressions());
     }
 
     // ======================================================================
@@ -738,7 +721,9 @@ mod tests {
                 name: FieldName::new(py, "x"),
                 node: byte_node(),
                 mode: FieldMode::Rw,
-                kind: ValueKind::classify(py, &byte_node(), false),
+                kind: ValueKind::Instance {
+                    expr_derived: false,
+                },
             }];
             let cls = py
                 .eval_bound("type('Item', (), {})", None, None)

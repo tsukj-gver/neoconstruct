@@ -26,17 +26,13 @@ use super::pilot::required_attr;
 use super::{BuiltNode, Compiler, DescriptorInput, NodeMeta};
 
 fn instance() -> NodeMeta {
-    NodeMeta {
-        value: ValueKind::Instance {
-            expr_derived: false,
-        },
-    }
+    NodeMeta::from(ValueKind::Instance {
+        expr_derived: false,
+    })
 }
 
 fn control() -> NodeMeta {
-    NodeMeta {
-        value: ValueKind::Control,
-    }
+    NodeMeta::from(ValueKind::Control)
 }
 
 /// `arrays.greedy_range`：subcon 子槽位 + discard（静态可选，默认 false）。
@@ -45,7 +41,7 @@ pub fn build_greedy_range(
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
     let subcon_desc = required_attr(c, i.desc, "GreedyRangeDescriptor", "subcon")?;
-    let inner_node = (c.compile_child)(c, &subcon_desc, false)?;
+    let inner_node = (c.compile_child)(c, &subcon_desc, false)?.node;
     // 2. discard 标志（默认 false）。
     let discard: bool = i
         .desc
@@ -64,9 +60,9 @@ pub fn build_prefixed_array(
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
     let countfield_desc = required_attr(c, i.desc, "PrefixedArrayDescriptor", "countfield")?;
-    let countfield_node = (c.compile_child)(c, &countfield_desc, false)?;
+    let countfield_node = (c.compile_child)(c, &countfield_desc, false)?.node;
     let subcon_desc = required_attr(c, i.desc, "PrefixedArrayDescriptor", "subcon")?;
-    let inner_node = (c.compile_child)(c, &subcon_desc, false)?;
+    let inner_node = (c.compile_child)(c, &subcon_desc, false)?.node;
     Ok(BuiltNode {
         node: Node::PrefixedArray(PrefixedArrayNode::new(countfield_node, inner_node)),
         meta: instance(),
@@ -80,9 +76,7 @@ pub fn build_index(
 ) -> Result<BuiltNode, ConstructError> {
     Ok(BuiltNode {
         node: Node::Index(crate::nodes::index::IndexNode::new()),
-        meta: NodeMeta {
-            value: ValueKind::Index,
-        },
+        meta: NodeMeta::from(ValueKind::Index),
     })
 }
 
@@ -108,7 +102,7 @@ pub fn build_repeat_until(
     let py = c.py;
     let field_index = c.field_index;
     let subcon_desc = required_attr(c, i.desc, "RepeatUntilDescriptor", "subcon")?;
-    let inner_node = (c.compile_child)(c, &subcon_desc, false)?;
+    let inner_node = (c.compile_child)(c, &subcon_desc, false)?.node;
 
     // 绑定元数据（terminator/element_field_idx/index_field_indices）由该 RepeatUntil 自身的 `_expr_params`
     // 提供（Python `set_compiled_expr_params` 注入）：同字段多个 RU / Sequence / 嵌套时各循环互不串扰。
@@ -353,7 +347,7 @@ pub fn build_pointer(
         Err(_) => false,
     };
     let subcon_desc = required_attr(c, i.desc, "PointerDescriptor", "subcon")?;
-    let subcon_node = (c.compile_child)(c, &subcon_desc, false)?;
+    let subcon_node = (c.compile_child)(c, &subcon_desc, false)?.node;
     // stream 参数非 None → 编译期拒绝（已知限制：换流不支持）。
     if let Ok(stream_attr) = i.desc.getattr("stream") {
         if !stream_attr.is_none() {
@@ -379,9 +373,9 @@ pub fn build_prefixed(
 ) -> Result<BuiltNode, ConstructError> {
     let field_index = c.field_index;
     let lengthfield_desc = required_attr(c, i.desc, "PrefixedDescriptor", "lengthfield")?;
-    let lengthfield_node = (c.compile_child)(c, &lengthfield_desc, false)?;
+    let lengthfield_node = (c.compile_child)(c, &lengthfield_desc, false)?.node;
     let subcon_desc = required_attr(c, i.desc, "PrefixedDescriptor", "subcon")?;
-    let subcon_node = (c.compile_child)(c, &subcon_desc, false)?;
+    let subcon_node = (c.compile_child)(c, &subcon_desc, false)?.node;
     let includelength: bool = match i.desc.getattr("includelength") {
         Ok(v) => compile_bool(&v).map_err(|_| ConstructError::Compilation {
             message: format!(

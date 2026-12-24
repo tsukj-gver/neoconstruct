@@ -94,16 +94,6 @@ impl SelectNode {
     pub fn subcons(&self) -> &[Node] {
         &self.subcons
     }
-
-    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
-    pub fn has_context_consumer(&self) -> bool {
-        self.subcons.iter().any(|s| s.has_context_consumer())
-    }
-
-    /// has_expressions：递归检查任一 subcon 子树（与 Bitwise/Transform 同模式）。
-    pub fn has_expressions(&self) -> bool {
-        self.subcons.iter().any(|s| s.has_expressions())
-    }
 }
 
 /// `Select` 终止错误（全部候选以 DataMismatch 失败时产生）：只有 base message 与 path。
@@ -247,18 +237,6 @@ mod tests {
         // 空 Select 允许构造（parse/build 时立即抛 SelectError）。
         let node = SelectNode::new(vec![]);
         assert_eq!(node.subcons().len(), 0);
-    }
-
-    #[test]
-    fn has_expressions_depends_on_children() {
-        // 普通节点：false
-        let node = SelectNode::new(vec![fmt_node(PythonFormat::UnsignedInt8Big)]);
-        assert!(!node.has_expressions());
-        // Bytes 表达式长度 → true（has_expressions 递归）
-        // BytesNode::new_expr 需要 ExprProgram；用 Computed 等同模式验证递归即可。
-        // 这里仅用 Bytes(const) 验证 false 路径。
-        let node2 = SelectNode::new(vec![Node::Bytes(BytesNode::new_const(2))]);
-        assert!(!node2.has_expressions());
     }
 
     // ======================================================================

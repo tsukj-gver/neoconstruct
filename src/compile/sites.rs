@@ -7,14 +7,14 @@
 //!   对每个程序执行 [`load_site_program`]（编译期拒绝非法 op/空/超栈/类型错误）。
 //! - 新 op（`GetLocal`/`GetField`/`GetLoop`/`ToBool`）在此做加载与类型走查；运行期已接入求值。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::nodes::{PyTraverseError, PyVisit};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 
-use crate::constructors::spec::{ChildShape, ExprTypeRef, ParamKind};
+use crate::constructors::spec::{ChildShape, ConstructorSpec, ExprTypeRef, ParamKind};
 use crate::constructors::{id_of_type, lookup_with, ConstructorId};
 use crate::error::ConstructError;
 use crate::expr::op_table::{walk_types, TypeEnv};
@@ -56,8 +56,28 @@ pub struct RequiredSite {
     pub ty: SiteType,
 }
 
+/// 一个由 builder 直接认领的站点。
+///
+/// `is_expr` 为真 ⇔ 该站点有表达式程序（`by_desc` 命中）；Static/StaticBool 无程序 → false。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ClaimedSite {
+    pub key: SiteKey,
+    pub is_expr: bool,
+}
+
+/// 必需站点目录项：`RequiredSite` + 消费描述符对象身份（认领时按实例匹配）。
+#[derive(Debug, Clone, Copy)]
+struct CatalogEntry {
+    req: RequiredSite,
+    consumer_ptr: usize,
+}
+
 fn compilation(msg: String) -> ConstructError {
     ConstructError::Compilation { message: msg }
+}
+
+fn invariant(msg: String) -> ConstructError {
+    ConstructError::Invariant { message: msg }
 }
 
 /// 每字段站点表。
@@ -69,6 +89,14 @@ pub struct SiteTable {
     by_desc: HashMap<(usize, String), ExprProgram>,
     /// 按消费描述符身份 + site_id 的站点要求（局部名类型走查：要求类型 + 错误标签）。
     by_desc_req: HashMap<(usize, String), RequiredSite>,
+    /// 有表达式程序的 `(consumer_ptr, site_id)` 集合（认领时无分配查询 `is_expr`）。
+    expr_keys: HashSet<(usize, &'static str)>,
+    /// 按声明顺序（spec 前序）的必需站点目录，含静态站点；认领与 finish_field 校验的唯一顺序源。
+    catalog: Vec<CatalogEntry>,
+    /// 已认领的 key 集合（重复 / 伪造认领校验）。
+    claimed: HashSet<SiteKey>,
+    /// 按认领顺序拼接的站点（根 builder 先于其子 builder）；FieldSummary/PlanSummary 复用它。
+    claimed_log: Vec<ClaimedSite>,
     /// 本字段站点程序中出现的局部名（去重，首次出现顺序 = `GetLocal(i)` 下标）。
     pub local_names: Vec<String>,
 }
@@ -94,6 +122,89 @@ impl SiteTable {
             check_program_types_for(&req, prog.ops(), field_index)?;
         }
         Ok(())
+    }
+
+    /// 认领一个 builder 描述符实例的直接站点（按该构造器 `expr_sites` 的声明顺序取目录中
+    /// 对应该实例的下一个未认领项）。同一实例复用多次时，每次 builder 调用依次认领一个 occurrence。
+    fn claim_direct(
+        &mut self,
+        consumer_ptr: usize,
+        spec: &ConstructorSpec,
+    ) -> Result<Vec<ClaimedSite>, ConstructError> {
+        let mut claimed = Vec::new();
+        for site in spec.expr_sites {
+            let found = self.catalog.iter().position(|e| {
+                e.consumer_ptr == consumer_ptr
+                    && e.req.site_id == site.site_id
+                    && e.req.key.consumer == spec.id
+                    && !self.claimed.contains(&e.req.key)
+            });
+            let Some(entry) = found.map(|i| self.catalog[i]) else {
+                return Err(invariant(format!(
+                    "no unclaimed catalog site for consumer '{}' site '{}' (field {})",
+                    spec.id.0, site.site_id, self.field
+                )));
+            };
+            let is_expr = self.expr_keys.contains(&(consumer_ptr, site.site_id));
+            let claim = ClaimedSite {
+                key: entry.req.key,
+                is_expr,
+            };
+            self.claimed.insert(entry.req.key);
+            self.claimed_log.push(claim);
+            claimed.push(claim);
+        }
+        Ok(claimed)
+    }
+
+    /// 双向校验：声称 key 必须全部在必需目录中、不得重复，且目录中不能有未认领项。
+    pub fn validate_claims(&self, claimed: &[ClaimedSite]) -> Result<(), ConstructError> {
+        let required: HashMap<SiteKey, (usize, &'static str)> = self
+            .catalog
+            .iter()
+            .map(|e| (e.req.key, (e.consumer_ptr, e.req.site_id)))
+            .collect();
+        let mut seen: HashSet<SiteKey> = HashSet::with_capacity(claimed.len());
+        for site in claimed {
+            let Some(&(consumer_ptr, site_id)) = required.get(&site.key) else {
+                return Err(invariant(format!(
+                    "claimed site is not required in this field: {}",
+                    site.key
+                )));
+            };
+            let expected_is_expr = self.expr_keys.contains(&(consumer_ptr, site_id));
+            if site.is_expr != expected_is_expr {
+                return Err(invariant(format!(
+                    "claimed site is_expr mismatch: {} (claimed {}, expected {})",
+                    site.key, site.is_expr, expected_is_expr
+                )));
+            }
+            if !seen.insert(site.key) {
+                return Err(invariant(format!("duplicate site claim: {}", site.key)));
+            }
+        }
+        if seen.len() != required.len() {
+            let mut unclaimed: Vec<&SiteKey> =
+                required.keys().filter(|key| !seen.contains(*key)).collect();
+            unclaimed.sort();
+            let list = unclaimed
+                .iter()
+                .map(|k| k.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(compilation(format!("unclaimed site: {}", list)));
+        }
+        Ok(())
+    }
+
+    /// 本字段按认领顺序记录的站点。
+    pub fn claimed_sites(&self) -> &[ClaimedSite] {
+        &self.claimed_log
+    }
+
+    /// 该字段是否有声明的表达式站点（静态布尔声明也算）。
+    pub fn has_sites(&self) -> bool {
+        !self.catalog.is_empty()
     }
 }
 
@@ -264,11 +375,19 @@ pub fn build_site_table(
     wo: &[bool],
 ) -> Result<SiteTable, ConstructError> {
     let pairs = derive_required_sites_with_descs(py, field, root)?;
-    let required: Vec<RequiredSite> = pairs.iter().map(|(r, _)| *r).collect();
-    if required.is_empty() {
-        return Ok(SiteTable::new(field));
-    }
     let mut table = SiteTable::new(field);
+    table.catalog = pairs
+        .iter()
+        .map(|(req, desc)| CatalogEntry {
+            req: *req,
+            consumer_ptr: desc.as_ptr() as usize,
+        })
+        .collect();
+    // 没有任何声明站点的字段（如 BitsInteger/Padding 的表达式长度由 builder 自行拒绝）沿用
+    // 既有口径：不校验收集器多余的站点程序，让 builder 给出其专用错误。
+    if table.catalog.is_empty() {
+        return Ok(table);
+    }
     let _count_guard0 = set_pending_local_count(0);
     // 局部名类型按字段独立：同一字段索引的先前编译记录不得残留。
     LOCAL_TYPES.with(|s| {
@@ -318,6 +437,7 @@ pub fn build_site_table(
             for req in &matches {
                 let prog = load_site_program(req, &ops, field_index, wo, None)?;
                 table.by_desc.insert((cptr, req.site_id.to_string()), prog);
+                table.expr_keys.insert((cptr, req.site_id));
                 table
                     .by_desc_req
                     .insert((cptr, req.site_id.to_string()), *req);
@@ -808,9 +928,46 @@ fn validate_program_locals(
     check_program_types_for(&req, program.ops(), field_index)
 }
 
-/// 字段是否带站点程序（收集器为该字段输出了至少一个表达式站点；等价于"该字段含表达式"）。
-pub fn field_has_site_table(field_index: usize) -> bool {
-    FIELD_SITES.with(|s| s.borrow().get(field_index).is_some_and(Option::is_some))
+/// 当前 builder 认领其描述符实例的直接站点（由 `build_node_by_constructor_id` 在 builder 入口调用）。
+pub fn claim_builder_sites(
+    desc: &Bound<'_, PyAny>,
+    spec: &ConstructorSpec,
+) -> Result<Vec<ClaimedSite>, ConstructError> {
+    let idx = CURRENT_FIELD.with(|c| c.get());
+    if idx == usize::MAX {
+        return Ok(Vec::new());
+    }
+    let ptr = desc.as_ptr() as usize;
+    FIELD_SITES.with(|s| {
+        let mut tables = s.borrow_mut();
+        let Some(table) = tables.get_mut(idx).and_then(Option::as_mut) else {
+            return Ok(Vec::new());
+        };
+        table.claim_direct(ptr, spec)
+    })
+}
+
+/// 字段构建结束：校验认领集合与必需目录双向相等，并返回按认领顺序的站点列表。
+pub fn finish_field_claims(field_index: usize) -> Result<Vec<ClaimedSite>, ConstructError> {
+    FIELD_SITES.with(|s| {
+        let tables = s.borrow();
+        let Some(table) = tables.get(field_index).and_then(Option::as_ref) else {
+            return Ok(Vec::new());
+        };
+        let claimed = table.claimed_sites().to_vec();
+        table.validate_claims(&claimed)?;
+        Ok(claimed)
+    })
+}
+
+/// 字段是否至少有一个表达式程序（收集器为该字段输出了表达式站点）。
+pub fn field_has_expr_program(field_index: usize) -> bool {
+    FIELD_SITES.with(|s| {
+        s.borrow()
+            .get(field_index)
+            .and_then(|t| t.as_ref())
+            .is_some_and(|t| !t.by_desc.is_empty())
+    })
 }
 
 /// 对字段 `field_index` 的全部站点程序做统一重新走查（字段构建完成后调用）。
@@ -1003,5 +1160,54 @@ mod tests {
             .contains("slot must be 0 (Index) or 1 (Element)"));
         assert!(load_site_program(&r, &[ExprOp::GetLoop(1), ExprOp::ToBool], 1, &[], None).is_ok());
         assert_eq!(program_result_type(&[ExprOp::GetLoop(2)]), None);
+    }
+
+    #[test]
+    fn claim_validation_rejects_forged_duplicate_and_unclaimed() {
+        pyo3::prepare_freethreaded_python();
+        Python::with_gil(|py| {
+            let _ = crate::constructors::ensure_type_ids(py);
+            let desc = Py::new(
+                py,
+                crate::descriptors::BytesDescriptor::new(2i64.into_py(py)),
+            )
+            .unwrap()
+            .into_any();
+            let table =
+                build_site_table(py, 0, 0, desc.bind(py), None, &[false]).expect("site table");
+            let key = table.catalog[0].req.key;
+            let good = ClaimedSite {
+                key,
+                is_expr: false,
+            };
+            assert!(table.validate_claims(&[good]).is_ok());
+            let unclaimed = table.validate_claims(&[]).unwrap_err();
+            assert!(
+                unclaimed.to_string().contains("unclaimed site"),
+                "{}",
+                unclaimed
+            );
+            let forged = ClaimedSite {
+                key: SiteKey {
+                    field: 0,
+                    consumer: ConstructorId("a.x"),
+                    param: "p",
+                    ordinal: 0,
+                },
+                is_expr: false,
+            };
+            assert!(matches!(
+                table.validate_claims(&[forged]),
+                Err(ConstructError::Invariant { .. })
+            ));
+            assert!(matches!(
+                table.validate_claims(&[good, good]),
+                Err(ConstructError::Invariant { .. })
+            ));
+            let wrong_flag = ClaimedSite { key, is_expr: true };
+            let err = table.validate_claims(&[wrong_flag]).unwrap_err();
+            assert!(matches!(err, ConstructError::Invariant { .. }));
+            assert!(err.to_string().contains("is_expr mismatch"));
+        });
     }
 }

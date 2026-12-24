@@ -128,16 +128,6 @@ impl ArrayNode {
         }
         Ok(count_i64 as usize)
     }
-
-    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
-    pub fn has_context_consumer(&self) -> bool {
-        self.inner.has_context_consumer() || self.count.is_expr()
-    }
-
-    /// has_expressions 判断。
-    pub fn has_expressions(&self) -> bool {
-        self.inner.has_expressions() || self.count.is_expr()
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -354,20 +344,6 @@ mod tests {
         assert!(node.count().is_expr());
     }
 
-    #[test]
-    fn has_expressions_const_returns_inner_value() {
-        // 内部无表达式 + 常量 count → false
-        let node = ArrayNode::new(byte_node(), CountSource::Const(5), false);
-        assert!(!node.has_expressions());
-    }
-
-    #[test]
-    fn has_expressions_expr_count_returns_true() {
-        let prog = ExprProgram::new(vec![ExprOp::GetInt(0)]);
-        let node = ArrayNode::new(byte_node(), CountSource::Expr(prog), false);
-        assert!(node.has_expressions());
-    }
-
     // ======================================================================
     // parse：Const 路径
     // ======================================================================
@@ -547,7 +523,9 @@ mod tests {
                 name: FieldName::new(py, "x"),
                 node: byte_node(),
                 mode: FieldMode::Rw,
-                kind: ValueKind::classify(py, &byte_node(), false),
+                kind: ValueKind::Instance {
+                    expr_derived: false,
+                },
             }];
             let cls = py
                 .eval_bound("type('Item', (), {})", None, None)
@@ -594,7 +572,9 @@ mod tests {
                 name: FieldName::new(py, "x"),
                 node: byte_node(),
                 mode: FieldMode::Rw,
-                kind: ValueKind::classify(py, &byte_node(), false),
+                kind: ValueKind::Instance {
+                    expr_derived: false,
+                },
             }];
             let cls = py
                 .eval_bound("type('Item', (), {})", None, None)

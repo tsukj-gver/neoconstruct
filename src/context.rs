@@ -20,7 +20,7 @@
 //! `expr_values_overflow: Vec<Option<Py<PyAny>>>`。字段数不再被静默截断。
 //!
 //! `expr_values_len == 0` 表示未初始化（无表达式的 Struct 或 placeholder），
-//! 仅 `has_expressions=true` 的 Struct 通过 [`Context::init_expr_values`] 初始化。
+//! 仅 `uses_expr=true` 的 Struct 通过 [`Context::init_expr_values`] 初始化。
 //! `init_expr_values` / [`Context::inject_fields`] / [`Context::take_fields`] 都会
 //! 清空旧的 owned 槽位。
 
@@ -61,7 +61,7 @@ const SINK_SCOPE_ID: ScopeId = 0;
 ///
 /// `expr_values` 槽位采用**混合存储**：前 [`MAX_INLINE_FIELDS`] 个位于栈分配的内联
 /// 数组（零堆分配，热路径），更多字段索引走 `expr_values_overflow`（仅 >16 字段的
-/// Struct 才堆分配）。`expr_values_len == 0` 表示未初始化。仅 `has_expressions=true`
+/// Struct 才堆分配）。`expr_values_len == 0` 表示未初始化。仅 `uses_expr=true`
 /// 的 Struct 通过 [`Context::init_expr_values`] 初始化；无表达式的 Struct（placeholder）
 /// 保持 `len == 0`，零额外开销。
 ///
@@ -72,7 +72,7 @@ pub struct Context<'py> {
     /// 当前层字段字典（`PyDict` 引用），按需创建。
     ///
     /// parse 时存入已解析字段；build 时存入从对象读取的字段值。
-    /// 同时充当 instance dict（has_expressions 路径）。
+    /// 同时充当 instance dict（uses_expr 路径）。
     /// `None` 表示占位 context（不分配 `PyDict`）。
     fields: Option<Bound<'py, PyDict>>,
 
@@ -474,7 +474,7 @@ impl<'py> Context<'py> {
 
     /// 初始化 expr_values 缓冲区（清空旧槽并预分配 n 个 None 槽位）。
     ///
-    /// 在 StructNode.parse/build 的 `has_expressions` 分支入口调用一次，
+    /// 在 StructNode.parse/build 的 `uses_expr` 分支入口调用一次，
     /// 在遍历字段之前。槽位数 = 当前 StructNode 的字段数（**不再截断**：前
     /// [`MAX_INLINE_FIELDS`] 个内联，超出部分放进 `expr_values_overflow`）。
     ///
@@ -484,7 +484,7 @@ impl<'py> Context<'py> {
     /// 不引用 WO 字段）。
     ///
     /// 对占位 context（`fields = None`）安全：仅设置 len，不影响功能
-    /// （无表达式的 Struct 不调用此方法，由编译期 `has_expressions` 标志保证）。
+    /// （无表达式的 Struct 不调用此方法，由编译期 `uses_expr` 标志保证）。
     ///
     /// 继承表达式环境的子 context（`inherit_expr == true`）忽略此调用：其槽位
     /// 是父环境的快照副本，长度与内容由父环境决定。
@@ -580,7 +580,7 @@ impl<'py> Context<'py> {
     /// 不存在同时借用 ctx 的情况。
     ///
     /// 对占位 context（`fields = None`）或未初始化 expr_values（`len == 0`）
-    /// 为无操作（has_expressions=false 的 Struct 不调用此方法）。
+    /// 为无操作（uses_expr=false 的 Struct 不调用此方法）。
     ///
     /// # 错误
     ///
@@ -626,7 +626,7 @@ impl<'py> Context<'py> {
     ///
     /// # 适用范围
     ///
-    /// 仅 StructNode.parse 的 has_expressions 路径使用（热路径）。
+    /// 仅 StructNode.parse 的 uses_expr 路径使用（热路径）。
     /// 其他节点不在主瓶颈上，继续使用 [`Context::set_field_at`]。
     ///
     /// # 错误
@@ -980,7 +980,7 @@ impl<'py> Context<'py> {
     /// **同时清空全部 owned 表达式槽位**（Drop → DECREF）：dict 已移交调用方，
     /// 旧快照不属于任何仍有效的求值环境；清理后 get_int_at 返回 ExprContext。
     ///
-    /// 用于 build 方向（has_expressions=true 时仍需要独立 dict 作为表达式存储）。
+    /// 用于 build 方向（uses_expr=true 时仍需要独立 dict 作为表达式存储）。
     /// parse 方向使用 [`Context::inject_fields`]（不经过此方法）。
     #[inline]
     pub fn take_fields(&mut self) -> Option<Bound<'py, PyDict>> {
@@ -1499,7 +1499,7 @@ mod tests {
 
     #[test]
     fn inject_fields_then_set_field_at_works() {
-        // inject_fields 后 set_field_at 正常工作（模拟 has_expressions=true parse 路径）。
+        // inject_fields 后 set_field_at 正常工作（模拟 uses_expr=true parse 路径）。
         with_python(|py| {
             let mut ctx = Context::placeholder(py);
             let dict = PyDict::new_bound(py);

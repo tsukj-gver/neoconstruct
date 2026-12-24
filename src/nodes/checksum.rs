@@ -111,6 +111,11 @@ impl ChecksumNode {
     pub fn checksumfield(&self) -> &Node {
         &self.checksumfield
     }
+
+    /// 返回字节来源（StreamRange 或 ContextBytes）。
+    pub fn bytes_source(&self) -> &BytesSource {
+        &self.bytes_source
+    }
 }
 
 /// Rust 内置哈希计算（dispatch 到对应 crate）。

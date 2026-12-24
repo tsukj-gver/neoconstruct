@@ -1030,7 +1030,7 @@ fn compile_modes_none_defaults_all_rw() {
                 let fields = s.fields();
                 assert_eq!(fields[0].mode, FieldMode::Rw);
                 assert_eq!(fields[1].mode, FieldMode::Rw);
-                assert!(!s.has_expressions());
+                assert!(!schema.plan().uses_expr);
             }
             other => panic!("expected Node::Struct, got {:?}", other),
         }
@@ -1134,12 +1134,12 @@ fn compile_modes_length_mismatch_returns_error() {
 }
 
 // ======================================================================
-// site_programs 参数（has_expressions 计算）
+// site_programs 参数（uses_expr 计算）
 // ======================================================================
 
 #[test]
-fn compile_schema_without_site_programs_has_expressions_false() {
-    // site_programs=None → has_expressions=false。
+fn compile_schema_without_site_programs_uses_expr_false() {
+    // site_programs=None → uses_expr=false。
     with_py(|py| {
         let cls = make_dummy_class(py, "NoExpr");
         let desc = Py::new(
@@ -1151,8 +1151,8 @@ fn compile_schema_without_site_programs_has_expressions_false() {
         let schema = compile_schema(py, &cls, vec!["x".to_string()], vec![desc], None, false)
             .expect("compile");
         match schema.root() {
-            Node::Struct(s) => {
-                assert!(!s.has_expressions(), "should have no expressions");
+            Node::Struct(_s) => {
+                assert!(!schema.plan().uses_expr, "should have no expressions");
             }
             other => panic!("expected Node::Struct, got {:?}", other),
         }
@@ -1160,8 +1160,8 @@ fn compile_schema_without_site_programs_has_expressions_false() {
 }
 
 #[test]
-fn compile_site_programs_all_none_has_expressions_false() {
-    // site_programs=[None, None] → 所有字段无表达式 → has_expressions=false。
+fn compile_site_programs_all_none_uses_expr_false() {
+    // site_programs=[None, None] → 所有字段无表达式 → uses_expr=false。
     with_py(|py| {
         let cls = make_dummy_class(py, "AllNoneExpr");
         let mk_desc = || {
@@ -1183,8 +1183,8 @@ fn compile_site_programs_all_none_has_expressions_false() {
         )
         .expect("compile");
         match schema.root() {
-            Node::Struct(s) => {
-                assert!(!s.has_expressions(), "should have no expressions");
+            Node::Struct(_s) => {
+                assert!(!schema.plan().uses_expr, "should have no expressions");
             }
             other => panic!("expected Node::Struct, got {:?}", other),
         }
@@ -1192,8 +1192,8 @@ fn compile_site_programs_all_none_has_expressions_false() {
 }
 
 #[test]
-fn compile_site_programs_with_some_sets_has_expressions_true() {
-    // site_programs 中任一字段带站点程序 → has_expressions=true。
+fn compile_site_programs_with_some_sets_uses_expr_true() {
+    // site_programs 中任一字段带站点程序 → uses_expr=true。
     with_py(|py| {
         let cls = make_dummy_class(py, "HasExpr");
         let count_desc = Py::new(
@@ -1224,9 +1224,9 @@ fn compile_site_programs_with_some_sets_has_expressions_true() {
         )
         .expect("compile");
         match schema.root() {
-            Node::Struct(s) => {
+            Node::Struct(_s) => {
                 assert!(
-                    s.has_expressions(),
+                    schema.plan().uses_expr,
                     "should have expressions when any field has a site program"
                 );
             }
@@ -1237,7 +1237,7 @@ fn compile_site_programs_with_some_sets_has_expressions_true() {
 
 #[test]
 fn compile_site_programs_with_modes_combined() {
-    // modes + site_programs 同时传入：mode 正确解析 + has_expressions 正确。
+    // modes + site_programs 同时传入：mode 正确解析 + uses_expr 正确。
     with_py(|py| {
         let cls = make_dummy_class(py, "Combined");
         let mk_desc = || {
@@ -1270,7 +1270,7 @@ fn compile_site_programs_with_modes_combined() {
                 assert_eq!(fields[0].mode, FieldMode::Rw);
                 assert_eq!(fields[1].mode, FieldMode::Ro);
                 assert_eq!(fields[2].mode, FieldMode::Wo);
-                assert!(s.has_expressions());
+                assert!(schema.plan().uses_expr);
             }
             other => panic!("expected Node::Struct, got {:?}", other),
         }
@@ -1294,7 +1294,7 @@ fn compile_without_modes_or_site_programs_defaults_rw_no_expressions() {
             Node::Struct(s) => {
                 assert_eq!(s.len(), 1);
                 assert_eq!(s.fields()[0].mode, FieldMode::Rw);
-                assert!(!s.has_expressions());
+                assert!(!schema.plan().uses_expr);
             }
             other => panic!("expected Node::Struct, got {:?}", other),
         }
@@ -1520,7 +1520,7 @@ fn compile_bytes_expr_produces_expr_length_node() {
 
         match schema.root() {
             Node::Struct(s) => {
-                assert!(s.has_expressions(), "should have expressions");
+                assert!(schema.plan().uses_expr, "should have expressions");
                 let fields = s.fields();
                 match &fields[1].node {
                     Node::Bytes(b) => {
@@ -1560,8 +1560,8 @@ fn compile_bytes_const_with_none_expr_still_const() {
         match schema.root() {
             Node::Struct(s) => {
                 assert!(
-                    !s.has_expressions(),
-                    "const Bytes should not set has_expressions"
+                    !schema.plan().uses_expr,
+                    "const Bytes should not set uses_expr"
                 );
                 let fields = s.fields();
                 match &fields[0].node {
@@ -3150,9 +3150,7 @@ fn build_pass_for_test(
 ) -> Result<crate::constructors::BuiltNode, ConstructError> {
     Ok(crate::constructors::BuiltNode {
         node: Node::Pass(crate::nodes::pass::PassNode::new()),
-        meta: crate::constructors::NodeMeta {
-            value: crate::nodes::struct_node::ValueKind::Void,
-        },
+        meta: crate::constructors::NodeMeta::from(crate::nodes::struct_node::ValueKind::Void),
     })
 }
 
@@ -3231,7 +3229,8 @@ fn constructor_id_dispatch_overlay_overrides_and_adds() {
             .err()
             .unwrap();
         assert!(matches!(err, ConstructError::Compilation { .. }));
-        let (node, kind) = build_node_with_meta(py, &array_desc, 0, &names, false).unwrap();
+        let built = build_node_with_meta(py, &array_desc, 0, &names, false).unwrap();
+        let (node, kind) = (built.node, built.meta.value);
         assert!(matches!(node, Node::Array(_)));
         assert!(matches!(kind, ValueKind::Instance { .. }));
 
@@ -3249,9 +3248,12 @@ fn constructor_id_dispatch_overlay_overrides_and_adds() {
         with_overlay(overlay, || {
             assert!(std::ptr::eq(current_overlay().unwrap(), overlay));
             assert!(lookup_with(current_overlay(), "wrappers.custom").is_some());
-            let (node, kind) = build_node_with_meta(py, &custom_desc, 0, &names, false).unwrap();
+            let built = build_node_with_meta(py, &custom_desc, 0, &names, false).unwrap();
+            let (node, kind) = (built.node, built.meta.value);
             assert!(matches!(node, Node::Pass(_)) && matches!(kind, ValueKind::Void));
-            let (node, _) = build_node_with_meta(py, &array_desc, 0, &names, false).unwrap();
+            let node = build_node_with_meta(py, &array_desc, 0, &names, false)
+                .unwrap()
+                .node;
             assert!(
                 matches!(node, Node::Pass(_)),
                 "overlay entry must override production"
@@ -3283,7 +3285,9 @@ fn array_child_compilation_keeps_legacy_bitwise_false() {
             .bind(py)
             .clone();
         let names: Vec<String> = Vec::new();
-        let (node, _) = build_node_with_meta(py, &bit_array, 0, &names, false).unwrap();
+        let node = build_node_with_meta(py, &bit_array, 0, &names, false)
+            .unwrap()
+            .node;
         let Node::Bitwise(b) = &node else {
             panic!("expected Bitwise")
         };
@@ -3301,7 +3305,9 @@ fn array_child_compilation_keeps_legacy_bitwise_false() {
             .into_any()
             .bind(py)
             .clone();
-        let (node, _) = build_node_with_meta(py, &bit_pad, 0, &names, false).unwrap();
+        let node = build_node_with_meta(py, &bit_pad, 0, &names, false)
+            .unwrap()
+            .node;
         let Node::Bitwise(b) = &node else {
             panic!("expected Bitwise")
         };
@@ -3663,7 +3669,7 @@ fn a08_site_type_float_const_enum_control_nodes() {
     use crate::constructors::spec::ExprTypeRef as T;
     use crate::nodes::Node;
     with_py(|py| {
-        let node = |d: &Bound<'_, PyAny>| build_node_with_meta(py, d, 1, &[], false).unwrap().0;
+        let node = |d: &Bound<'_, PyAny>| build_node_with_meta(py, d, 1, &[], false).unwrap().node;
         let f32b = Py::new(
             py,
             FormatFieldDescriptor::new("Float32b", PythonFormat::Float32Big),
@@ -3778,7 +3784,7 @@ fn a08_site_type_const_exact_bytes_vs_bytes_subclass() {
         let mk_inner = || {
             build_node_with_meta(py, i8.bind(py), 1, &[], false)
                 .unwrap()
-                .0
+                .node
         };
         let exact = Node::Const(crate::nodes::const_node::ConstNode::new(
             mk_inner(),
@@ -3901,6 +3907,25 @@ fn build_site_table_shares_one_program_for_reused_consumer() {
             &[ExprOp::GetInt(0)]
         );
         assert!(t.rewalk_all_sites(1).is_ok());
+        // 同一描述符实例复用：两次 builder 调用按必需目录依次认领 ordinal 0/1。
+        let _guard = sites::FieldSitesGuard::install(vec![None, Some(t)]);
+        sites::set_current_field(1);
+        let spec = &crate::constructors::lookup("primitive.bytes")
+            .expect("bytes spec")
+            .spec;
+        let first = sites::claim_builder_sites(&only, spec).expect("claim 1");
+        let second = sites::claim_builder_sites(&only, spec).expect("claim 2");
+        assert_eq!(first.len(), 1);
+        assert_eq!(second.len(), 1);
+        assert_eq!(first[0].key.ordinal, 0);
+        assert_eq!(second[0].key.ordinal, 1);
+        assert!(first[0].is_expr && second[0].is_expr);
+        assert!(matches!(
+            sites::claim_builder_sites(&only, spec),
+            Err(ConstructError::Invariant { .. })
+        ));
+        let all = sites::finish_field_claims(1).expect("all required sites claimed");
+        assert_eq!(all, [first[0], second[0]]);
     });
 }
 
@@ -3916,4 +3941,915 @@ fn compile_schema_entry_takes_six_arguments() {
         bool,
     ) -> PyResult<CompiledSchema>;
     let _: Entry = compile_schema;
+}
+
+fn make_probe_descriptor(py: Python<'_>, into: Option<&str>) -> Py<PyAny> {
+    let obj = py
+        .eval_bound(
+            "type('ProbeDescriptor', (), {'__constructor_id__': 'readonly.probe', 'into': None, 'lookahead': None})()",
+            None,
+            None,
+        )
+        .expect("ProbeDescriptor");
+    if let Some(name) = into {
+        obj.setattr("into", name).expect("set into");
+    }
+    obj.unbind()
+}
+
+fn make_adapter_descriptor(py: Python<'_>, subcon: Py<PyAny>) -> Py<PyAny> {
+    let globals = PyDict::new_bound(py);
+    py.run_bound(
+        concat!(
+            "class AdapterDescriptor:\n",
+            "    __constructor_id__ = 'adapter.callback'\n",
+            "    def __init__(self, subcon):\n",
+            "        self.subcon = subcon\n",
+            "        self._decode = lambda obj, context, path: obj\n",
+            "        self._encode = lambda obj, context, path: obj\n",
+            "    _expr_params = {}\n",
+        ),
+        Some(&globals),
+        None,
+    )
+    .expect("define AdapterDescriptor");
+    let cls = globals.get_item("AdapterDescriptor").unwrap().unwrap();
+    cls.call1((subcon,)).unwrap().unbind()
+}
+
+fn make_checksum_descriptor(
+    py: Python<'_>,
+    checksumfield: Py<PyAny>,
+    bytesfunc_name: &str,
+) -> Py<PyAny> {
+    let globals = PyDict::new_bound(py);
+    py.run_bound(
+        concat!(
+            "class HashAlgo:\n",
+            "    name = 'CRC32'\n",
+            "class ChecksumDescriptor:\n",
+            "    __constructor_id__ = 'readonly.checksum'\n",
+            "    def __init__(self, checksumfield, bytesfunc_name):\n",
+            "        self.checksumfield = checksumfield\n",
+            "        self.hashfunc = HashAlgo()\n",
+            "        self.start_expr = None\n",
+            "        self.end_expr = None\n",
+            "        self.bytesfunc_name = bytesfunc_name\n",
+            "    _expr_params = {}\n",
+        ),
+        Some(&globals),
+        None,
+    )
+    .expect("define ChecksumDescriptor");
+    let cls = globals.get_item("ChecksumDescriptor").unwrap().unwrap();
+    cls.call1((checksumfield, bytesfunc_name)).unwrap().unbind()
+}
+
+fn make_if_descriptor(
+    py: Python<'_>,
+    cond: Py<PyAny>,
+    thensubcon: Py<PyAny>,
+    elsesubcon: Py<PyAny>,
+) -> Py<PyAny> {
+    let globals = PyDict::new_bound(py);
+    py.run_bound(
+        concat!(
+            "class IfThenElseDescriptor:\n",
+            "    __constructor_id__ = 'conditional.if_then_else'\n",
+            "    def __init__(self, condfunc, thensubcon, elsesubcon):\n",
+            "        self.condfunc = condfunc\n",
+            "        self.thensubcon = thensubcon\n",
+            "        self.elsesubcon = elsesubcon\n",
+            "    _expr_params = {}\n",
+        ),
+        Some(&globals),
+        None,
+    )
+    .expect("define IfThenElseDescriptor");
+    let cls = globals.get_item("IfThenElseDescriptor").unwrap().unwrap();
+    cls.call1((cond, thensubcon, elsesubcon)).unwrap().unbind()
+}
+
+fn make_sequence_descriptor(py: Python<'_>, subcons: Vec<Py<PyAny>>) -> Py<PyAny> {
+    let globals = PyDict::new_bound(py);
+    py.run_bound(
+        concat!(
+            "class SequenceDescriptor:\n",
+            "    __constructor_id__ = 'struct.sequence'\n",
+            "    def __init__(self, subcons):\n",
+            "        self.subcons = list(subcons)\n",
+            "    _expr_params = {}\n",
+        ),
+        Some(&globals),
+        None,
+    )
+    .expect("define SequenceDescriptor");
+    let cls = globals.get_item("SequenceDescriptor").unwrap().unwrap();
+    let list = PyList::new_bound(py, subcons.iter().map(|p| p.bind(py)));
+    cls.call1((list,)).unwrap().unbind()
+}
+
+fn int8ub_desc(py: Python<'_>) -> Py<PyAny> {
+    Py::new(
+        py,
+        FormatFieldDescriptor::new("Int8ub", PythonFormat::UnsignedInt8Big),
+    )
+    .unwrap()
+    .into_any()
+}
+
+fn make_stub_descriptor(
+    py: Python<'_>,
+    constructor_id: &str,
+    attrs: Vec<(&str, Py<PyAny>)>,
+) -> Py<PyAny> {
+    let globals = PyDict::new_bound(py);
+    py.run_bound("class D:\n    pass\n", Some(&globals), None)
+        .expect("define D");
+    let cls = globals.get_item("D").unwrap().unwrap();
+    cls.setattr("__constructor_id__", constructor_id)
+        .expect("set id");
+    let obj = cls.call0().expect("instantiate D");
+    for (name, value) in attrs {
+        obj.setattr(name, value).expect("set attr");
+    }
+    obj.unbind()
+}
+
+fn make_aligned_descriptor(py: Python<'_>, modulus: Py<PyAny>, subcon: Py<PyAny>) -> Py<PyAny> {
+    make_stub_descriptor(
+        py,
+        "wrappers.aligned",
+        vec![
+            ("modulus", modulus),
+            ("subcon", subcon),
+            (
+                "pattern",
+                PyBytes::new_bound(py, b"\x00").into_any().unbind(),
+            ),
+        ],
+    )
+}
+
+fn make_pointer_descriptor(py: Python<'_>, offset: Py<PyAny>, subcon: Py<PyAny>) -> Py<PyAny> {
+    make_stub_descriptor(
+        py,
+        "streams.pointer",
+        vec![
+            ("offset", offset),
+            ("subcon", subcon),
+            ("relativeOffset", false.into_py(py)),
+            ("stream", py.None()),
+        ],
+    )
+}
+
+fn make_seek_descriptor(py: Python<'_>, at: Py<PyAny>) -> Py<PyAny> {
+    make_stub_descriptor(
+        py,
+        "streams.seek",
+        vec![("at", at), ("whence", 0i64.into_py(py))],
+    )
+}
+
+fn make_rotleft_descriptor(py: Python<'_>, amount: Py<PyAny>, group: Py<PyAny>) -> Py<PyAny> {
+    make_stub_descriptor(
+        py,
+        "wrappers.process_rotate_left",
+        vec![
+            ("amount", amount),
+            ("group", group),
+            ("subcon", int8ub_desc(py)),
+        ],
+    )
+}
+
+fn make_padded_string_descriptor(py: Python<'_>, length: Py<PyAny>) -> Py<PyAny> {
+    make_stub_descriptor(
+        py,
+        "strings.padded_string",
+        vec![("length", length), ("encoding", "utf8".into_py(py))],
+    )
+}
+
+fn make_prefixed_array_descriptor(
+    py: Python<'_>,
+    countfield: Py<PyAny>,
+    subcon: Py<PyAny>,
+) -> Py<PyAny> {
+    make_stub_descriptor(
+        py,
+        "arrays.prefixed_array",
+        vec![("countfield", countfield), ("subcon", subcon)],
+    )
+}
+
+fn make_switch_descriptor(
+    py: Python<'_>,
+    keyfunc: Py<PyAny>,
+    case_key: Py<PyAny>,
+    case_subcon: Py<PyAny>,
+) -> Py<PyAny> {
+    let cases = PyDict::new_bound(py);
+    cases
+        .set_item(case_key.bind(py), case_subcon)
+        .expect("set switch case");
+    make_stub_descriptor(
+        py,
+        "conditional.switch",
+        vec![
+            ("keyfunc", keyfunc),
+            ("cases", cases.into_any().unbind()),
+            ("default", py.None()),
+        ],
+    )
+}
+
+fn make_stop_if_descriptor(py: Python<'_>, cond: Py<PyAny>) -> Py<PyAny> {
+    make_stub_descriptor(py, "arrays.stop_if", vec![("condfunc", cond)])
+}
+
+/// 为 cargo 测试（无 neoconstruct 包）伪造 `_mixin._FieldDescriptor` 类型身份。
+/// `is_field_ref_like` 只做真实类型身份比较；这里注入对象后保持到进程结束（只影响该比较）。
+fn make_field_ref_key(py: Python<'_>) -> Py<PyAny> {
+    let sys = py.import_bound("sys").expect("import sys");
+    let modules = sys
+        .getattr("modules")
+        .expect("sys.modules")
+        .downcast_into::<PyDict>()
+        .expect("dict modules");
+    if !modules.contains("neoconstruct._mixin").unwrap_or(false) {
+        let types = py.import_bound("types").expect("import types");
+        let module_type = types.getattr("ModuleType").expect("ModuleType");
+        let neo = module_type.call1(("neoconstruct",)).expect("neo module");
+        let mixin = module_type
+            .call1(("neoconstruct._mixin",))
+            .expect("mixin module");
+        let fd = py
+            .eval_bound("type('FieldDescriptor', (), {})", None, None)
+            .expect("FieldDescriptor");
+        let er = py
+            .eval_bound("type('ExprRef', (), {})", None, None)
+            .expect("ExprRef");
+        mixin
+            .setattr("_FieldDescriptor", fd)
+            .expect("set _FieldDescriptor");
+        mixin.setattr("_ExprRef", er).expect("set _ExprRef");
+        neo.setattr("_mixin", mixin.clone()).expect("set _mixin");
+        modules.set_item("neoconstruct", neo).expect("set package");
+        modules
+            .set_item("neoconstruct._mixin", mixin)
+            .expect("set mixin");
+    }
+    let mixin = modules
+        .get_item("neoconstruct._mixin")
+        .expect("get mixin")
+        .expect("mixin exists");
+    let fd = mixin.getattr("_FieldDescriptor").expect("fake FD");
+    let globals = PyDict::new_bound(py);
+    globals.set_item("FD", fd).expect("set FD global");
+    py.eval_bound("FD()", Some(&globals), None)
+        .expect("field ref instance")
+        .unbind()
+}
+
+#[test]
+fn plan_self_flags_for_probe_adapter_and_checksum() {
+    with_py(|py| {
+        let cls = make_dummy_class(py, "SelfFlags");
+
+        // Probe() 无 into：uses_expr=false, needs_frame=true。
+        let s = compile_schema(
+            py,
+            &cls,
+            vec!["p".to_string()],
+            vec![make_probe_descriptor(py, None)],
+            None,
+            false,
+        )
+        .expect("probe compile");
+        assert!(!s.plan().uses_expr);
+        assert!(s.plan().needs_frame);
+
+        // Probe(into="x")：既有按名消费者也有表达式槽位需求（U4）。
+        let s = compile_schema(
+            py,
+            &cls,
+            vec!["x".to_string(), "p".to_string()],
+            vec![int8ub_desc(py), make_probe_descriptor(py, Some("x"))],
+            None,
+            false,
+        )
+        .expect("probe into compile");
+        assert!(s.plan().uses_expr);
+        assert!(s.plan().needs_frame);
+
+        // Adapter：无表达式，但读取 context 快照需要帧。
+        let s = compile_schema(
+            py,
+            &cls,
+            vec!["v".to_string()],
+            vec![make_adapter_descriptor(py, int8ub_desc(py))],
+            None,
+            false,
+        )
+        .expect("adapter compile");
+        assert!(!s.plan().uses_expr);
+        assert!(s.plan().needs_frame);
+
+        // Checksum ContextBytes：站点全是静态（无表达式程序），uses_expr 来自 builder 自标志。
+        let crc_body = Py::new(py, BytesDescriptor::new(2.into_py(py)))
+            .unwrap()
+            .into_any();
+        let checksum = make_checksum_descriptor(
+            py,
+            Py::new(py, BytesDescriptor::new(2.into_py(py)))
+                .unwrap()
+                .into_any(),
+            "body",
+        );
+        let s = compile_schema(
+            py,
+            &cls,
+            vec!["body".to_string(), "crc".to_string()],
+            vec![crc_body, checksum],
+            None,
+            false,
+        )
+        .expect("checksum compile");
+        assert!(s.plan().uses_expr);
+        assert!(s.plan().needs_frame);
+        assert!(
+            s.plan().claimed_sites.iter().all(|site| !site.is_expr),
+            "checksum start/end are static here; uses_expr must come from self flag"
+        );
+    });
+}
+
+#[test]
+fn plan_self_uses_expr_for_value_strategy_builders() {
+    with_py(|py| {
+        let cls = make_dummy_class(py, "SelfValueKinds");
+        let ops = "[('const', 1)]";
+
+        let computed = make_computed_descriptor(py).into_any();
+        let sp = site_program_entries(py, &[(computed.bind(py), "func", ops)]);
+        let s = compile_schema_py(
+            py,
+            &cls,
+            vec!["c".to_string()],
+            vec![computed],
+            None,
+            false,
+            Some(vec![Some(sp)]),
+        )
+        .expect("computed compile");
+        assert!(s.plan().uses_expr && s.plan().needs_frame);
+
+        let default =
+            make_stub_descriptor(py, "readonly.default", vec![("subcon", int8ub_desc(py))]);
+        let sp = site_program_entries(py, &[(default.bind(py), "value", ops)]);
+        let s = compile_schema_py(
+            py,
+            &cls,
+            vec!["d".to_string()],
+            vec![default],
+            None,
+            false,
+            Some(vec![Some(sp)]),
+        )
+        .expect("default compile");
+        assert!(s.plan().uses_expr && s.plan().needs_frame);
+
+        let rebuild =
+            make_stub_descriptor(py, "wrappers.rebuild", vec![("subcon", int8ub_desc(py))]);
+        let sp = site_program_entries(py, &[(rebuild.bind(py), "func", ops)]);
+        let s = compile_schema_py(
+            py,
+            &cls,
+            vec!["r".to_string()],
+            vec![rebuild],
+            None,
+            false,
+            Some(vec![Some(sp)]),
+        )
+        .expect("rebuild compile");
+        assert!(s.plan().uses_expr && s.plan().needs_frame);
+
+        let check = make_stub_descriptor(py, "readonly.check", vec![]);
+        let sp = site_program_entries(py, &[(check.bind(py), "func", ops)]);
+        let s = compile_schema_py(
+            py,
+            &cls,
+            vec!["k".to_string()],
+            vec![check],
+            None,
+            false,
+            Some(vec![Some(sp)]),
+        )
+        .expect("check compile");
+        assert!(s.plan().uses_expr && s.plan().needs_frame);
+    });
+}
+
+#[test]
+fn plan_matrix_for_static_and_expression_leaf_sites() {
+    with_py(|py| {
+        let cls = make_dummy_class(py, "PlanMatrix");
+        let n = || int8ub_desc(py);
+        let int = |v: i64| v.into_py(py);
+        let marker = || make_non_int_marker(py);
+        let getint0 = "[('getint', 0)]";
+        let bool_getint0 = "[('getint', 0), ('tobool',)]";
+
+        let check = |name: &str,
+                     names: Vec<&str>,
+                     descs: Vec<Py<PyAny>>,
+                     sps: Option<Vec<Option<Py<PyAny>>>>,
+                     uses: bool,
+                     needs: bool,
+                     expected_is_expr: Vec<bool>| {
+            let names: Vec<String> = names.into_iter().map(|s| s.to_string()).collect();
+            let schema = match sps {
+                Some(sps) => compile_schema_py(py, &cls, names, descs, None, false, Some(sps)),
+                None => compile_schema(py, &cls, names, descs, None, false),
+            }
+            .unwrap_or_else(|e| panic!("{name} compile failed: {e}"));
+            let plan = schema.plan();
+            assert_eq!(plan.uses_expr, uses, "{name} uses_expr");
+            assert_eq!(plan.needs_frame, needs, "{name} needs_frame");
+            let actual: Vec<bool> = plan.claimed_sites.iter().map(|s| s.is_expr).collect();
+            assert_eq!(actual, expected_is_expr, "{name} claimed is_expr");
+            let static_n = actual.iter().filter(|b| !**b).count();
+            let expr_n = actual.iter().filter(|b| **b).count();
+            assert_eq!(
+                (static_n, expr_n),
+                (
+                    expected_is_expr.iter().filter(|b| !**b).count(),
+                    expected_is_expr.iter().filter(|b| **b).count()
+                ),
+                "{name} static/expr counts"
+            );
+        };
+
+        let aligned = make_aligned_descriptor(py, int(4), n());
+        check(
+            "aligned_const",
+            vec!["x"],
+            vec![aligned],
+            None,
+            false,
+            false,
+            vec![false],
+        );
+        let aligned = make_aligned_descriptor(py, marker(), n());
+        let sp = site_program_entries(py, &[(aligned.bind(py), "modulus", getint0)]);
+        check(
+            "aligned_expr",
+            vec!["n", "x"],
+            vec![n(), aligned],
+            Some(vec![None, Some(sp)]),
+            true,
+            true,
+            vec![true],
+        );
+
+        let rotleft = make_rotleft_descriptor(py, int(1), int(8));
+        check(
+            "rotleft_static",
+            vec!["x"],
+            vec![rotleft],
+            None,
+            false,
+            false,
+            vec![false, false],
+        );
+        let rotleft = make_rotleft_descriptor(py, marker(), int(8));
+        let sp = site_program_entries(py, &[(rotleft.bind(py), "amount", getint0)]);
+        check(
+            "rotleft_amount_expr",
+            vec!["n", "x"],
+            vec![n(), rotleft],
+            Some(vec![None, Some(sp)]),
+            true,
+            true,
+            vec![true, false],
+        );
+        let rotleft = make_rotleft_descriptor(py, int(1), marker());
+        let sp = site_program_entries(py, &[(rotleft.bind(py), "group", getint0)]);
+        check(
+            "rotleft_group_expr",
+            vec!["n", "x"],
+            vec![n(), rotleft],
+            Some(vec![None, Some(sp)]),
+            true,
+            true,
+            vec![false, true],
+        );
+        let rotleft = make_rotleft_descriptor(py, marker(), marker());
+        let sp = site_program_entries(
+            py,
+            &[
+                (rotleft.bind(py), "amount", getint0),
+                (rotleft.bind(py), "group", getint0),
+            ],
+        );
+        check(
+            "rotleft_both_expr",
+            vec!["n", "x"],
+            vec![n(), rotleft],
+            Some(vec![None, Some(sp)]),
+            true,
+            true,
+            vec![true, true],
+        );
+
+        let pointer = make_pointer_descriptor(py, int(0), n());
+        check(
+            "pointer_const",
+            vec!["x"],
+            vec![pointer],
+            None,
+            false,
+            false,
+            vec![false],
+        );
+        let pointer = make_pointer_descriptor(py, marker(), n());
+        let sp = site_program_entries(py, &[(pointer.bind(py), "offset", getint0)]);
+        check(
+            "pointer_expr",
+            vec!["n", "x"],
+            vec![n(), pointer],
+            Some(vec![None, Some(sp)]),
+            true,
+            true,
+            vec![true],
+        );
+        let seek = make_seek_descriptor(py, int(0));
+        check(
+            "seek_const",
+            vec!["x"],
+            vec![seek],
+            None,
+            false,
+            false,
+            vec![false],
+        );
+        let seek = make_seek_descriptor(py, marker());
+        let sp = site_program_entries(py, &[(seek.bind(py), "at", getint0)]);
+        check(
+            "seek_expr",
+            vec!["n", "x"],
+            vec![n(), seek],
+            Some(vec![None, Some(sp)]),
+            true,
+            true,
+            vec![true],
+        );
+
+        let stop = make_stop_if_descriptor(py, true.into_py(py));
+        check(
+            "stop_if_true",
+            vec!["x"],
+            vec![stop],
+            None,
+            false,
+            false,
+            vec![false],
+        );
+        let stop = make_stop_if_descriptor(py, false.into_py(py));
+        check(
+            "stop_if_false",
+            vec!["x"],
+            vec![stop],
+            None,
+            false,
+            false,
+            vec![false],
+        );
+        let stop = make_stop_if_descriptor(py, marker());
+        let sp = site_program_entries(py, &[(stop.bind(py), "cond", bool_getint0)]);
+        check(
+            "stop_if_expr",
+            vec!["n", "x"],
+            vec![n(), stop],
+            Some(vec![None, Some(sp)]),
+            true,
+            true,
+            vec![true],
+        );
+
+        let switch = make_switch_descriptor(py, int(1), int(1), n());
+        check(
+            "switch_const_int",
+            vec!["x"],
+            vec![switch],
+            None,
+            false,
+            false,
+            vec![false],
+        );
+        let switch = make_switch_descriptor(
+            py,
+            PyBytes::new_bound(py, b"x").into_any().unbind(),
+            PyBytes::new_bound(py, b"x").into_any().unbind(),
+            n(),
+        );
+        check(
+            "switch_const_obj",
+            vec!["x"],
+            vec![switch],
+            None,
+            false,
+            false,
+            vec![false],
+        );
+        let field_ref = make_field_ref_key(py);
+        let switch = make_switch_descriptor(py, field_ref, int(1), n());
+        let sp = site_program_entries(py, &[(switch.bind(py), "key", getint0)]);
+        check(
+            "switch_field_int_expr",
+            vec!["n", "x"],
+            vec![n(), switch],
+            Some(vec![None, Some(sp)]),
+            true,
+            true,
+            vec![true],
+        );
+        // Object 字段（Bytes）作为 key：单 GetInt 加载后改写为 GetField → Object。
+        let object_field = Py::new(py, BytesDescriptor::new(2.into_py(py)))
+            .unwrap()
+            .into_any();
+        let field_ref = make_field_ref_key(py);
+        let switch = make_switch_descriptor(
+            py,
+            field_ref,
+            PyBytes::new_bound(py, b"x").into_any().unbind(),
+            n(),
+        );
+        let sp = site_program_entries(py, &[(switch.bind(py), "key", getint0)]);
+        check(
+            "switch_field_object_expr",
+            vec!["b", "x"],
+            vec![object_field, switch],
+            Some(vec![None, Some(sp)]),
+            true,
+            true,
+            vec![false, true],
+        );
+
+        let array = make_array_like_descriptor(py, 2, n());
+        check(
+            "array_const",
+            vec!["x"],
+            vec![array],
+            None,
+            false,
+            false,
+            vec![false],
+        );
+        let array = make_stub_descriptor(
+            py,
+            "arrays.array",
+            vec![
+                ("count", marker()),
+                ("subcon", n()),
+                ("discard", false.into_py(py)),
+            ],
+        );
+        let sp = site_program_entries(py, &[(array.bind(py), "count", getint0)]);
+        check(
+            "array_expr",
+            vec!["n", "x"],
+            vec![n(), array],
+            Some(vec![None, Some(sp)]),
+            true,
+            true,
+            vec![true],
+        );
+        let prefixed_array = make_prefixed_array_descriptor(py, n(), n());
+        check(
+            "prefixed_array_static",
+            vec!["x"],
+            vec![prefixed_array],
+            None,
+            false,
+            false,
+            vec![],
+        );
+        let inner_bytes = Py::new(py, BytesDescriptor::new(make_non_int_marker(py)))
+            .unwrap()
+            .into_any();
+        let prefixed_array = make_prefixed_array_descriptor(py, n(), inner_bytes.clone_ref(py));
+        let sp = site_program_entries(py, &[(inner_bytes.bind(py), "length", getint0)]);
+        check(
+            "prefixed_array_child_expr",
+            vec!["n", "x"],
+            vec![n(), prefixed_array],
+            Some(vec![None, Some(sp)]),
+            true,
+            true,
+            vec![true],
+        );
+        let padded = make_padded_string_descriptor(py, int(4));
+        check(
+            "padded_string_const",
+            vec!["x"],
+            vec![padded],
+            None,
+            false,
+            false,
+            vec![false],
+        );
+        let padded = make_padded_string_descriptor(py, marker());
+        let sp = site_program_entries(py, &[(padded.bind(py), "length", getint0)]);
+        check(
+            "padded_string_expr",
+            vec!["n", "x"],
+            vec![n(), padded],
+            Some(vec![None, Some(sp)]),
+            true,
+            true,
+            vec![true],
+        );
+    });
+}
+
+#[test]
+fn plan_static_size_for_aligned_const_and_runtime_modulus() {
+    with_py(|py| {
+        let cls = make_dummy_class(py, "AlignedPlan");
+        let aligned = make_aligned_descriptor(py, 4i64.into_py(py), make_int16ub_descriptor(py));
+        let schema = compile_schema(py, &cls, vec!["x".to_string()], vec![aligned], None, false)
+            .expect("aligned const compile");
+        assert_eq!(schema.plan().static_size, Some(4));
+        assert!(!schema.plan().uses_expr && !schema.plan().needs_frame);
+
+        let aligned = make_aligned_descriptor(py, make_non_int_marker(py), int8ub_desc(py));
+        let sp = site_program_entries(py, &[(aligned.bind(py), "modulus", "[('getint', 0)]")]);
+        let schema = compile_schema_py(
+            py,
+            &cls,
+            vec!["n".to_string(), "x".to_string()],
+            vec![int8ub_desc(py), aligned],
+            None,
+            false,
+            Some(vec![None, Some(sp)]),
+        )
+        .expect("aligned runtime modulus compile");
+        assert_eq!(schema.plan().static_size, None);
+        assert!(schema.plan().uses_expr && schema.plan().needs_frame);
+    });
+}
+
+#[test]
+fn plan_static_bool_sites_are_claimed_without_uses_expr() {
+    with_py(|py| {
+        let cls = make_dummy_class(py, "StaticSites");
+        let bytes_static = Py::new(py, BytesDescriptor::new(2.into_py(py)))
+            .unwrap()
+            .into_any();
+        let s = compile_schema(
+            py,
+            &cls,
+            vec!["b".to_string()],
+            vec![bytes_static],
+            None,
+            false,
+        )
+        .expect("bytes const compile");
+        assert!(!s.plan().uses_expr);
+        assert!(!s.plan().needs_frame);
+        assert_eq!(s.plan().claimed_sites.len(), 1);
+        let site = s.plan().claimed_sites[0];
+        assert!(!site.is_expr);
+        assert_eq!(site.key.consumer.as_str(), "primitive.bytes");
+        assert_eq!(site.key.param, "length");
+        assert_eq!(site.key.ordinal, 0);
+
+        // If(True, Bytes(2))：cond 为 StaticBool、分支 Bytes(2) 为静态站点，均须认领但不算表达式。
+        let b_then = Py::new(py, BytesDescriptor::new(2.into_py(py)))
+            .unwrap()
+            .into_any();
+        let b_else = Py::new(py, BytesDescriptor::new(2.into_py(py)))
+            .unwrap()
+            .into_any();
+        let if_desc = make_if_descriptor(py, true.into_py(py), b_then, b_else);
+        let s = compile_schema(py, &cls, vec!["x".to_string()], vec![if_desc], None, false)
+            .expect("if true compile");
+        assert!(!s.plan().uses_expr);
+        assert!(!s.plan().needs_frame);
+        assert_eq!(s.plan().claimed_sites.len(), 3);
+        assert!(s.plan().claimed_sites.iter().all(|site| !site.is_expr));
+        assert_eq!(
+            s.plan().claimed_sites[0].key.consumer.as_str(),
+            "conditional.if_then_else"
+        );
+        assert_eq!(s.plan().claimed_sites[0].key.param, "condfunc");
+        assert_eq!(
+            s.plan().claimed_sites[1].key.consumer.as_str(),
+            "primitive.bytes"
+        );
+        assert_eq!(
+            s.plan().claimed_sites[2].key.consumer.as_str(),
+            "primitive.bytes"
+        );
+    });
+}
+
+#[test]
+fn plan_claims_order_and_parent_child_separation() {
+    with_py(|py| {
+        let cls = make_dummy_class(py, "Claims");
+        let bytes_expr = Py::new(py, BytesDescriptor::new(make_non_int_marker(py)))
+            .unwrap()
+            .into_any();
+        let bytes_static = Py::new(py, BytesDescriptor::new(2.into_py(py)))
+            .unwrap()
+            .into_any();
+        let seq = make_sequence_descriptor(
+            py,
+            vec![bytes_expr.clone_ref(py), bytes_static.clone_ref(py)],
+        );
+        let sp = site_program_entries(py, &[(bytes_expr.bind(py), "length", "[('getint', 0)]")]);
+        let s = compile_schema_py(
+            py,
+            &cls,
+            vec!["n".to_string(), "s".to_string()],
+            vec![int8ub_desc(py), seq.clone_ref(py)],
+            None,
+            false,
+            Some(vec![None, Some(sp.clone_ref(py))]),
+        )
+        .expect("sequence compile");
+        let claims = &s.plan().claimed_sites;
+        assert_eq!(claims.len(), 2);
+        assert!(claims[0].is_expr);
+        assert!(!claims[1].is_expr);
+        assert_eq!(claims[0].key.ordinal, 0);
+        assert_eq!(claims[1].key.ordinal, 1);
+        assert_eq!(claims[0].key.consumer.as_str(), "primitive.bytes");
+        assert_eq!(claims[0].key.param, "length");
+        assert_eq!(claims[0].key.field, 1);
+        assert_eq!(claims[1].key.field, 1);
+        assert!(s.plan().uses_expr);
+        assert!(s.plan().needs_frame);
+
+        // Sequence builder 自身没有直接站点：子 builder 的 claim 只聚合 flags，不进入父 sites。
+        let table =
+            sites::build_site_table(py, 1, 1, seq.bind(py), Some(sp.bind(py)), &[false, false])
+                .expect("site table");
+        let _guard = sites::FieldSitesGuard::install(vec![None, Some(table)]);
+        sites::set_current_field(1);
+        let built = build_node_with_meta(
+            py,
+            seq.bind(py),
+            1,
+            &["n".to_string(), "s".to_string()],
+            false,
+        )
+        .expect("build sequence");
+        assert!(built.meta.sites.is_empty());
+        assert!(built.meta.uses_expr());
+        assert!(built.meta.needs_frame());
+        let field_claims = sites::finish_field_claims(1).expect("claims validated");
+        assert_eq!(field_claims.len(), 2);
+        assert_eq!(field_claims, claims.to_vec());
+    });
+}
+
+#[test]
+fn struct_ref_plan_is_independent_from_inner_schema() {
+    with_py(|py| {
+        let inner_cls = make_structmixin_like_class(py, "InnerPlan");
+        let inner_schema = compile_schema(
+            py,
+            &inner_cls,
+            vec!["x".to_string(), "p".to_string()],
+            vec![int8ub_desc(py), make_probe_descriptor(py, None)],
+            None,
+            false,
+        )
+        .expect("inner compile");
+        assert!(!inner_schema.plan().uses_expr);
+        assert!(inner_schema.plan().needs_frame);
+        let inner_py = Py::new(py, inner_schema).expect("Py schema");
+        inner_cls
+            .setattr("_construct_compiled", inner_py)
+            .expect("install inner schema");
+
+        let outer_cls = make_dummy_class(py, "OuterPlan");
+        let outer = compile_schema(
+            py,
+            &outer_cls,
+            vec!["x".to_string(), "inner".to_string()],
+            vec![int8ub_desc(py), inner_cls.clone().unbind().into_any()],
+            None,
+            false,
+        )
+        .expect("outer compile");
+        assert!(!outer.plan().uses_expr);
+        assert!(!outer.plan().needs_frame);
+        assert!(outer.plan().claimed_sites.is_empty());
+    });
 }

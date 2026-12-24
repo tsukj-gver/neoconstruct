@@ -79,7 +79,7 @@ impl FocusedSeqField {
 /// ## parse（对齐 Python L3236-3246）
 ///
 /// 1. [`Context::new_child`] 创建嵌套 context（`_` 指向外层）
-/// 2. （若 has_expressions）`init_expr_values(n_fields)`
+/// 2. （若 uses_expr）`init_expr_values(n_fields)`
 /// 3. 遍历 fields：
 ///    - `field.node.parse(...)` → 求值
 ///    - 若 `field.name` 非 None：`ctx.set_field_at(idx, name, value)` 写入 child ctx
@@ -89,7 +89,7 @@ impl FocusedSeqField {
 /// ## build（对齐 Python L3248-3259）
 ///
 /// 1. [`Context::new_child`] 创建嵌套 context
-/// 2. （若 has_expressions）`init_expr_values(n_fields)`
+/// 2. （若 uses_expr）`init_expr_values(n_fields)`
 /// 3. **预置** focus 字段值：`ctx.set_field_at(focus_idx, focus_name, obj)`
 /// 4. 遍历 fields：
 ///    - 若 `idx == focus_idx`：调 `field.node.build(obj, ...)`
@@ -106,7 +106,7 @@ impl FocusedSeqField {
 /// FocusedSeq 主动 new_child（与 StructRefNode 委托 StructNode 的隐式 nesting 不同）。
 /// child ctx 的 `_` 指向外层 ctx（Python L3237：`Container(_ = context, ...)`）。
 ///
-/// # has_expressions
+/// # uses_expr
 ///
 /// 递归检查 fields 子树（与 Bitwise 同模式）。
 #[derive(Debug)]
@@ -116,23 +116,23 @@ pub struct FocusedSeqNode {
     /// 聚焦字段在 fields 中的索引（编译期从 parsebuildfrom 解析）。
     /// 编译期保证：`fields[focus_idx].name == Some(parsebuildfrom)`。
     focus_idx: usize,
-    /// 该 FocusedSeq 是否含表达式（编译期计算，递归子树）。
-    has_expressions: bool,
+    /// 子树是否需要 EnvFrame（无外层 frame 时本层自建槽位环境）。
+    needs_frame: bool,
 }
 
 impl FocusedSeqNode {
-    /// 创建 `FocusedSeqNode`，包含给定的字段列表、focus 索引与 has_expressions 标志。
+    /// 创建 `FocusedSeqNode`，包含给定的字段列表、focus 索引与帧需求标志。
     ///
     /// # 参数
     ///
     /// - `fields`：有序字段列表（focus_idx 索引的字段名必须匹配 parsebuildfrom）
     /// - `focus_idx`：聚焦字段索引（编译期保证有效）
-    /// - `has_expressions`：是否含表达式（递归子树）
-    pub fn new(fields: Vec<FocusedSeqField>, focus_idx: usize, has_expressions: bool) -> Self {
+    /// - `needs_frame`：子树是否需要 EnvFrame（表达式或 context 消费者）
+    pub fn new(fields: Vec<FocusedSeqField>, focus_idx: usize, needs_frame: bool) -> Self {
         Self {
             fields,
             focus_idx,
-            has_expressions,
+            needs_frame,
         }
     }
 
@@ -144,16 +144,6 @@ impl FocusedSeqNode {
     /// 返回聚焦字段索引。
     pub fn focus_idx(&self) -> usize {
         self.focus_idx
-    }
-
-    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
-    pub fn has_context_consumer(&self) -> bool {
-        self.fields.iter().any(|f| f.node.has_context_consumer())
-    }
-
-    /// 返回是否含表达式。
-    pub fn has_expressions(&self) -> bool {
-        self.has_expressions
     }
 }
 
@@ -174,7 +164,7 @@ impl FocusedSeqNode {
         let Self {
             fields,
             focus_idx: _,
-            has_expressions: _,
+            needs_frame: _,
         } = self;
         for field in fields {
             field.visit_py(visit)?;
@@ -199,7 +189,7 @@ impl Construct for FocusedSeqNode {
         // 旧语义：本层自建槽位环境。
         let no_frame = !ctx.has_frame();
         let mut child_ctx = ctx.push_locals(py).map_err(invariant)?;
-        if no_frame && self.has_expressions {
+        if no_frame && self.needs_frame {
             child_ctx.init_expr_values(self.fields.len());
         }
 
@@ -243,7 +233,7 @@ impl Construct for FocusedSeqNode {
         // 旧语义：本层自建槽位环境。
         let no_frame = !ctx.has_frame();
         let mut child_ctx = ctx.push_locals(py).map_err(invariant)?;
-        if no_frame && self.has_expressions {
+        if no_frame && self.needs_frame {
             child_ctx.init_expr_values(self.fields.len());
         }
 

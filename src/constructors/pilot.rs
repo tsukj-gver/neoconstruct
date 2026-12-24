@@ -106,12 +106,10 @@ const BYTES_SITE_MSGS: SiteMessages = SiteMessages { what: "Bytes" };
 const ARRAY_SITE_MSGS: SiteMessages = SiteMessages { what: "Array" };
 
 fn instance_meta() -> NodeMeta {
-    // expr_derived 由 Compiler 在 builder 返回后按站点程序是否非空回填。
-    NodeMeta {
-        value: ValueKind::Instance {
-            expr_derived: false,
-        },
-    }
+    // expr_derived 由 Compiler 在 builder 返回后按字段是否有表达式程序回填。
+    NodeMeta::from(ValueKind::Instance {
+        expr_derived: false,
+    })
 }
 
 /// `primitive.format_field`：无表达式参数；`format` 为 pyclass 字段（静态）。
@@ -196,7 +194,7 @@ pub fn build_array(
     let subcon_desc =
         param_attr(c, input.desc, spec, "ArrayDescriptor", "subcon")?.expect("required");
     // Array 不是位域包装器：子构造器递归使用 bitwise=false。
-    let inner_node = (c.compile_child)(c, &subcon_desc, false)?;
+    let inner_node = (c.compile_child)(c, &subcon_desc, false)?.node;
     let count_obj = param_attr(c, input.desc, spec, "ArrayDescriptor", "count")?.expect("required");
     let count = if let Ok(n) = compile_int(&count_obj) {
         if n < 0 {

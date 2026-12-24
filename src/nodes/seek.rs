@@ -81,16 +81,6 @@ impl SeekNode {
         self.whence
     }
 
-    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
-    pub fn has_context_consumer(&self) -> bool {
-        matches!(self.at, SeekOffset::Expr(_))
-    }
-
-    /// has_expressions：仅 Expr 变体为 true（与 ArrayNode/PointerNode 同模式）。
-    pub fn has_expressions(&self) -> bool {
-        matches!(self.at, SeekOffset::Expr(_))
-    }
-
     /// 求值 at（Const 直接返回，Expr 调 eval_expr_int）。
     ///
     /// Expr 路径失败时 push_path_segment("at")，对齐 PrefixedArray 的 countfield 错误处理
@@ -205,19 +195,6 @@ mod tests {
         let node = SeekNode::new(SeekOffset::Expr(prog), Whence::Current);
         assert!(matches!(node.at(), SeekOffset::Expr(_)));
         assert_eq!(node.whence(), Whence::Current);
-    }
-
-    #[test]
-    fn has_expressions_const_returns_false() {
-        let node = SeekNode::new(SeekOffset::Const(5), Whence::Start);
-        assert!(!node.has_expressions());
-    }
-
-    #[test]
-    fn has_expressions_expr_returns_true() {
-        let prog = ExprProgram::new(vec![ExprOp::Const(3)]);
-        let node = SeekNode::new(SeekOffset::Expr(prog), Whence::Start);
-        assert!(node.has_expressions());
     }
 
     // ======================================================================

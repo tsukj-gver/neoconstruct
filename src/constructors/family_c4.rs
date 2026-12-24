@@ -3,7 +3,7 @@
 //! readonly/expr（Tell/Computed/Const/Default/Check/Terminated/Probe/Checksum）。
 //!
 //! 分派：`id_of_type → lookup → builder`。参数读取/校验/错误文本保持既有对外文案；
-//! 复用 `compile` 模块 helper（其内部递归经 `build_node_from_descriptor` 单一分派入口，
+//! 复用 `compile` 模块 helper（其内部递归经 `build_node_with_meta` 单一分派入口，
 //! bitwise=false）；Computed/Select/Tell/Terminated 在此直接构造。值策略 `NodeMeta`
 //! 由 builder 返回；Const/Default/Computed 的值/表达式从构建出的节点读取（单一来源）。
 
@@ -25,38 +25,32 @@ use super::pilot::required_attr;
 use super::{BuiltNode, Compiler, DescriptorInput, NodeMeta};
 
 fn instance() -> NodeMeta {
-    NodeMeta {
-        value: ValueKind::Instance {
-            expr_derived: false,
-        },
-    }
+    NodeMeta::from(ValueKind::Instance {
+        expr_derived: false,
+    })
 }
 
 fn control() -> NodeMeta {
-    NodeMeta {
-        value: ValueKind::Control,
-    }
+    NodeMeta::from(ValueKind::Control)
 }
 
 fn conditional() -> NodeMeta {
-    NodeMeta {
-        value: ValueKind::Conditional,
-    }
+    NodeMeta::from(ValueKind::Conditional)
 }
 
 /// 以 `(py, desc, field_index, field_names)` 签名调用 `compile` 模块 helper 并包装节点。
 fn via<F, T>(
-    c: &Compiler<'_>,
+    c: &mut Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
     f: F,
     wrap: fn(T) -> Node,
     meta: NodeMeta,
 ) -> Result<BuiltNode, ConstructError>
 where
-    F: FnOnce(Python<'_>, &Bound<'_, PyAny>, usize, &[String]) -> Result<T, ConstructError>,
+    F: FnOnce(&mut Compiler<'_>, &Bound<'_, PyAny>) -> Result<T, ConstructError>,
 {
     Ok(BuiltNode {
-        node: wrap(f(c.py, i.desc, c.field_index, c.field_names)?),
+        node: wrap(f(c, i.desc)?),
         meta,
     })
 }
@@ -72,9 +66,7 @@ pub fn build_tell(
 ) -> Result<BuiltNode, ConstructError> {
     Ok(BuiltNode {
         node: Node::Tell(crate::nodes::tell::TellNode::new()),
-        meta: NodeMeta {
-            value: ValueKind::Tell,
-        },
+        meta: NodeMeta::from(ValueKind::Tell),
     })
 }
 
@@ -93,7 +85,7 @@ pub fn build_computed(
         };
         return Ok(BuiltNode {
             node,
-            meta: NodeMeta { value },
+            meta: NodeMeta::from(value).with_self_uses_expr(),
         });
     }
     Err(ConstructError::Compilation {
@@ -116,11 +108,9 @@ pub fn build_const(
         i,
         build_const_node,
         Node::Const,
-        NodeMeta {
-            value: ValueKind::Instance {
-                expr_derived: false,
-            },
-        },
+        NodeMeta::from(ValueKind::Instance {
+            expr_derived: false,
+        }),
     )?
     .node;
     let value = match &node {
@@ -129,7 +119,7 @@ pub fn build_const(
     };
     Ok(BuiltNode {
         node,
-        meta: NodeMeta { value },
+        meta: NodeMeta::from(value),
     })
 }
 
@@ -145,7 +135,7 @@ pub fn build_default(
     };
     Ok(BuiltNode {
         node,
-        meta: NodeMeta { value },
+        meta: NodeMeta::from(value).with_self_uses_expr(),
     })
 }
 
@@ -154,10 +144,10 @@ pub fn build_check(
     c: &mut Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
-    let node = Node::Check(build_check_node(i.desc, c.field_index)?);
+    let node = Node::Check(build_check_node(c, i.desc)?);
     Ok(BuiltNode {
         node,
-        meta: control(),
+        meta: control().with_self_uses_expr(),
     })
 }
 
@@ -179,13 +169,14 @@ pub fn build_probe(
 ) -> Result<BuiltNode, ConstructError> {
     // 宿主字段名注入探针（打印 "Probe, path is root.<field>"）。
     let node = Node::Probe(
-        build_probe_node(c.py, i.desc, c.field_index)?
-            .with_path_label(c.field_names.get(c.field_index).cloned()),
+        build_probe_node(c, i.desc)?.with_path_label(c.field_names.get(c.field_index).cloned()),
     );
-    Ok(BuiltNode {
-        node,
-        meta: control(),
-    })
+    let has_into = matches!(&node, Node::Probe(p) if p.into_field().is_some());
+    let mut meta = control().with_self_needs_frame();
+    if has_into {
+        meta = meta.with_self_uses_expr();
+    }
+    Ok(BuiltNode { node, meta })
 }
 
 /// `readonly.checksum`：checksumfield 子槽位 + hashfunc/bytesfunc/start/end。值策略 `Control`。
@@ -193,7 +184,19 @@ pub fn build_checksum(
     c: &mut Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
-    via(c, i, build_checksum_node, Node::Checksum, control())
+    let mut built = via(c, i, build_checksum_node, Node::Checksum, control())?;
+    let context_bytes = matches!(
+        &built.node,
+        Node::Checksum(cs) if matches!(
+            cs.bytes_source(),
+            crate::nodes::checksum::BytesSource::ContextBytes { .. }
+        )
+    );
+    built.meta = built.meta.with_self_uses_expr();
+    if context_bytes {
+        built.meta = built.meta.with_self_needs_frame();
+    }
+    Ok(built)
 }
 
 // ---------------------------------------------------------------------------
@@ -242,7 +245,7 @@ pub fn build_select(
     let _ = py;
     let mut nodes = Vec::with_capacity(subcons_list.len());
     for sub_desc in subcons_list.iter() {
-        let sub_node = (c.compile_child)(c, &sub_desc, false)?;
+        let sub_node = (c.compile_child)(c, &sub_desc, false)?.node;
         nodes.push(sub_node);
     }
     Ok(BuiltNode {
@@ -273,7 +276,7 @@ pub fn build_adapter(
         i,
         build_adapter_callback_node,
         Node::AdapterCallback,
-        instance(),
+        instance().with_self_needs_frame(),
     )
 }
 
@@ -345,9 +348,9 @@ pub fn build_renamed(
     i: &DescriptorInput<'_, '_>,
 ) -> Result<BuiltNode, ConstructError> {
     let sub_desc = required_attr(c, i.desc, "Renamed", "subcon")?;
-    let (node, value) = (c.compile_child_meta)(c, &sub_desc, false)?;
+    let built = (c.compile_child)(c, &sub_desc, false)?;
     Ok(BuiltNode {
-        node,
-        meta: NodeMeta { value },
+        node: built.node,
+        meta: NodeMeta::from(built.meta.value),
     })
 }
