@@ -136,8 +136,262 @@ const ARRAY: ConstructorEntry = entry(
     super::pilot::build_array,
 );
 
+const fn no_params(id: &'static str, family: Family, builder: BuilderFn) -> ConstructorEntry {
+    entry(id, family, &[], &[], &[], builder)
+}
+
+// ---------------------------------------------------------------------------
+// BL-07c-1：primitive 其余族
+// ---------------------------------------------------------------------------
+
+/// `primitive.bits_integer`：`length` 仅常量（表达式 → Compilation，旧文本）；`signed`/`swapped` 静态。
+const BITS_INTEGER: ConstructorEntry = entry(
+    "primitive.bits_integer",
+    Family::Primitive,
+    &[
+        ParamSpec {
+            name: "length",
+            kind: ParamKind::Static,
+            required: true,
+        },
+        ParamSpec {
+            name: "signed",
+            kind: ParamKind::Static,
+            required: true,
+        },
+        ParamSpec {
+            name: "swapped",
+            kind: ParamKind::Static,
+            required: true,
+        },
+    ],
+    &[],
+    &[],
+    super::family_c1::build_bits_integer,
+);
+
+/// `primitive.bytes_integer`：pyclass 字段 length / signed / swapped（全静态）。
+const BYTES_INTEGER: ConstructorEntry = entry(
+    "primitive.bytes_integer",
+    Family::Primitive,
+    &[
+        ParamSpec {
+            name: "length",
+            kind: ParamKind::Static,
+            required: true,
+        },
+        ParamSpec {
+            name: "signed",
+            kind: ParamKind::Static,
+            required: true,
+        },
+        ParamSpec {
+            name: "swapped",
+            kind: ParamKind::Static,
+            required: true,
+        },
+    ],
+    &[],
+    &[],
+    super::family_c1::build_bytes_integer,
+);
+
+/// `primitive.greedy_bytes`：无参数。
+const GREEDY_BYTES: ConstructorEntry = no_params(
+    "primitive.greedy_bytes",
+    Family::Primitive,
+    super::family_c1::build_greedy_bytes,
+);
+
+/// `primitive.varint`：无参数。
+const VARINT: ConstructorEntry = no_params(
+    "primitive.varint",
+    Family::Primitive,
+    super::family_c1::build_varint,
+);
+
+/// `primitive.zigzag`：无参数。
+const ZIGZAG: ConstructorEntry = no_params(
+    "primitive.zigzag",
+    Family::Primitive,
+    super::family_c1::build_zigzag,
+);
+
+// ---------------------------------------------------------------------------
+// BL-07c-1：strings 族
+// ---------------------------------------------------------------------------
+
+const STR_ENCODING: ParamSpec = ParamSpec {
+    name: "encoding",
+    kind: ParamKind::Static,
+    required: true,
+};
+
+/// `strings.cstring`：encoding（必填）/ term / include / consume / require（静态可选）。
+const CSTRING: ConstructorEntry = entry(
+    "strings.cstring",
+    Family::Strings,
+    &[
+        STR_ENCODING,
+        ParamSpec {
+            name: "term",
+            kind: ParamKind::Static,
+            required: false,
+        },
+        ParamSpec {
+            name: "include",
+            kind: ParamKind::Static,
+            required: false,
+        },
+        ParamSpec {
+            name: "consume",
+            kind: ParamKind::Static,
+            required: false,
+        },
+        ParamSpec {
+            name: "require",
+            kind: ParamKind::Static,
+            required: false,
+        },
+    ],
+    &[],
+    &[],
+    super::family_c1::build_cstring,
+);
+
+/// `strings.greedy_string`：encoding。
+const GREEDY_STRING: ConstructorEntry = entry(
+    "strings.greedy_string",
+    Family::Strings,
+    &[STR_ENCODING],
+    &[],
+    &[],
+    super::family_c1::build_greedy_string,
+);
+
+/// `strings.null_stripped`：subcon 子槽位 + pad（静态可选）。
+const NULL_STRIPPED: ConstructorEntry = entry(
+    "strings.null_stripped",
+    Family::Strings,
+    &[
+        ParamSpec {
+            name: "subcon",
+            kind: ParamKind::Child,
+            required: true,
+        },
+        ParamSpec {
+            name: "pad",
+            kind: ParamKind::Static,
+            required: false,
+        },
+    ],
+    &[],
+    &[ChildSlotSpec {
+        attr: "subcon",
+        shape: ChildShape::Single,
+    }],
+    super::family_c1::build_null_stripped,
+);
+
+/// `strings.null_terminated`：subcon 子槽位 + term / include / consume / require（静态可选）。
+const NULL_TERMINATED: ConstructorEntry = entry(
+    "strings.null_terminated",
+    Family::Strings,
+    &[
+        ParamSpec {
+            name: "subcon",
+            kind: ParamKind::Child,
+            required: true,
+        },
+        ParamSpec {
+            name: "term",
+            kind: ParamKind::Static,
+            required: false,
+        },
+        ParamSpec {
+            name: "include",
+            kind: ParamKind::Static,
+            required: false,
+        },
+        ParamSpec {
+            name: "consume",
+            kind: ParamKind::Static,
+            required: false,
+        },
+        ParamSpec {
+            name: "require",
+            kind: ParamKind::Static,
+            required: false,
+        },
+    ],
+    &[],
+    &[ChildSlotSpec {
+        attr: "subcon",
+        shape: ChildShape::Single,
+    }],
+    super::family_c1::build_null_terminated,
+);
+
+/// `strings.padded_string`：`length` 静态或站点（精确 int 常量静态）+ encoding。
+const PADDED_STRING: ConstructorEntry = entry(
+    "strings.padded_string",
+    Family::Strings,
+    &[
+        ParamSpec {
+            name: "length",
+            kind: ParamKind::StaticOrExprSite {
+                int_literal_is_expr: false,
+            },
+            required: true,
+        },
+        STR_ENCODING,
+    ],
+    &[ExprSiteSpec {
+        site_id: "length",
+        param: "length",
+        expected_type: ExprTypeRef::Int,
+    }],
+    &[],
+    super::family_c1::build_padded_string,
+);
+
+/// `strings.pascal_string`：`lengthfield` 子槽位 + encoding。
+const PASCAL_STRING: ConstructorEntry = entry(
+    "strings.pascal_string",
+    Family::Strings,
+    &[
+        ParamSpec {
+            name: "lengthfield",
+            kind: ParamKind::Child,
+            required: true,
+        },
+        STR_ENCODING,
+    ],
+    &[],
+    &[ChildSlotSpec {
+        attr: "lengthfield",
+        shape: ChildShape::Single,
+    }],
+    super::family_c1::build_pascal_string,
+);
+
 /// 全量注册表（**必须**按 `ConstructorId.as_str()` 字典序排列，`lookup` 依赖此不变量）。
-pub static REGISTRY: &[ConstructorEntry] = &[ARRAY, BYTES, FORMAT_FIELD];
+pub static REGISTRY: &[ConstructorEntry] = &[
+    ARRAY,
+    BITS_INTEGER,
+    BYTES,
+    BYTES_INTEGER,
+    FORMAT_FIELD,
+    GREEDY_BYTES,
+    VARINT,
+    ZIGZAG,
+    CSTRING,
+    GREEDY_STRING,
+    NULL_STRIPPED,
+    NULL_TERMINATED,
+    PADDED_STRING,
+    PASCAL_STRING,
+];
 
 /// 生产查找：排序切片二分。
 pub fn lookup(id: &str) -> Option<&'static ConstructorEntry> {
@@ -560,13 +814,13 @@ mod tests {
         );
         // 生产 lookup/all 不受影响。
         assert!(lookup("wrappers.custom").is_none());
-        assert_eq!(all().len(), 3);
+        assert_eq!(all().len(), 14);
         // lookup_with / all_with 看见 overlay；同 ID 覆盖以 overlay 为准。
         assert!(lookup_with(Some(&overlay), "wrappers.custom").is_some());
         assert!(lookup_with(Some(&overlay), "primitive.bytes").is_some());
         assert!(lookup_with(None, "wrappers.custom").is_none());
         let all_o = all_with(Some(&overlay));
-        assert_eq!(all_o.len(), 4);
+        assert_eq!(all_o.len(), 15);
         check_entries(all_o).expect("overlay entries consistent");
         overlay.insert(
             "primitive.bytes",

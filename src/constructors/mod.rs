@@ -9,6 +9,7 @@
 // clippy 对带文档注释/多行初始化的 thread_local! 宏误报 missing_const_for_thread_local（初始化器已是 const）。
 #![allow(clippy::missing_const_for_thread_local)]
 
+pub mod family_c1;
 pub mod pilot;
 pub mod registry;
 pub mod spec;
@@ -211,6 +212,10 @@ pub(crate) fn ensure_type_ids(py: Python<'_>) -> PyResult<()> {
         .setattr("__constructor_id__", "primitive.format_field")?;
     py.get_type_bound::<crate::descriptors::BytesDescriptor>()
         .setattr("__constructor_id__", "primitive.bytes")?;
+    py.get_type_bound::<crate::descriptors::BytesIntegerDescriptor>()
+        .setattr("__constructor_id__", "primitive.bytes_integer")?;
+    py.get_type_bound::<crate::descriptors::GreedyBytesDescriptor>()
+        .setattr("__constructor_id__", "primitive.greedy_bytes")?;
     Ok(())
 }
 

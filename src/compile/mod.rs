@@ -35,7 +35,6 @@
 #![allow(clippy::missing_const_for_thread_local)]
 
 use crate::call_user::{call_user_with, CallSite};
-use crate::descriptors::{BytesIntegerDescriptor, GreedyBytesDescriptor};
 use crate::error::ConstructError;
 use crate::expr::{ExprOp, ExprProgram};
 use crate::nodes::adapter_callback::AdapterCallbackNode;
@@ -44,7 +43,6 @@ use crate::nodes::bit_padding::BitPaddingNode;
 use crate::nodes::bits_integer::{BitsIntegerNode, MAX_BITS_INTEGER};
 use crate::nodes::bitwise::BitwiseNode;
 use crate::nodes::bytes::BytesLength;
-use crate::nodes::bytes_integer::BytesIntegerNode;
 use crate::nodes::bytewise::BytewiseNode;
 use crate::nodes::check_node::CheckNode;
 use crate::nodes::checksum::{BuiltinHash, BytesSource, ChecksumNode, HashFunc};
@@ -55,7 +53,6 @@ use crate::nodes::element::ElementNode;
 use crate::nodes::enum_node::EnumNode;
 use crate::nodes::flags_enum::FlagsEnumNode;
 use crate::nodes::focused_seq::{FocusedSeqField, FocusedSeqNode};
-use crate::nodes::greedy_bytes::GreedyBytesNode;
 use crate::nodes::greedy_range::GreedyRangeNode;
 use crate::nodes::hex::{load_hex_display_classes, load_hexdump_display_classes, HexNode};
 use crate::nodes::hex_dump::HexDumpNode;
@@ -83,7 +80,6 @@ use crate::nodes::stop_if::{StopIfCondition, StopIfNode};
 use crate::nodes::strings::encoding::Encoding;
 use crate::nodes::strings::{
     CStringNode, GreedyStringNode, NullStrippedNode, NullTerminatedNode, PaddedStringNode,
-    PascalStringNode,
 };
 use crate::nodes::struct_node::{
     FieldMode, FieldName, InitDefault, StructField, StructNode, ValueKind,
@@ -95,8 +91,6 @@ use crate::nodes::tell::TellNode;
 use crate::nodes::terminated::TerminatedNode;
 use crate::nodes::transform::{ByteTransform, TransformNode};
 use crate::nodes::union::{ParseFrom, UnionNode, UnionSubcon};
-use crate::nodes::varint::VarIntNode;
-use crate::nodes::zigzag::ZigZagNode;
 use crate::nodes::{Construct, Node};
 use crate::schema::CompiledSchema;
 use crate::stream::Whence;
@@ -611,20 +605,8 @@ fn build_node_legacy(
 ) -> Result<Node, ConstructError> {
     // 旧路径：FormatFieldDescriptor / BytesDescriptor 的 extract 分支与 "ArrayDescriptor" 类名臂已删除
     //（由 ConstructorId 分派，见 build_node_with_meta）。
-    // 3. GreedyBytesDescriptor → Node::GreedyBytes
-    if desc.extract::<Py<GreedyBytesDescriptor>>().is_ok() {
-        return Ok(Node::GreedyBytes(GreedyBytesNode::new()));
-    }
-
-    // 3.5. BytesIntegerDescriptor → Node::BytesInteger
-    if let Ok(b) = desc.extract::<Py<BytesIntegerDescriptor>>() {
-        let b_ref = b.bind(py).get();
-        return Ok(Node::BytesInteger(BytesIntegerNode::new(
-            b_ref.length,
-            b_ref.signed,
-            b_ref.swapped,
-        )));
-    }
+    // BL-07c-1：GreedyBytesDescriptor / BytesIntegerDescriptor 的 extract 分支已删除
+    //（由 ConstructorId "primitive.greedy_bytes" / "primitive.bytes_integer" 分派）。
 
     // 4. StructMixin 子类引用 → Node::StructRef
     //    识别条件：desc 是类型（PyType）且拥有 `_construct_compiled` 属性。
@@ -703,14 +685,6 @@ fn build_node_legacy(
         // 仅支持常量 length（int）。表达式 length（FieldRef/ExprRef）编译期拒绝。
         // Python 侧 BitsInteger(length, signed, swapped) / Bit() / Nibble() / Octet()
         // 都映射到此描述符（Bit/Nibble/Octet 是 BitsInteger 的语法糖）。
-        "BitsIntegerDescriptor" => {
-            return Ok(Node::BitsInteger(build_bits_integer_node(
-                py,
-                desc,
-                field_index,
-                path_for_field(field_index),
-            )?));
-        }
         // BitwiseDescriptor → BitwiseNode（递归编译内部 subcon，bitwise=true）。
         // 对应 Python `Bitwise(subcon)`。内部 subcon 在 bit 域上下文编译。
         "BitwiseDescriptor" => {
@@ -953,65 +927,9 @@ fn build_node_legacy(
         "PassDescriptor" => return Ok(Node::Pass(PassNode::new())),
         // VarIntDescriptor → VarIntNode（LEB128 无符号变长整数）。
         // 纯 Python 描述符（无 Rust pyclass），按 type name 识别。
-        "VarIntDescriptor" => return Ok(Node::VarInt(VarIntNode::new())),
+        // BL-07c-1："VarIntDescriptor" / "ZigZagDescriptor" / 六个 strings 类名臂已删除
+        //（由 ConstructorId "primitive.varint" / "primitive.zigzag" / "strings.*" 分派）。
         // ZigZagDescriptor → ZigZagNode（有符号变长整数）。
-        "ZigZagDescriptor" => return Ok(Node::ZigZag(ZigZagNode::new())),
-        // CStringDescriptor → CStringNode（C 风格 null 终止字符串）。
-        // 编码字符串在编译期调 Encoding::from_user_str 解析（拒绝无后缀编码）。
-        "CStringDescriptor" => {
-            return Ok(Node::CString(build_cstring_node(py, desc, field_index)?));
-        }
-        // GreedyStringDescriptor → GreedyStringNode（读到 EOF + decode）。
-        "GreedyStringDescriptor" => {
-            return Ok(Node::GreedyString(build_greedy_string_node(
-                py,
-                desc,
-                field_index,
-            )?));
-        }
-        // PaddedStringDescriptor → PaddedStringNode（固定长度填充字符串）。
-        // length 可为 int 常量或表达式（与 BytesDescriptor 同模式）。
-        "PaddedStringDescriptor" => {
-            return Ok(Node::PaddedString(build_padded_string_node(
-                py,
-                desc,
-                field_index,
-                expr_programs,
-            )?));
-        }
-        // PascalStringDescriptor → PascalStringNode（长度前缀字符串）。
-        // 递归编译 lengthfield（沿用 field_index，与 BitwiseDescriptor 同模式）。
-        "PascalStringDescriptor" => {
-            return Ok(Node::PascalString(build_pascal_string_node(
-                py,
-                desc,
-                field_index,
-                expr_programs,
-                field_names,
-            )?));
-        }
-        // NullTerminatedDescriptor → NullTerminatedNode（null 终止包装器）。
-        // 递归编译 inner subcon（沿用 field_index）。
-        "NullTerminatedDescriptor" => {
-            return Ok(Node::NullTerminated(build_null_terminated_node(
-                py,
-                desc,
-                field_index,
-                expr_programs,
-                field_names,
-            )?));
-        }
-        // NullStrippedDescriptor → NullStrippedNode（null 剥离包装器）。
-        // 递归编译 inner subcon（沿用 field_index）。
-        "NullStrippedDescriptor" => {
-            return Ok(Node::NullStripped(build_null_stripped_node(
-                py,
-                desc,
-                field_index,
-                expr_programs,
-                field_names,
-            )?));
-        }
         // AdapterDescriptor → AdapterCallbackNode（用户面 Adapter 嵌入 Struct 钩子）。
         // subcon 在 Rust 内执行，_decode/_encode 通过 Py<PyAny> 引用回调。
         //
@@ -1371,7 +1289,7 @@ fn build_node_legacy(
 ///
 /// BitsInteger 编译期错误使用此路径（不含父 Struct 字段名上下文，
 /// 后者由 `with_field_context` 在上层附加）。
-fn path_for_field(field_index: usize) -> String {
+pub(crate) fn path_for_field(field_index: usize) -> String {
     format!("field {}", field_index)
 }
 
@@ -1397,7 +1315,7 @@ fn path_for_field(field_index: usize) -> String {
 ///
 /// [`ConstructError::Compilation`]：encoding 缺失、非字符串、或 [`Encoding::from_user_str`]
 /// 失败（未识别 / 无后缀编码，携带编码引导文本）。
-fn parse_encoding_attr(
+pub(crate) fn parse_encoding_attr(
     desc: &Bound<'_, PyAny>,
     field_index: usize,
 ) -> Result<Encoding, ConstructError> {
@@ -1510,7 +1428,7 @@ fn parse_bool_attr(
 /// 3. 解析 `include` / `require`（默认 false / true）。
 ///
 /// `consume` 参数当前被 Rust [`CStringNode`] 忽略（与 Python ``CString`` 实际行为一致）。
-fn build_cstring_node(
+pub(crate) fn build_cstring_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
@@ -1524,7 +1442,7 @@ fn build_cstring_node(
 }
 
 /// 从 `GreedyStringDescriptor` 构建 [`GreedyStringNode`]。
-fn build_greedy_string_node(
+pub(crate) fn build_greedy_string_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
@@ -1542,7 +1460,7 @@ fn build_greedy_string_node(
 ///    - Python int 常量 → [`BytesLength::Const`]（校验非负）。
 ///    - 非常量（FieldRef/ExprRef）→ 从 `expr_programs[field_index]["length"]` 取
 ///      ExprOp 列表 → [`BytesLength::Expr`]。
-fn build_padded_string_node(
+pub(crate) fn build_padded_string_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
@@ -1613,77 +1531,13 @@ fn build_padded_string_node(
     Ok(PaddedStringNode::new(length, encoding))
 }
 
-/// 从 `PascalStringDescriptor` 构建 [`PascalStringNode`]。
-///
-/// 编译路径：
-/// 1. 递归编译 lengthfield（沿用 field_index；与 BitwiseDescriptor 同模式）。
-/// 2. 解析 `encoding` → [`Encoding`]。
-///
-/// # 嵌套表达式（v0.1.1 起）
-///
-/// lengthfield 支持含表达式的子描述符（递归收集）；同字段内同名参数
-/// 不同表达式报 Compilation。
-fn build_pascal_string_node(
-    py: Python<'_>,
+/// [`build_null_terminated_node`] 的后半段（inner 已由调用方编译）。
+pub(crate) fn build_null_terminated_node_with(
+    _py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
-    field_names: &[String],
-) -> Result<PascalStringNode, ConstructError> {
-    let lengthfield_desc =
-        desc.getattr("lengthfield")
-            .map_err(|e| ConstructError::Compilation {
-                message: format!(
-                    "PascalStringDescriptor missing 'lengthfield' attribute: {} (field index {})",
-                    e, field_index
-                ),
-            })?;
-    let lengthfield_node = build_node_from_descriptor(
-        py,
-        &lengthfield_desc,
-        field_index,
-        expr_programs,
-        field_names,
-        false,
-    )?;
-    let encoding = parse_encoding_attr(desc, field_index)?;
-    Ok(PascalStringNode::new(lengthfield_node, encoding))
-}
-
-/// 从 `NullTerminatedDescriptor` 构建 [`NullTerminatedNode`]。
-///
-/// 编译路径：
-/// 1. 递归编译 inner subcon（沿用 field_index；与 BitwiseDescriptor 同模式）。
-/// 2. 解析 `term`（None → `b"\x00"` 默认；非 None → 用户传入字节串）。
-/// 3. 解析 `include` / `consume` / `require`（默认 false / true / true）。
-///
-/// # 限制（同 ArrayDescriptor）
-///
-/// inner subcon 不支持含表达式的子描述符。
-fn build_null_terminated_node(
-    py: Python<'_>,
-    desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
-    field_names: &[String],
+    inner_node: Node,
 ) -> Result<NullTerminatedNode, ConstructError> {
-    let inner_desc = desc
-        .getattr("subcon")
-        .map_err(|e| ConstructError::Compilation {
-            message: format!(
-                "NullTerminatedDescriptor missing 'subcon' attribute: {} (field index {})",
-                e, field_index
-            ),
-        })?;
-    let inner_node = build_node_from_descriptor(
-        py,
-        &inner_desc,
-        field_index,
-        expr_programs,
-        field_names,
-        false,
-    )?;
-
     // term：Python 侧默认 b"\x00"（已在 Descriptor __init__ 保证），此处直接读取。
     // 不调用 parse_term_attr(encoding, ...)：NullTerminated 不依赖 encoding 单元，
     // term 是独立的字节串（与 CString 不同，后者默认 term 由 encoding 决定）。
@@ -1715,38 +1569,13 @@ fn build_null_terminated_node(
     ))
 }
 
-/// 从 `NullStrippedDescriptor` 构建 [`NullStrippedNode`]。
-///
-/// 编译路径：
-/// 1. 递归编译 inner subcon（沿用 field_index；与 BitwiseDescriptor 同模式）。
-/// 2. 解析 `pad`（默认 `b"\x00"`）。
-///
-/// # 限制（同 ArrayDescriptor）
-///
-/// inner subcon 不支持含表达式的子描述符。
-fn build_null_stripped_node(
-    py: Python<'_>,
+/// [`build_null_stripped_node`] 的后半段（inner 已由调用方编译）。
+pub(crate) fn build_null_stripped_node_with(
+    _py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
-    field_names: &[String],
+    inner_node: Node,
 ) -> Result<NullStrippedNode, ConstructError> {
-    let inner_desc = desc
-        .getattr("subcon")
-        .map_err(|e| ConstructError::Compilation {
-            message: format!(
-                "NullStrippedDescriptor missing 'subcon' attribute: {} (field index {})",
-                e, field_index
-            ),
-        })?;
-    let inner_node = build_node_from_descriptor(
-        py,
-        &inner_desc,
-        field_index,
-        expr_programs,
-        field_names,
-        false,
-    )?;
     let pad = parse_pad_attr(desc, field_index)?;
     Ok(NullStrippedNode::with_pad(inner_node, pad))
 }
@@ -1766,7 +1595,7 @@ fn build_null_stripped_node(
 /// 编译期错误本来没有 path（Compilation 无 path 字段），但 message 中可包含
 /// field_index 与 path_for_field 上下文，便于在上层 `with_field_context`
 /// 附加父字段名后定位。
-fn build_bits_integer_node(
+pub(crate) fn build_bits_integer_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,

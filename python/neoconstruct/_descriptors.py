@@ -331,6 +331,8 @@ class BitsIntegerDescriptor:
     """
 
     __slots__ = ("length", "signed", "swapped")
+    #: BL-07c-1：构造器 ID（Rust 注册表 ``primitive.bits_integer`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "primitive.bits_integer"
 
     def __init__(self, length, signed=False, swapped=False):
         """初始化 BitsInteger 描述符。
@@ -1309,6 +1311,8 @@ class VarIntDescriptor:
     """
 
     __slots__ = ()
+    #: BL-07c-1：构造器 ID（Rust 注册表 ``primitive.varint`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "primitive.varint"
 
     # 类级别常量：VarInt 无表达式参数。
     _expr_params = {}
@@ -1336,6 +1340,8 @@ class ZigZagDescriptor:
     """
 
     __slots__ = ()
+    #: BL-07c-1：构造器 ID（Rust 注册表 ``primitive.zigzag`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "primitive.zigzag"
 
     # 类级别常量：ZigZag 无表达式参数。
     _expr_params = {}
@@ -1417,6 +1423,8 @@ class CStringDescriptor:
     """
 
     __slots__ = ("encoding", "term", "include", "consume", "require")
+    #: BL-07c-1：构造器 ID（Rust 注册表 ``strings.cstring`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "strings.cstring"
 
     def __init__(self, encoding, term=None, include=False, consume=True, require=True):
         """初始化 CString 描述符。
@@ -1485,6 +1493,8 @@ class GreedyStringDescriptor:
     """
 
     __slots__ = ("encoding",)
+    #: BL-07c-1：构造器 ID（Rust 注册表 ``strings.greedy_string`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "strings.greedy_string"
 
     def __init__(self, encoding):
         """初始化 GreedyString 描述符。
@@ -1541,6 +1551,8 @@ class PaddedStringDescriptor:
     """
 
     __slots__ = ("length", "encoding")
+    #: BL-07c-1：构造器 ID（Rust 注册表 ``strings.padded_string`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "strings.padded_string"
 
     def __init__(self, length, encoding):
         """初始化 PaddedString 描述符。
@@ -1615,6 +1627,8 @@ class PascalStringDescriptor:
     """
 
     __slots__ = ("lengthfield", "encoding")
+    #: BL-07c-1：构造器 ID（Rust 注册表 ``strings.pascal_string`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "strings.pascal_string"
 
     def __init__(self, lengthfield, encoding):
         """初始化 PascalString 描述符。
@@ -1680,6 +1694,8 @@ class NullTerminatedDescriptor:
     """
 
     __slots__ = ("subcon", "term", "include", "consume", "require")
+    #: BL-07c-1：构造器 ID（Rust 注册表 ``strings.null_terminated`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "strings.null_terminated"
 
     def __init__(self, subcon, term=b"\x00", include=False, consume=True, require=True):
         """初始化 NullTerminated 描述符。
@@ -1753,6 +1769,8 @@ class NullStrippedDescriptor:
     """
 
     __slots__ = ("subcon", "pad")
+    #: BL-07c-1：构造器 ID（Rust 注册表 ``strings.null_stripped`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "strings.null_stripped"
 
     def __init__(self, subcon, pad=b"\x00"):
         """初始化 NullStripped 描述符。

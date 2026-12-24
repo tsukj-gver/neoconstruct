@@ -2,7 +2,7 @@
 // ---------------------------------------------------------------------------
 
 use super::*;
-use crate::descriptors::{BytesDescriptor, FormatFieldDescriptor};
+use crate::descriptors::{BytesDescriptor, FormatFieldDescriptor, GreedyBytesDescriptor};
 use crate::nodes::format_field::PythonFormat;
 use pyo3::types::PyBytes;
 use std::collections::HashMap;
@@ -1980,6 +1980,7 @@ fn make_bits_integer_descriptor(
     // 定义类（含 _expr_params property，对常量 length 返回空 dict）
     let code = concat!(
         "class BitsIntegerDescriptor:\n",
+        "    __constructor_id__ = 'primitive.bits_integer'\n",
         "    def __init__(self, length, signed, swapped):\n",
         "        self.length = length\n",
         "        self.signed = signed\n",
@@ -2010,6 +2011,7 @@ fn make_bits_integer_expr_length_descriptor(py: Python<'_>) -> Py<PyAny> {
     let globals = PyDict::new_bound(py);
     let code = concat!(
         "class BitsIntegerDescriptor:\n",
+        "    __constructor_id__ = 'primitive.bits_integer'\n",
         "    def __init__(self, length, signed, swapped):\n",
         "        self.length = length\n",
         "        self.signed = signed\n",

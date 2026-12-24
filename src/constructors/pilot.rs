@@ -35,6 +35,25 @@ pub struct SiteMessages {
 /// 读取 `Static` / `StaticOrExprSite` 参数的描述符属性。
 /// - 必填缺失 → `Compilation("{owner} missing '{name}' attribute: {e} (field index {i})")`（旧 Array 文本）；
 /// - 可选缺失 → `None`（调用方按默认值处理，不报错；旧 `getattr("discard").unwrap_or(false)` 语义）。
+pub(super) fn required_attr<'a>(
+    c: &Compiler<'a>,
+    desc: &'a Bound<'a, PyAny>,
+    owner: &str,
+    name: &str,
+) -> Result<Bound<'a, PyAny>, ConstructError> {
+    let spec_owner = owner;
+    let _ = spec_owner;
+    match desc.getattr(name) {
+        Ok(v) => Ok(v),
+        Err(e) => Err(ConstructError::Compilation {
+            message: format!(
+                "{} missing '{}' attribute: {} (field index {})",
+                owner, name, e, c.field_index
+            ),
+        }),
+    }
+}
+
 fn param_attr<'a>(
     c: &Compiler<'a>,
     desc: &'a Bound<'a, PyAny>,

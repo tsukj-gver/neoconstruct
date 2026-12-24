@@ -16,15 +16,31 @@ import pytest
 import neoconstruct
 from neoconstruct import _constructors as C
 
-# 旧分派路径的描述符类型名 → 注册表 ID（影子对账表；07d 删除）。
+# 旧分派路径的描述符类型名 → 注册表 ID（影子对账表；对应旧分支已删除，07d 删除本表）。
 SHADOW_NAME_TO_ID = {
-    "FormatFieldDescriptor": "primitive.format_field",  # pyclass extract 分支
-    "BytesDescriptor": "primitive.bytes",  # pyclass extract 分支
-    "ArrayDescriptor": "arrays.array",  # 类名 match 臂
+    "FormatFieldDescriptor": "primitive.format_field",  # 原 pyclass extract 分支（已删）
+    "BytesDescriptor": "primitive.bytes",  # 原 pyclass extract 分支（已删）
+    "ArrayDescriptor": "arrays.array",  # 原类名 match 臂（已删）
+    "BitsIntegerDescriptor": "primitive.bits_integer",  # 07c-1
+    "BytesIntegerDescriptor": "primitive.bytes_integer",  # 07c-1（pyclass extract，已删）
+    "GreedyBytesDescriptor": "primitive.greedy_bytes",  # 07c-1（pyclass extract，已删）
+    "VarIntDescriptor": "primitive.varint",  # 07c-1
+    "ZigZagDescriptor": "primitive.zigzag",  # 07c-1
+    "CStringDescriptor": "strings.cstring",  # 07c-1
+    "GreedyStringDescriptor": "strings.greedy_string",  # 07c-1
+    "PaddedStringDescriptor": "strings.padded_string",  # 07c-1
+    "PascalStringDescriptor": "strings.pascal_string",  # 07c-1
+    "NullTerminatedDescriptor": "strings.null_terminated",  # 07c-1
+    "NullStrippedDescriptor": "strings.null_stripped",  # 07c-1
 }
 
 # BL-07a 已声明 ID 的公开描述符类（按名排序）。
-DECLARED = ["ArrayDescriptor", "BytesDescriptor", "FormatFieldDescriptor"]
+DECLARED = [
+    "ArrayDescriptor", "BitsIntegerDescriptor", "BytesDescriptor", "BytesIntegerDescriptor",
+    "CStringDescriptor", "FormatFieldDescriptor", "GreedyBytesDescriptor", "GreedyStringDescriptor",
+    "NullStrippedDescriptor", "NullTerminatedDescriptor", "PaddedStringDescriptor",
+    "PascalStringDescriptor", "VarIntDescriptor", "ZigZagDescriptor",
+]
 
 
 def _public_descriptor_classes():
@@ -39,7 +55,11 @@ def _public_descriptor_classes():
 def test_constructor_ids_sorted_unique_and_match_registry():
     ids = C.constructor_ids()
     assert list(ids) == sorted(ids) and len(set(ids)) == len(ids)
-    assert set(ids) == set(SHADOW_NAME_TO_ID.values())
+    assert set(ids) == set(SHADOW_NAME_TO_ID.values()) | {
+        "primitive.bits_integer", "primitive.bytes_integer", "primitive.greedy_bytes", "primitive.varint",
+        "primitive.zigzag", "strings.cstring", "strings.greedy_string", "strings.null_stripped",
+        "strings.null_terminated", "strings.padded_string", "strings.pascal_string",
+    }
     for i in ids:
         assert i.count(".") == 1 and i.split(".")[0] in {
             "primitive", "strings", "arrays", "streams", "wrappers", "lookup",
@@ -62,7 +82,7 @@ def test_spec_view_schema_is_fixed_shape():
         view = C.spec_of(_cls_by_id(cid))
         C.validate_view(view)
         assert view.id == cid and view.id.startswith(view.family + ".")
-        assert len(view.params) >= 1
+        assert len(view.params) >= 1 or cid in ("primitive.greedy_bytes", "primitive.varint", "primitive.zigzag")
         names = [p[0] for p in view.params]
         assert len(names) == len(set(names))
         for site_id, param, _ in view.expr_sites:
@@ -121,7 +141,7 @@ def test_id_is_class_level_and_factory_results_resolve():
     assert C.spec_of(type(neoconstruct.Bytes(2))).id == "primitive.bytes"
     # 未迁移 / 非描述符类 → LookupError。
     with pytest.raises(LookupError):
-        C.spec_of(type(neoconstruct.GreedyBytes))
+        C.spec_of(type(neoconstruct.GreedyRange(neoconstruct.Byte)))
     with pytest.raises(LookupError):
         C.spec_of(int)
 
@@ -145,8 +165,8 @@ def test_zero_behavior_change_compile_parse_build_pilot():
 def test_unmigrated_public_descriptor_classes_snapshot():
     """BL-07a 覆盖边界（如实）：未声明 ID 的公开描述符类快照。07b/07c 迁移时必须同步更新。"""
     unmigrated = [n for n, cls in _public_descriptor_classes() if not hasattr(cls, "__constructor_id__")]
-    assert len(unmigrated) == 54, unmigrated
-    assert "GreedyBytesDescriptor" in unmigrated and "SwitchDescriptor" in unmigrated
+    assert len(unmigrated) == 43, unmigrated
+    assert "GreedyRangeDescriptor" in unmigrated and "SwitchDescriptor" in unmigrated
 
 
 # ---------------------------------------------------------------------------
@@ -221,7 +241,7 @@ def test_instance_attribute_cannot_override_class_id():
 def test_no_builder_placeholder_set_is_explicit():
     """Rust 单测 no_builder_is_only_an_07a_placeholder 守护：07b 切分派时必须翻转。"""
     # Python 侧只能观察 ID 集合；占位集合在 Rust 测试中显式列出。
-    assert C.constructor_ids() == ("arrays.array", "primitive.bytes", "primitive.format_field")
+    assert len(C.constructor_ids()) == 14
 
 
 # ---------------------------------------------------------------------------
@@ -418,3 +438,117 @@ def test_07b_array_child_compilation_keeps_legacy_bitwise_false():
 
     r3 = B3.parse(b"\xaa\xaa\xff")
     assert r3.x == [None, None]
+
+
+# ---------------------------------------------------------------------------
+# BL-07c-1：primitive 其余族 + strings 族迁移
+# ---------------------------------------------------------------------------
+
+
+def test_07c1_specs_declare_params_sites_children():
+    b = C.spec_of(_cls_by_id("primitive.bits_integer"))
+    assert [p[:2] for p in b.params] == [("length", "static"), ("signed", "static"), ("swapped", "static")]
+    assert all(p[2] for p in b.params)
+    assert C.spec_of(_cls_by_id("primitive.bytes_integer")).params == b.params
+    for cid in ("primitive.greedy_bytes", "primitive.varint", "primitive.zigzag"):
+        assert C.spec_of(_cls_by_id(cid)).params == ()
+    ps = C.spec_of(_cls_by_id("strings.padded_string"))
+    assert ps.params[0] == ("length", "static_or_expr_site", True, False) and ps.params[1][0] == "encoding"
+    assert ps.expr_sites == (("length", "length", "int"),)
+    pa = C.spec_of(_cls_by_id("strings.pascal_string"))
+    assert pa.params[0] == ("lengthfield", "child", True, False) and pa.children == (("lengthfield", "single"),)
+    for cid in ("strings.null_terminated", "strings.null_stripped"):
+        v = C.spec_of(_cls_by_id(cid))
+        assert v.params[0] == ("subcon", "child", True, False) and v.children == (("subcon", "single"),)
+    cs = C.spec_of(_cls_by_id("strings.cstring"))
+    assert [p[0] for p in cs.params] == ["encoding", "term", "include", "consume", "require"]
+    assert cs.params[0][2] is True and all(p[2] is False for p in cs.params[1:])
+
+
+def test_07c1_strings_and_primitive_roundtrip_and_semantics():
+    from dataclasses import dataclass
+    from typing import Any
+
+    from neoconstruct import (
+        Byte, Bytes, CString, GreedyString, Int8ub, NullStripped, NullTerminated, PaddedString,
+        PascalString, StructMixin, VarInt, ZigZag, field,
+    )
+
+    def rt(cls, data):
+        pkt = cls.parse(data)
+        assert pkt.build() == data
+        return pkt
+
+    @dataclass
+    class A(StructMixin):
+        cs: str = field(CString("utf8"))
+        n: int = field(Int8ub)
+        ps: str = field(PaddedString(n, "utf8"))
+        pas: str = field(PascalString(Int8ub, "utf8"))
+        nt: bytes = field(NullTerminated(Byte, term=b"\x00"))
+        v: int = field(VarInt)
+        z: int = field(ZigZag)
+
+    data = b"hi\x00" + bytes([3]) + b"abc" + bytes([2]) + b"xy" + b"\x01\x02\x00" + bytes([200, 1]) + bytes([2])
+    # NullTerminated(Byte) 的既有语义（与 43ac8f6 逐字一致）：parse 只取首字节并消费 term，
+    # build 写回值 + term；后续字段从 term 之后继续。
+    built = data[:10] + b"\x01\x00" + bytes([200, 1, 2])
+    pkt = A.parse(data)
+    assert pkt.build() == built and A.parse(built).build() == built
+    assert (pkt.cs, pkt.n, pkt.ps, pkt.pas) == ("hi", 3, "abc", "xy")
+    assert pkt.nt == 1 and pkt.v == 200 and pkt.z == 1
+
+    @dataclass
+    class NS(StructMixin):
+        x: Any = field(NullStripped(Bytes(4)))
+
+    # NullStripped 语义与基线逐字一致（含对含 pad 输入的既有 StreamError 行为）。
+    assert NS.parse(b"abcd").x == b"abcd" and NS(x=b"abcd").build() == b"abcd"
+    with pytest.raises(neoconstruct.StreamError):
+        NS.parse(b"ab\x00\x00")
+
+    @dataclass
+    class G(StructMixin):
+        gs: str = field(GreedyString("utf8"))
+
+    assert rt(G, b"world").gs == "world"
+
+
+def test_07c1_bits_integer_still_rejects_expression_length_with_legacy_text():
+    from dataclasses import dataclass
+    from typing import Any
+
+    from neoconstruct import CompilationError, Nibble, StructMixin, field
+
+    @dataclass
+    class Ok(StructMixin):
+        b: Any = field(neoconstruct.BitsInteger(4))
+
+    with pytest.raises(CompilationError, match="BitsInteger expression length not supported"):
+
+        @dataclass
+        class Q(StructMixin):
+            n: int = field(neoconstruct.BitsInteger(4))
+            b: Any = field(neoconstruct.BitsInteger(n))
+
+
+def test_07c1_renamed_subclassed_strings_dispatch_by_id():
+    from dataclasses import dataclass
+    from typing import Any
+
+    from neoconstruct import Byte, Bytes, StructMixin, field
+    from neoconstruct._descriptors import NullStrippedDescriptor
+
+    class Renamed(NullStrippedDescriptor):  # 旧类名臂已删除：仅凭 ID 分派
+        pass
+
+    @dataclass
+    class P(StructMixin):
+        x: Any = field(Renamed(Bytes(4), pad=b"\x00"))
+
+    assert P.parse(b"abcd").x == b"abcd" and P(x=b"abcd").build() == b"abcd"
+    with pytest.raises(neoconstruct.CompilationError):
+
+        @dataclass
+        class Q(StructMixin):
+            x: Any = field(type("NullStrippedDescriptor", (), {"__init__": lambda s: None})())
