@@ -32,7 +32,7 @@ use pyo3::ffi;
 use pyo3::ffi::c_str;
 use pyo3::prelude::*;
 use pyo3::sync::GILOnceCell;
-use pyo3::types::{PyAny, PyString, PyTuple, PyType};
+use pyo3::types::{PyAny, PyModule, PyString, PyTuple, PyType};
 
 // L7 唯一分类学与回调点标识（CallSite / ErrorCategory 定义在 call_user.rs，
 // error.rs 与 call_user.rs 互为同 crate 内的循环引用，Rust 允许）。
@@ -915,6 +915,172 @@ impl ConstructError {
 // Python 异常类缓存
 // ---------------------------------------------------------------------------
 
+/// Rust 侧 Python 异常类分类（全部缓存类；不含 Python-only 的 `TimestampError`）。
+///
+/// 判别值就是 [`ERROR_CLASS_SPECS`] 与 [`ExceptionClasses::classes`] 的下标。
+#[repr(usize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum ErrorClass {
+    Stream = 0,
+    FormatField,
+    FieldLength,
+    Sizeof,
+    Compilation,
+    UnresolvedReference,
+    Generic,
+    FieldValueMissing,
+    ConstructErrorBase,
+    Integer,
+    Padding,
+    Range,
+    Repeat,
+    StopField,
+    IndexField,
+    String,
+    Explicit,
+    Select,
+    Const,
+    Check,
+    Checksum,
+    Terminated,
+    CancelParsing,
+    Mapping,
+    Validation,
+    Union,
+    Rotation,
+    NamedTuple,
+}
+
+/// `ErrorClass` 到 Python `._errors` 类名的单一映射（下标 = 判别值）。
+struct ErrorClassSpec {
+    class: ErrorClass,
+    python_name: &'static str,
+}
+
+/// 缓存异常类数量 = 最后一个枚举判别值 + 1。
+const ERROR_CLASS_COUNT: usize = ErrorClass::NamedTuple as usize + 1;
+
+/// 全部 Python 异常类的单一表：顺序必须与 [`ErrorClass`] 判别值一致。
+const ERROR_CLASS_SPECS: [ErrorClassSpec; ERROR_CLASS_COUNT] = [
+    ErrorClassSpec {
+        class: ErrorClass::Stream,
+        python_name: "StreamError",
+    },
+    ErrorClassSpec {
+        class: ErrorClass::FormatField,
+        python_name: "FormatFieldError",
+    },
+    ErrorClassSpec {
+        class: ErrorClass::FieldLength,
+        python_name: "FieldLengthError",
+    },
+    ErrorClassSpec {
+        class: ErrorClass::Sizeof,
+        python_name: "SizeofError",
+    },
+    ErrorClassSpec {
+        class: ErrorClass::Compilation,
+        python_name: "CompilationError",
+    },
+    ErrorClassSpec {
+        class: ErrorClass::UnresolvedReference,
+        python_name: "UnresolvedReferenceError",
+    },
+    ErrorClassSpec {
+        class: ErrorClass::Generic,
+        python_name: "GenericConstructError",
+    },
+    ErrorClassSpec {
+        class: ErrorClass::FieldValueMissing,
+        python_name: "FieldValueMissingError",
+    },
+    ErrorClassSpec {
+        class: ErrorClass::ConstructErrorBase,
+        python_name: "ConstructError",
+    },
+    ErrorClassSpec {
+        class: ErrorClass::Integer,
+        python_name: "IntegerError",
+    },
+    ErrorClassSpec {
+        class: ErrorClass::Padding,
+        python_name: "PaddingError",
+    },
+    ErrorClassSpec {
+        class: ErrorClass::Range,
+        python_name: "RangeError",
+    },
+    ErrorClassSpec {
+        class: ErrorClass::Repeat,
+        python_name: "RepeatError",
+    },
+    ErrorClassSpec {
+        class: ErrorClass::StopField,
+        python_name: "StopFieldError",
+    },
+    ErrorClassSpec {
+        class: ErrorClass::IndexField,
+        python_name: "IndexFieldError",
+    },
+    ErrorClassSpec {
+        class: ErrorClass::String,
+        python_name: "StringError",
+    },
+    ErrorClassSpec {
+        class: ErrorClass::Explicit,
+        python_name: "ExplicitError",
+    },
+    ErrorClassSpec {
+        class: ErrorClass::Select,
+        python_name: "SelectError",
+    },
+    ErrorClassSpec {
+        class: ErrorClass::Const,
+        python_name: "ConstError",
+    },
+    ErrorClassSpec {
+        class: ErrorClass::Check,
+        python_name: "CheckError",
+    },
+    ErrorClassSpec {
+        class: ErrorClass::Checksum,
+        python_name: "ChecksumError",
+    },
+    ErrorClassSpec {
+        class: ErrorClass::Terminated,
+        python_name: "TerminatedError",
+    },
+    ErrorClassSpec {
+        class: ErrorClass::CancelParsing,
+        python_name: "CancelParsing",
+    },
+    ErrorClassSpec {
+        class: ErrorClass::Mapping,
+        python_name: "MappingError",
+    },
+    ErrorClassSpec {
+        class: ErrorClass::Validation,
+        python_name: "ValidationError",
+    },
+    ErrorClassSpec {
+        class: ErrorClass::Union,
+        python_name: "UnionError",
+    },
+    ErrorClassSpec {
+        class: ErrorClass::Rotation,
+        python_name: "RotationError",
+    },
+    ErrorClassSpec {
+        class: ErrorClass::NamedTuple,
+        python_name: "NamedTupleError",
+    },
+];
+
+/// `_errors.__all__` 中仅 Python 宏层使用、没有 Rust `ConstructError` 变体的异常类
+/// （测试对账 allowlist；不进入 Rust 缓存/is_builtin_class）。
+#[cfg(test)]
+const PYTHON_ONLY_EXCEPTION_CLASSES: &[&str] = &["TimestampError"];
+
 /// 全局缓存的 Python 异常类引用。
 ///
 /// 在模块初始化（[`init_exception_classes`]）时一次性填充，之后
@@ -922,96 +1088,10 @@ impl ConstructError {
 ///
 /// 缓存未初始化时（如单元测试中），[`From`] 实现回退到 [`PyValueError`]，
 /// 错误消息不丢失（仍包含 path）。
-///
-/// 字段全部为 `Py<PyType>`（Python 异常类的引用），通过 GIL 安全访问。
+#[derive(Debug)]
 struct ExceptionClasses {
-    /// 对应 `ConstructError::Stream`。
-    stream_error: Py<PyType>,
-    /// 对应 `ConstructError::FormatField`。
-    format_field_error: Py<PyType>,
-    /// 对应 `ConstructError::FieldLength`。
-    field_length_error: Py<PyType>,
-    /// 对应 `ConstructError::Sizeof`。
-    /// Python 的 `SizeofError`，内核 sizeof 失败（无静态尺寸/动态 modulus）。
-    sizeof_error: Py<PyType>,
-    /// 对应 `ConstructError::Compilation`。
-    compilation_error: Py<PyType>,
-    /// 对应 `ConstructError::UnresolvedReference`。
-    unresolved_reference_error: Py<PyType>,
-    /// 对应 `ConstructError::Generic`。
-    generic_construct_error: Py<PyType>,
-    /// 对应 `ConstructError::BuildValueMissing`。
-    /// Python 的 `FieldValueMissingError`（build 时字段缺值）。
-    field_value_missing_error: Py<PyType>,
-    /// `ConstructError` 基类，用于 Expr* 变体
-    /// （ExprType / ExprFieldMissing / ExprContext / ExprDivByZero /
-    /// ExprOverflow / ExprStackUnderflow）。
-    ///
-    /// 当前无专门的 ExprError Python 类，统一映射到基类。
-    /// 若需更精确的错误类型映射，可增加专门的 ExprError 类并在此缓存。
-    construct_error_base: Py<PyType>,
-    /// 对应 `ConstructError::Integer`。
-    /// Python construct 的 `IntegerError`，用于 BitsInteger 节点的运行时错误。
-    integer_error: Py<PyType>,
-    /// 对应 `ConstructError::Padding`。
-    /// Python construct 的 `PaddingError`，用于 Padding 字段的非法 pattern 等。
-    padding_error: Py<PyType>,
-    /// 对应 `ConstructError::Range`。
-    /// Python construct 的 `RangeError`，用于 Array count 无效等。
-    range_error: Py<PyType>,
-    /// 对应 `ConstructError::Repeat`。
-    /// Python construct 的 `RepeatError`，用于 RepeatUntil build 无元素满足终止表达式。
-    repeat_error: Py<PyType>,
-    /// 对应 `ConstructError::StopField`。
-    /// Python construct 的 `StopFieldError`，StopIf 早停信号。
-    stop_field_error: Py<PyType>,
-    /// 对应 `ConstructError::IndexField`。
-    /// Python construct 的 `IndexFieldError`，Index 节点 _index 缺失（保留）。
-    index_field_error: Py<PyType>,
-    /// 对应 `ConstructError::String`。
-    /// Python construct 的 `StringError`（core.py L54），String 系列构造器的
-    /// 编解码失败 / 非 Unicode 输入等。
-    string_error: Py<PyType>,
-    /// 对应 `ConstructError::Explicit`。
-    /// Python construct 的 `ExplicitError`（core.py L89），用户主动抛出的错误
-    /// （Select / Peek 不吞掉，直接向上传播）。
-    explicit_error: Py<PyType>,
-    /// 对应 `ConstructError::Select`。
-    /// Python construct 的 `SelectError`（core.py L109），Select 遍历全部
-    /// subcons 后无成功者。
-    select_error: Py<PyType>,
-    // === 校验与取消类（Const / Check / Checksum / Terminated / CancelParsing）===
-    /// 对应 `ConstructError::Const`。
-    /// Python construct 的 `ConstError`（core.py L74）。
-    const_error: Py<PyType>,
-    /// 对应 `ConstructError::Check`。
-    /// Python construct 的 `CheckError`（core.py L84）。
-    check_error: Py<PyType>,
-    /// 对应 `ConstructError::Checksum`。
-    /// Python construct 的 `ChecksumError`（core.py L144）。
-    checksum_error: Py<PyType>,
-    /// 对应 `ConstructError::Terminated`。
-    /// Python construct 的 `TerminatedError`（core.py L129）。
-    terminated_error: Py<PyType>,
-    /// 对应 `ConstructError::CancelParsing`。
-    /// Python construct 的 `CancelParsing`（core.py L149）。用户主动取消解析。
-    cancel_parsing_error: Py<PyType>,
-    // === Mapping / Validation / Union / Rotation / NamedTuple ===
-    /// 对应 `ConstructError::Mapping`。
-    /// Python construct 的 `MappingError`（core.py L102）。
-    mapping_error: Py<PyType>,
-    /// 对应 `ConstructError::Validation`。
-    /// Python construct 的 `ValidationError`（core.py L125）。
-    validation_error: Py<PyType>,
-    /// 对应 `ConstructError::Union`。
-    /// Python construct 的 `UnionError`（core.py L130）。
-    union_error: Py<PyType>,
-    /// 对应 `ConstructError::Rotation`。
-    /// Python construct 的 `RotationError`（core.py L138）。
-    rotation_error: Py<PyType>,
-    /// 对应 `ConstructError::NamedTuple`。
-    /// Python construct 的 `NamedTupleError`（core.py L120）。
-    namedtuple_error: Py<PyType>,
+    /// 下标为 [`ErrorClass`] 的判别值。
+    classes: [Py<PyType>; ERROR_CLASS_COUNT],
 }
 
 /// 全局 Python 异常类缓存。
@@ -1023,69 +1103,27 @@ struct ExceptionClasses {
 static EXCEPTIONS: GILOnceCell<ExceptionClasses> = GILOnceCell::new();
 
 impl ExceptionClasses {
+    /// 按 [`ErrorClass`] 取缓存的 Python 异常类引用（下标访问，不 incref）。
+    fn get(&self, class: ErrorClass) -> &Py<PyType> {
+        &self.classes[class as usize]
+    }
+
     /// 检查 `cls_ptr` 是否确切等于缓存中某个内置异常类（指针相等比较）。
     ///
     /// 用于 fast-path 前置条件检查：仅当 `cls` 是
     /// 确切内置异常类时，才能安全跳过 Python `__init__` 字节码；用户子类化必须
     /// 走 `call1` 慢路径，否则会绕过用户的 `__init__` 重写。
     ///
-    /// # 子类化检测方法
-    ///
     /// 用裸指针相等比较，**而非** `PyType_IsSubtype`：后者检查"A 是否 B 的子类"，
     /// 对任何子类返回 true，不适用于"是否确切等于内置类"判定。指针比较直接判定
     /// 对象身份，仅确切类型（无子类）才返回 true。
-    ///
-    /// # 参数
-    ///
-    /// - `cls_ptr`：待判定的 Python 类型对象指针（来自 `Bound<PyType>::as_ptr()`
-    ///   或 `Py<PyType>::as_ptr()`，两者均返回 `*mut PyObject`）。
-    ///
-    /// # 返回
-    ///
-    /// `true` 表示 `cls_ptr` 等于 16 个内置异常类之一，可进入 fast-path；
-    /// `false` 表示用户子类化或未知类，走慢路径。
     fn is_builtin_class(&self, cls_ptr: *mut ffi::PyObject) -> bool {
-        // Py<PyType>::as_ptr() 返回 *mut PyObject（与 Bound<PyType>::as_ptr() 一致）。
-        // 比较裸指针即可判定是否同一对象（CPython 类型对象是单例）。
-        //
-        // 数组覆盖全部 28 个缓存异常类；新增缓存字段时需同步扩容此数组与类型长度。
-        let builtin_ptrs: [*mut ffi::PyObject; 28] = [
-            self.stream_error.as_ptr(),
-            self.format_field_error.as_ptr(),
-            self.field_length_error.as_ptr(),
-            self.sizeof_error.as_ptr(),
-            self.compilation_error.as_ptr(),
-            self.unresolved_reference_error.as_ptr(),
-            self.generic_construct_error.as_ptr(),
-            self.field_value_missing_error.as_ptr(),
-            self.construct_error_base.as_ptr(),
-            self.integer_error.as_ptr(),
-            self.padding_error.as_ptr(),
-            self.range_error.as_ptr(),
-            self.repeat_error.as_ptr(),
-            self.stop_field_error.as_ptr(),
-            self.index_field_error.as_ptr(),
-            self.string_error.as_ptr(),
-            self.explicit_error.as_ptr(),
-            self.select_error.as_ptr(),
-            // 校验与取消类（Const / Check / Checksum / Terminated / CancelParsing）。
-            self.const_error.as_ptr(),
-            self.check_error.as_ptr(),
-            self.checksum_error.as_ptr(),
-            self.terminated_error.as_ptr(),
-            self.cancel_parsing_error.as_ptr(),
-            // Mapping / Validation / Union / Rotation / NamedTuple。
-            self.mapping_error.as_ptr(),
-            self.validation_error.as_ptr(),
-            self.union_error.as_ptr(),
-            self.rotation_error.as_ptr(),
-            self.namedtuple_error.as_ptr(),
-        ];
-        builtin_ptrs.contains(&cls_ptr)
+        self.classes.iter().any(|class| class.as_ptr() == cls_ptr)
     }
 }
 
-/// 在模块初始化时调用，从 `neoconstruct._errors` 缓存 Python 异常类引用。
+/// 在模块初始化时调用，按 [`ERROR_CLASS_SPECS`] 顺序从 `neoconstruct._errors`
+/// 缓存 Python 异常类引用。
 ///
 /// 必须在 [`crate::_neoconstruct_core`] 模块初始化函数中调用一次。多次调用幂等
 /// （后续调用因已初始化而立即返回 `Ok(())`）。
@@ -1096,51 +1134,14 @@ impl ExceptionClasses {
 /// # 错误
 ///
 /// - `neoconstruct._errors` 模块不存在（环境异常，理论上不应发生）。
-/// - 模块中缺少预期的异常类（开发期错误）。
+/// - 模块中缺少预期的异常类或属性不是类型（开发期错误，直接返回 PyErr）。
 pub fn init_exception_classes(py: Python<'_>) -> PyResult<()> {
     if EXCEPTIONS.get(py).is_some() {
         return Ok(());
     }
 
     let errors_module = py.import_bound("neoconstruct._errors")?;
-    let get = |name: &str| -> PyResult<Py<PyType>> {
-        errors_module
-            .getattr(name)
-            .and_then(|attr| attr.extract::<Py<PyType>>())
-    };
-
-    let classes = ExceptionClasses {
-        stream_error: get("StreamError")?,
-        format_field_error: get("FormatFieldError")?,
-        field_length_error: get("FieldLengthError")?,
-        sizeof_error: get("SizeofError")?,
-        compilation_error: get("CompilationError")?,
-        unresolved_reference_error: get("UnresolvedReferenceError")?,
-        generic_construct_error: get("GenericConstructError")?,
-        field_value_missing_error: get("FieldValueMissingError")?,
-        construct_error_base: get("ConstructError")?,
-        integer_error: get("IntegerError")?,
-        padding_error: get("PaddingError")?,
-        range_error: get("RangeError")?,
-        repeat_error: get("RepeatError")?,
-        stop_field_error: get("StopFieldError")?,
-        index_field_error: get("IndexFieldError")?,
-        string_error: get("StringError")?,
-        explicit_error: get("ExplicitError")?,
-        select_error: get("SelectError")?,
-        // 校验与取消类（Const / Check / Checksum / Terminated / CancelParsing）。
-        const_error: get("ConstError")?,
-        check_error: get("CheckError")?,
-        checksum_error: get("ChecksumError")?,
-        terminated_error: get("TerminatedError")?,
-        cancel_parsing_error: get("CancelParsing")?,
-        // Mapping / Validation / Union / Rotation / NamedTuple。
-        mapping_error: get("MappingError")?,
-        validation_error: get("ValidationError")?,
-        union_error: get("UnionError")?,
-        rotation_error: get("RotationError")?,
-        namedtuple_error: get("NamedTupleError")?,
-    };
+    let classes = load_exception_classes(&errors_module)?;
 
     // GILOnceCell::set 在已初始化时返回 Err(value)。由于前面已检查，这里应成功；
     // 即使并发竞争（不会发生，因为模块初始化持有 GIL），也安全降级。
@@ -1148,10 +1149,79 @@ pub fn init_exception_classes(py: Python<'_>) -> PyResult<()> {
     Ok(())
 }
 
-/// 根据变体选择对应的 Python 异常类引用。
+/// 按 [`ERROR_CLASS_SPECS`] 从模块取全部异常类并组装缓存（不触碰 [`EXCEPTIONS`]）。
+fn load_exception_classes(errors_module: &Bound<'_, PyModule>) -> PyResult<ExceptionClasses> {
+    let get = |name: &str| -> PyResult<Py<PyType>> {
+        errors_module
+            .getattr(name)
+            .and_then(|attr| attr.extract::<Py<PyType>>())
+    };
+
+    let mut slots = Vec::with_capacity(ERROR_CLASS_COUNT);
+    for (index, spec) in ERROR_CLASS_SPECS.iter().enumerate() {
+        if spec.class as usize != index {
+            return Err(PyValueError::new_err(
+                "ERROR_CLASS_SPECS order must match ErrorClass discriminants",
+            ));
+        }
+        slots.push(get(spec.python_name)?);
+    }
+    let classes: [Py<PyType>; ERROR_CLASS_COUNT] = slots
+        .try_into()
+        .unwrap_or_else(|_| unreachable!("ERROR_CLASS_SPECS length defines the cache array"));
+    Ok(ExceptionClasses { classes })
+}
+
+/// `ConstructError` 到 [`ErrorClass`] 的唯一穷尽映射。
 ///
-/// 不存在对应类时（如未来新增变体），返回 `None`，调用方应回退到
-/// [`PyValueError`] 或 [`construct_error`](ExceptionClasses::construct_error) 基类。
+/// - 常规变体 → 同名类；`BitField` → `Stream`；`Expr*`、`Host`、`Invariant` → 基类。
+/// - `User { error, .. }` 递归按内层错误分类。
+/// - `Explicit` / `CancelParsing` 映射到各自类；但 [`construct_error_to_pyerr`] 对
+///   两者的 `original` 直通在调用本映射前完成（保留 traceback 与用户子类）。
+///
+/// 不设通配分支：新增 `ConstructError` 变体时编译器强制在此给出映射。
+fn error_class_for(err: &ConstructError) -> ErrorClass {
+    match err {
+        ConstructError::Stream { .. } | ConstructError::BitField { .. } => ErrorClass::Stream,
+        ConstructError::FormatField { .. } => ErrorClass::FormatField,
+        ConstructError::FieldLength { .. } => ErrorClass::FieldLength,
+        ConstructError::Sizeof { .. } => ErrorClass::Sizeof,
+        ConstructError::Compilation { .. } => ErrorClass::Compilation,
+        ConstructError::UnresolvedReference { .. } => ErrorClass::UnresolvedReference,
+        ConstructError::Generic { .. } => ErrorClass::Generic,
+        ConstructError::BuildValueMissing { .. } => ErrorClass::FieldValueMissing,
+        ConstructError::ExprType { .. }
+        | ConstructError::ExprFieldMissing { .. }
+        | ConstructError::ExprContext { .. }
+        | ConstructError::ExprDivByZero { .. }
+        | ConstructError::ExprOverflow { .. }
+        | ConstructError::ExprStackUnderflow { .. }
+        | ConstructError::Host(_)
+        | ConstructError::Invariant { .. } => ErrorClass::ConstructErrorBase,
+        ConstructError::Integer { .. } => ErrorClass::Integer,
+        ConstructError::Padding { .. } => ErrorClass::Padding,
+        ConstructError::Range { .. } => ErrorClass::Range,
+        ConstructError::Repeat { .. } => ErrorClass::Repeat,
+        ConstructError::StopField { .. } => ErrorClass::StopField,
+        ConstructError::IndexField { .. } => ErrorClass::IndexField,
+        ConstructError::String { .. } => ErrorClass::String,
+        ConstructError::Explicit { .. } => ErrorClass::Explicit,
+        ConstructError::Select { .. } => ErrorClass::Select,
+        ConstructError::Const { .. } => ErrorClass::Const,
+        ConstructError::Check { .. } => ErrorClass::Check,
+        ConstructError::Checksum { .. } => ErrorClass::Checksum,
+        ConstructError::Terminated { .. } => ErrorClass::Terminated,
+        ConstructError::CancelParsing { .. } => ErrorClass::CancelParsing,
+        ConstructError::Mapping { .. } => ErrorClass::Mapping,
+        ConstructError::Validation { .. } => ErrorClass::Validation,
+        ConstructError::Union { .. } => ErrorClass::Union,
+        ConstructError::Rotation { .. } => ErrorClass::Rotation,
+        ConstructError::NamedTuple { .. } => ErrorClass::NamedTuple,
+        ConstructError::User { error, .. } => error_class_for(error),
+    }
+}
+
+/// 根据 [`error_class_for`] 选择对应的 Python 异常类引用。
 ///
 /// # 借用返回（避免 incref 开销）
 ///
@@ -1164,63 +1234,7 @@ fn select_exception_class<'py>(
     classes: &'py ExceptionClasses,
     py: Python<'py>,
 ) -> &'py Bound<'py, PyType> {
-    let cls: &Py<PyType> = match err {
-        ConstructError::Stream { .. } => &classes.stream_error,
-        ConstructError::FormatField { .. } => &classes.format_field_error,
-        ConstructError::FieldLength { .. } => &classes.field_length_error,
-        ConstructError::Sizeof { .. } => &classes.sizeof_error,
-        ConstructError::Compilation { .. } => &classes.compilation_error,
-        ConstructError::UnresolvedReference { .. } => &classes.unresolved_reference_error,
-        ConstructError::Generic { .. } => &classes.generic_construct_error,
-        // build 时字段缺值映射到 FieldValueMissingError。
-        ConstructError::BuildValueMissing { .. } => &classes.field_value_missing_error,
-        // Expr* 变体无专门的 Python 异常类，统一映射到基类 ConstructError。
-        ConstructError::ExprType { .. }
-        | ConstructError::ExprFieldMissing { .. }
-        | ConstructError::ExprContext { .. }
-        | ConstructError::ExprDivByZero { .. }
-        | ConstructError::ExprOverflow { .. }
-        | ConstructError::ExprStackUnderflow { .. } => &classes.construct_error_base,
-        // BitField：Python construct 无独立 BitFieldError，
-        // 复用 StreamError（与 Python RestreamedBytesIO.close 缓冲
-        // 清空校验的 StreamError 对齐）。
-        ConstructError::BitField { .. } => &classes.stream_error,
-        // BitsInteger 运行时错误映射到 Python IntegerError，
-        // 与 Python construct 的 IntegerError 对齐（core.py L49/L1367 等）。
-        ConstructError::Integer { .. } => &classes.integer_error,
-        // Padding 错误映射到 Python PaddingError（core.py L124/L4146）。
-        ConstructError::Padding { .. } => &classes.padding_error,
-        // Array 系列。
-        ConstructError::Range { .. } => &classes.range_error,
-        ConstructError::Repeat { .. } => &classes.repeat_error,
-        ConstructError::StopField { .. } => &classes.stop_field_error,
-        ConstructError::IndexField { .. } => &classes.index_field_error,
-        // String 系列错误映射到 Python StringError（core.py L54）。
-        ConstructError::String { .. } => &classes.string_error,
-        // 显式错误映射到 Python ExplicitError（core.py L89）。
-        ConstructError::Explicit { .. } => &classes.explicit_error,
-        // Select 错误映射到 Python SelectError（core.py L109）。
-        ConstructError::Select { .. } => &classes.select_error,
-        // 校验与取消类（Const / Check / Checksum / Terminated / CancelParsing）。
-        ConstructError::Const { .. } => &classes.const_error,
-        ConstructError::Check { .. } => &classes.check_error,
-        ConstructError::Checksum { .. } => &classes.checksum_error,
-        ConstructError::Terminated { .. } => &classes.terminated_error,
-        ConstructError::CancelParsing { .. } => &classes.cancel_parsing_error,
-        // Mapping / Validation / Union / Rotation / NamedTuple。
-        ConstructError::Mapping { .. } => &classes.mapping_error,
-        ConstructError::Validation { .. } => &classes.validation_error,
-        ConstructError::Union { .. } => &classes.union_error,
-        ConstructError::Rotation { .. } => &classes.rotation_error,
-        ConstructError::NamedTuple { .. } => &classes.namedtuple_error,
-        // Host 直通异常在 From 入口已原样返回，不会到达这里；兜底映射到基类。
-        ConstructError::Host(_) | ConstructError::Invariant { .. } => &classes.construct_error_base,
-        // User 包装按节点结构化包装错误选择 Python 类。
-        ConstructError::User { error, .. } => return select_exception_class(error, classes, py),
-    };
-    // cls.bind(py) 返回 &Bound<'py, PyType>，借用 cls（借自 classes）。
-    // 不调 clone()，避免 incref/decref 各一次。
-    cls.bind(py)
+    classes.get(error_class_for(err)).bind(py)
 }
 
 /// 构造一个携带 `message` 与可选 `path` 的 Python 异常实例。
@@ -1244,9 +1258,9 @@ fn build_exception_instance<'py>(
 
 /// 异常构造 fast-path：绕过 Python `__init__` 直接构造异常实例。
 ///
-/// 仅对 [`ExceptionClasses`] 缓存的 26 个内置异常类启用（指针相等比较判定，见
-/// [`ExceptionClasses::is_builtin_class`]）。用户子类化的异常返回 `None`，由调用方
-/// 走 [`build_exception_instance`] 慢路径以保证用户的 `__init__` 被调用。
+/// 仅对 [`ExceptionClasses`] 按 [`ERROR_CLASS_SPECS`] 缓存的全部内置异常类启用
+/// （指针相等比较判定，见 [`ExceptionClasses::is_builtin_class`]）。用户子类化的异常
+/// 返回 `None`，由调用方走 [`build_exception_instance`] 慢路径以保证用户的 `__init__` 被调用。
 ///
 /// # fast-path 流程
 ///
@@ -1535,10 +1549,10 @@ pub(crate) fn control_kind_of(e: &PyErr, py: Python<'_>) -> Option<ControlKind> 
     let classes = EXCEPTIONS.get(py)?;
     // PyErr_GivenExceptionMatches(err_type, cls) 在 err_type 为类时按 issubclass 判定，
     // 等价于 Python `isinstance(exc, cls)`（含用户子类）。
-    if e.is_instance_bound(py, classes.explicit_error.bind(py)) {
+    if e.is_instance_bound(py, classes.get(ErrorClass::Explicit).bind(py)) {
         return Some(ControlKind::Explicit);
     }
-    if e.is_instance_bound(py, classes.cancel_parsing_error.bind(py)) {
+    if e.is_instance_bound(py, classes.get(ErrorClass::CancelParsing).bind(py)) {
         return Some(ControlKind::CancelParsing);
     }
     None
@@ -1611,6 +1625,9 @@ pub fn invariant(e: PyErr) -> ConstructError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
+
+    use pyo3::types::PyDict;
 
     #[test]
     fn stream_display_includes_message_and_path() {
@@ -1828,46 +1845,35 @@ mod tests {
         assert!(s.contains("unknown descriptor 'Foo'"), "got: {}", s);
     }
 
-    /// 辅助：在测试中手动构建 ExceptionClasses（不依赖 construct 包安装）。
-    ///
-    /// 在 Python 中定义最小异常层次，提取类引用。使用 `run_bound` 执行多语句
-    /// 类定义（`eval_bound` 仅支持表达式），随后通过 `eval_bound` 提取单个类。
+    /// 测试用异常类组装：按 `ERROR_CLASS_SPECS` 顺序从 Python 取类（不手写第二张表）。
+    fn exception_classes_from_getter(get: impl Fn(&str) -> Py<PyType>) -> ExceptionClasses {
+        let classes: [Py<PyType>; ERROR_CLASS_COUNT] = ERROR_CLASS_SPECS
+            .iter()
+            .map(|spec| get(spec.python_name))
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap_or_else(|_| unreachable!("ERROR_CLASS_SPECS length defines the cache array"));
+        ExceptionClasses { classes }
+    }
+
+    /// 辅助：在测试中按 spec 表生成最小异常层次并组装 `ExceptionClasses`
+    /// （不依赖 neoconstruct 包安装）。
     fn build_test_classes(py: Python<'_>) -> ExceptionClasses {
-        let code = concat!(
-            "class ConstructError(Exception):\n",
+        let base = ERROR_CLASS_SPECS[ErrorClass::ConstructErrorBase as usize].python_name;
+        let mut code = concat!(
+            "class __BASE__(Exception):\n",
             "    def __init__(self, message='', path=None):\n",
             "        self.message = message\n",
             "        self.path = path\n",
             "        super().__init__(message)\n",
-            "class StreamError(ConstructError): pass\n",
-            "class FormatFieldError(ConstructError): pass\n",
-            "class FieldLengthError(ConstructError): pass\n",
-            "class SizeofError(ConstructError): pass\n",
-            "class CompilationError(ConstructError): pass\n",
-            "class UnresolvedReferenceError(ConstructError): pass\n",
-            "class GenericConstructError(ConstructError): pass\n",
-            "class FieldValueMissingError(ConstructError): pass\n",
-            "class IntegerError(ConstructError): pass\n",
-            "class PaddingError(ConstructError): pass\n",
-            "class RangeError(ConstructError): pass\n",
-            "class RepeatError(ConstructError): pass\n",
-            "class StopFieldError(ConstructError): pass\n",
-            "class IndexFieldError(ConstructError): pass\n",
-            "class StringError(ConstructError): pass\n",
-            "class ExplicitError(ConstructError): pass\n",
-            "class SelectError(ConstructError): pass\n",
-            "class ConstError(ConstructError): pass\n",
-            "class CheckError(ConstructError): pass\n",
-            "class ChecksumError(ConstructError): pass\n",
-            "class TerminatedError(ConstructError): pass\n",
-            "class CancelParsing(ConstructError): pass\n",
-            "class MappingError(ConstructError): pass\n",
-            "class ValidationError(ConstructError): pass\n",
-            "class UnionError(ConstructError): pass\n",
-            "class RotationError(ConstructError): pass\n",
-            "class NamedTupleError(ConstructError): pass\n",
-        );
-        py.run_bound(code, None, None)
+        )
+        .replace("__BASE__", base);
+        for spec in &ERROR_CLASS_SPECS {
+            if spec.class != ErrorClass::ConstructErrorBase {
+                code.push_str(&format!("class {}({}): pass\n", spec.python_name, base));
+            }
+        }
+        py.run_bound(&code, None, None)
             .expect("run test classes definition");
 
         let get = |name: &str| -> Py<PyType> {
@@ -1876,37 +1882,7 @@ mod tests {
                 .extract::<Py<PyType>>()
                 .expect("extract PyType")
         };
-
-        ExceptionClasses {
-            stream_error: get("StreamError"),
-            format_field_error: get("FormatFieldError"),
-            field_length_error: get("FieldLengthError"),
-            sizeof_error: get("SizeofError"),
-            compilation_error: get("CompilationError"),
-            unresolved_reference_error: get("UnresolvedReferenceError"),
-            generic_construct_error: get("GenericConstructError"),
-            field_value_missing_error: get("FieldValueMissingError"),
-            construct_error_base: get("ConstructError"),
-            integer_error: get("IntegerError"),
-            padding_error: get("PaddingError"),
-            range_error: get("RangeError"),
-            repeat_error: get("RepeatError"),
-            stop_field_error: get("StopFieldError"),
-            index_field_error: get("IndexFieldError"),
-            string_error: get("StringError"),
-            explicit_error: get("ExplicitError"),
-            select_error: get("SelectError"),
-            const_error: get("ConstError"),
-            check_error: get("CheckError"),
-            checksum_error: get("ChecksumError"),
-            terminated_error: get("TerminatedError"),
-            cancel_parsing_error: get("CancelParsing"),
-            mapping_error: get("MappingError"),
-            validation_error: get("ValidationError"),
-            union_error: get("UnionError"),
-            rotation_error: get("RotationError"),
-            namedtuple_error: get("NamedTupleError"),
-        }
+        exception_classes_from_getter(get)
     }
 
     #[test]
@@ -1919,7 +1895,7 @@ mod tests {
                 path: "p".to_string(),
             };
             let cls = select_exception_class(&err, &classes, py);
-            assert!(cls.is(&classes.stream_error));
+            assert!(cls.is(classes.get(ErrorClass::Stream)));
         });
     }
 
@@ -1932,7 +1908,7 @@ mod tests {
                 message: "x".to_string(),
             };
             let cls = select_exception_class(&err, &classes, py);
-            assert!(cls.is(&classes.compilation_error));
+            assert!(cls.is(classes.get(ErrorClass::Compilation)));
         });
     }
 
@@ -1941,7 +1917,7 @@ mod tests {
         ensure_python();
         Python::with_gil(|py| {
             let classes = build_test_classes(py);
-            let cls = classes.stream_error.bind(py).clone();
+            let cls = classes.get(ErrorClass::Stream).bind(py).clone();
             let instance =
                 build_exception_instance(py, &cls, "msg", Some("root.x")).expect("build instance");
 
@@ -1966,7 +1942,7 @@ mod tests {
         ensure_python();
         Python::with_gil(|py| {
             let classes = build_test_classes(py);
-            let cls = classes.compilation_error.bind(py).clone();
+            let cls = classes.get(ErrorClass::Compilation).bind(py).clone();
             let instance =
                 build_exception_instance(py, &cls, "compilation failed", None).expect("build");
 
@@ -1991,11 +1967,11 @@ mod tests {
             let pyerr = PyErr::from_value_bound(instance);
 
             assert!(
-                pyerr.is_instance_bound(py, classes.stream_error.bind(py)),
+                pyerr.is_instance_bound(py, classes.get(ErrorClass::Stream).bind(py)),
                 "should be StreamError"
             );
             assert!(
-                !pyerr.is_instance_bound(py, classes.format_field_error.bind(py)),
+                !pyerr.is_instance_bound(py, classes.get(ErrorClass::FormatField).bind(py)),
                 "should not be FormatFieldError"
             );
         });
@@ -2240,15 +2216,12 @@ mod tests {
     // 错误路径 fast-path 测试
     // ======================================================================
 
-    /// 辅助：在 Python 中定义对齐生产 `_errors.py` 行为的异常层次。
-    ///
-    /// 与现有 [`build_test_classes`] 不同，本辅助在 ConstructError 上同时实现
-    /// `__init__` 与 `__str__`（与 `python/neoconstruct/_errors.py:46-58` 一致），
-    /// 用于验证 fast-path 绕过 `__init__` 后 `__str__` 行为正确（依赖
-    /// `self.path` + `self.message` 而非 `args`）。
+    /// 辅助：按 spec 表生成对齐生产 `_errors.py` 行为的异常层次（带
+    /// `__init__`/`__str__`；用于 fast-path 绕过 `__init__` 后的行为验证）。
     fn build_test_classes_aligned(py: Python<'_>) -> ExceptionClasses {
-        let code = concat!(
-            "class ConstructError(Exception):\n",
+        let base = ERROR_CLASS_SPECS[ErrorClass::ConstructErrorBase as usize].python_name;
+        let mut code = concat!(
+            "class __BASE__(Exception):\n",
             "    def __init__(self, message='', path=None):\n",
             "        self.message = message\n",
             "        self.path = path\n",
@@ -2261,35 +2234,14 @@ mod tests {
             "        if self.path is not None:\n",
             "            return \"Error in path {}\\n{}\".format(self.path, self.message)\n",
             "        return self.message\n",
-            "class StreamError(ConstructError): pass\n",
-            "class FormatFieldError(ConstructError): pass\n",
-            "class FieldLengthError(ConstructError): pass\n",
-            "class SizeofError(ConstructError): pass\n",
-            "class CompilationError(ConstructError): pass\n",
-            "class UnresolvedReferenceError(ConstructError): pass\n",
-            "class GenericConstructError(ConstructError): pass\n",
-            "class FieldValueMissingError(ConstructError): pass\n",
-            "class IntegerError(ConstructError): pass\n",
-            "class PaddingError(ConstructError): pass\n",
-            "class RangeError(ConstructError): pass\n",
-            "class RepeatError(ConstructError): pass\n",
-            "class StopFieldError(ConstructError): pass\n",
-            "class IndexFieldError(ConstructError): pass\n",
-            "class StringError(ConstructError): pass\n",
-            "class ExplicitError(ConstructError): pass\n",
-            "class SelectError(ConstructError): pass\n",
-            "class ConstError(ConstructError): pass\n",
-            "class CheckError(ConstructError): pass\n",
-            "class ChecksumError(ConstructError): pass\n",
-            "class TerminatedError(ConstructError): pass\n",
-            "class CancelParsing(ConstructError): pass\n",
-            "class MappingError(ConstructError): pass\n",
-            "class ValidationError(ConstructError): pass\n",
-            "class UnionError(ConstructError): pass\n",
-            "class RotationError(ConstructError): pass\n",
-            "class NamedTupleError(ConstructError): pass\n",
-        );
-        py.run_bound(code, None, None)
+        )
+        .replace("__BASE__", base);
+        for spec in &ERROR_CLASS_SPECS {
+            if spec.class != ErrorClass::ConstructErrorBase {
+                code.push_str(&format!("class {}({}): pass\n", spec.python_name, base));
+            }
+        }
+        py.run_bound(&code, None, None)
             .expect("run aligned test classes definition");
 
         let get = |name: &str| -> Py<PyType> {
@@ -2298,37 +2250,7 @@ mod tests {
                 .extract::<Py<PyType>>()
                 .expect("extract PyType")
         };
-
-        ExceptionClasses {
-            stream_error: get("StreamError"),
-            format_field_error: get("FormatFieldError"),
-            field_length_error: get("FieldLengthError"),
-            sizeof_error: get("SizeofError"),
-            compilation_error: get("CompilationError"),
-            unresolved_reference_error: get("UnresolvedReferenceError"),
-            generic_construct_error: get("GenericConstructError"),
-            field_value_missing_error: get("FieldValueMissingError"),
-            construct_error_base: get("ConstructError"),
-            integer_error: get("IntegerError"),
-            padding_error: get("PaddingError"),
-            range_error: get("RangeError"),
-            repeat_error: get("RepeatError"),
-            stop_field_error: get("StopFieldError"),
-            index_field_error: get("IndexFieldError"),
-            string_error: get("StringError"),
-            explicit_error: get("ExplicitError"),
-            select_error: get("SelectError"),
-            const_error: get("ConstError"),
-            check_error: get("CheckError"),
-            checksum_error: get("ChecksumError"),
-            terminated_error: get("TerminatedError"),
-            cancel_parsing_error: get("CancelParsing"),
-            mapping_error: get("MappingError"),
-            validation_error: get("ValidationError"),
-            union_error: get("UnionError"),
-            rotation_error: get("RotationError"),
-            namedtuple_error: get("NamedTupleError"),
-        }
+        exception_classes_from_getter(get)
     }
 
     /// `is_builtin_class` 指针比较仅匹配确切内置类（不匹配用户子类）。
@@ -2340,11 +2262,11 @@ mod tests {
 
             // 内置类的指针应被识别。
             assert!(
-                classes.is_builtin_class(classes.stream_error.as_ptr()),
+                classes.is_builtin_class(classes.get(ErrorClass::Stream).as_ptr()),
                 "StreamError 应被识别为内置类"
             );
             assert!(
-                classes.is_builtin_class(classes.stop_field_error.as_ptr()),
+                classes.is_builtin_class(classes.get(ErrorClass::StopField).as_ptr()),
                 "StopFieldError 应被识别为内置类"
             );
 
@@ -2368,7 +2290,7 @@ mod tests {
         ensure_python();
         Python::with_gil(|py| {
             let classes = build_test_classes_aligned(py);
-            let cls = classes.stream_error.bind(py);
+            let cls = classes.get(ErrorClass::Stream).bind(py);
 
             let pyerr = try_fast_path_alloc(py, cls, &classes, "boom", Some("root.x"));
             let pyerr = pyerr.expect("fast-path 应返回 Some(PyErr) for 内置类");
@@ -2410,7 +2332,7 @@ mod tests {
         ensure_python();
         Python::with_gil(|py| {
             let classes = build_test_classes_aligned(py);
-            let cls = classes.compilation_error.bind(py);
+            let cls = classes.get(ErrorClass::Compilation).bind(py);
 
             let pyerr = try_fast_path_alloc(py, cls, &classes, "bad schema", None);
             let pyerr = pyerr.expect("fast-path 应返回 Some(PyErr) for 内置 CompilationError");
@@ -2439,29 +2361,13 @@ mod tests {
         Python::with_gil(|py| {
             let classes = build_test_classes_aligned(py);
 
-            let all_classes: [(&Bound<'_, PyType>, &str); 14] = [
-                (classes.stream_error.bind(py), "stream"),
-                (classes.format_field_error.bind(py), "format_field"),
-                (classes.field_length_error.bind(py), "field_length"),
-                (classes.compilation_error.bind(py), "compilation"),
-                (classes.unresolved_reference_error.bind(py), "unresolved"),
-                (classes.generic_construct_error.bind(py), "generic"),
-                (classes.construct_error_base.bind(py), "base"),
-                (classes.integer_error.bind(py), "integer"),
-                (classes.padding_error.bind(py), "padding"),
-                (classes.range_error.bind(py), "range"),
-                (classes.repeat_error.bind(py), "repeat"),
-                (classes.stop_field_error.bind(py), "stop_field"),
-                (classes.index_field_error.bind(py), "index_field"),
-                (classes.string_error.bind(py), "string"),
-            ];
-
-            for (cls, name) in all_classes.iter() {
+            for spec in &ERROR_CLASS_SPECS {
+                let cls = classes.get(spec.class).bind(py);
                 let pyerr = try_fast_path_alloc(py, cls, &classes, "msg", Some("p"));
                 assert!(
                     pyerr.is_some(),
                     "fast-path 应识别内置类 {} (ptr={:p})",
-                    name,
+                    spec.python_name,
                     cls.as_ptr()
                 );
             }
@@ -2557,7 +2463,7 @@ mod tests {
         ensure_python();
         Python::with_gil(|py| {
             let classes = build_test_classes_aligned(py);
-            let cls = classes.stream_error.bind(py);
+            let cls = classes.get(ErrorClass::Stream).bind(py);
 
             // fast-path 实例
             let fast_pyerr =
@@ -2594,7 +2500,7 @@ mod tests {
         ensure_python();
         Python::with_gil(|py| {
             let classes = build_test_classes_aligned(py);
-            let cls = classes.stream_error.bind(py);
+            let cls = classes.get(ErrorClass::Stream).bind(py);
 
             // fast-path: args = (message,) = ('boom',)
             let fast_pyerr =
@@ -2624,6 +2530,542 @@ mod tests {
             );
             assert_eq!(fast_args, "('boom',)");
             assert!(slow_args.contains("Error in path root.x"));
+        });
+    }
+
+    fn test_errors_module<'py>(
+        py: Python<'py>,
+        missing: Option<&str>,
+    ) -> Bound<'py, pyo3::types::PyModule> {
+        let types = py.import_bound("types").expect("types");
+        let module_type = types.getattr("ModuleType").expect("ModuleType");
+        let module = module_type
+            .call1(("neoconstruct._errors",))
+            .expect("errors module")
+            .downcast_into::<pyo3::types::PyModule>()
+            .expect("module");
+        for spec in &ERROR_CLASS_SPECS {
+            if Some(spec.python_name) == missing {
+                continue;
+            }
+            let cls = py
+                .eval_bound(spec.python_name, None, None)
+                .unwrap_or_else(|e| panic!("get class {}: {}", spec.python_name, e));
+            module.setattr(spec.python_name, cls).expect("set class");
+        }
+        let timestamp = py
+            .eval_bound("type('TimestampError', (Exception,), {})", None, None)
+            .expect("TimestampError");
+        module
+            .setattr(PYTHON_ONLY_EXCEPTION_CLASSES[0], timestamp)
+            .expect("set TimestampError");
+        module
+    }
+
+    #[test]
+    fn exception_class_table_is_complete_and_matches_errors_all() {
+        assert_eq!(ERROR_CLASS_COUNT, 28);
+        assert_eq!(ERROR_CLASS_SPECS.len(), ERROR_CLASS_COUNT);
+        let mut classes = HashSet::new();
+        let mut names = HashSet::new();
+        for (index, spec) in ERROR_CLASS_SPECS.iter().enumerate() {
+            assert_eq!(spec.class as usize, index, "{}", spec.python_name);
+            assert!(
+                classes.insert(spec.class),
+                "duplicate class {:?}",
+                spec.class
+            );
+            assert!(
+                names.insert(spec.python_name),
+                "duplicate name {}",
+                spec.python_name
+            );
+        }
+        assert_eq!(classes.len(), ERROR_CLASS_COUNT);
+        assert_eq!(names.len(), ERROR_CLASS_COUNT);
+        assert_eq!(PYTHON_ONLY_EXCEPTION_CLASSES, &["TimestampError"]);
+        assert!(PYTHON_ONLY_EXCEPTION_CLASSES
+            .iter()
+            .all(|name| !names.contains(name)));
+
+        // 对账实际 `_errors.__all__`（含 ConstructError 基类；TimestampError 为 Python-only）。
+        let source = include_str!("../python/neoconstruct/_errors.py");
+        let start = source.find("__all__ = [").expect("__all__ start");
+        let rest = &source[start..];
+        let end = rest.find(']').expect("__all__ end");
+        let actual: Vec<String> = rest[..end]
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .map(|s| s.to_string())
+            .collect();
+        let mut expected: Vec<String> = ERROR_CLASS_SPECS
+            .iter()
+            .map(|spec| spec.python_name.to_string())
+            .collect();
+        expected.extend(
+            PYTHON_ONLY_EXCEPTION_CLASSES
+                .iter()
+                .map(|name| (*name).to_string()),
+        );
+        let mut actual_sorted = actual.clone();
+        actual_sorted.sort();
+        let mut expected_sorted = expected.clone();
+        expected_sorted.sort();
+        assert_eq!(actual_sorted, expected_sorted);
+        assert_eq!(actual.len(), expected.len());
+        assert_eq!(
+            actual_sorted.len(),
+            actual_sorted.iter().collect::<HashSet<_>>().len()
+        );
+    }
+
+    #[test]
+    fn load_exception_classes_checks_identity_and_missing_class() {
+        ensure_python();
+        Python::with_gil(|py| {
+            let _ = build_test_classes_aligned(py);
+            let full = test_errors_module(py, None);
+            let classes = load_exception_classes(&full).expect("load full table");
+            for spec in &ERROR_CLASS_SPECS {
+                let expected = full.getattr(spec.python_name).expect("class attr");
+                assert_eq!(
+                    classes.get(spec.class).as_ptr(),
+                    expected.as_ptr(),
+                    "{}",
+                    spec.python_name
+                );
+                assert!(
+                    classes.is_builtin_class(expected.as_ptr()),
+                    "{} should be builtin",
+                    spec.python_name
+                );
+            }
+            let timestamp = full.getattr("TimestampError").expect("TimestampError");
+            assert!(!classes.is_builtin_class(timestamp.as_ptr()));
+            assert!(!ERROR_CLASS_SPECS
+                .iter()
+                .any(|spec| spec.python_name == "TimestampError"));
+            let subclass = py
+                .eval_bound("type('MyStreamForCache', (StreamError,), {})", None, None)
+                .expect("subclass");
+            assert!(!classes.is_builtin_class(subclass.as_ptr()));
+
+            let missing = test_errors_module(py, Some("NamedTupleError"));
+            let err = load_exception_classes(&missing).expect_err("missing class must fail");
+            assert!(
+                format!("{}", err).contains("NamedTupleError"),
+                "err: {}",
+                err
+            );
+        });
+    }
+
+    fn ensure_test_exception_cache(py: Python<'_>) {
+        if EXCEPTIONS.get(py).is_some() {
+            return;
+        }
+        let _ = build_test_classes_aligned(py);
+        let full = test_errors_module(py, None);
+        let types = py.import_bound("types").expect("types");
+        let module_type = types.getattr("ModuleType").expect("ModuleType");
+        let sys = py.import_bound("sys").expect("sys");
+        let modules = sys
+            .getattr("modules")
+            .expect("modules")
+            .downcast_into::<PyDict>()
+            .expect("modules dict");
+        let package = match modules.get_item("neoconstruct").expect("get package") {
+            Some(pkg) => pkg,
+            None => module_type.call1(("neoconstruct",)).expect("package"),
+        };
+        package
+            .setattr("_errors", full.clone())
+            .expect("set _errors");
+        modules
+            .set_item("neoconstruct", package)
+            .expect("set package");
+        modules
+            .set_item("neoconstruct._errors", full)
+            .expect("set errors");
+        init_exception_classes(py).expect("init test exception cache");
+    }
+
+    fn sample_errors(py: Python<'_>) -> Vec<(ConstructError, ErrorClass)> {
+        let m = || "message".to_string();
+        let p = || "root.value".to_string();
+        let original = || {
+            let cls = py
+                .eval_bound("type('OriginalError', (Exception,), {})", None, None)
+                .expect("OriginalError");
+            let inst = cls.call1(("original",)).expect("original instance");
+            PyErr::from_value_bound(inst)
+        };
+        let user = |error: ConstructError| ConstructError::User {
+            site: CallSite::AdapterDecode,
+            cause: pyo3::exceptions::PyValueError::new_err("cause"),
+            error: Box::new(error),
+        };
+        vec![
+            (
+                ConstructError::Stream {
+                    message: m(),
+                    path: p(),
+                },
+                ErrorClass::Stream,
+            ),
+            (
+                ConstructError::FormatField {
+                    message: m(),
+                    path: p(),
+                },
+                ErrorClass::FormatField,
+            ),
+            (
+                ConstructError::FieldLength {
+                    message: m(),
+                    path: p(),
+                },
+                ErrorClass::FieldLength,
+            ),
+            (
+                ConstructError::Sizeof {
+                    message: m(),
+                    path: p(),
+                },
+                ErrorClass::Sizeof,
+            ),
+            (
+                ConstructError::Compilation { message: m() },
+                ErrorClass::Compilation,
+            ),
+            (
+                ConstructError::UnresolvedReference { message: m() },
+                ErrorClass::UnresolvedReference,
+            ),
+            (
+                ConstructError::Generic {
+                    message: m(),
+                    path: p(),
+                },
+                ErrorClass::Generic,
+            ),
+            (
+                ConstructError::BuildValueMissing {
+                    field: "x".into(),
+                    path: p(),
+                },
+                ErrorClass::FieldValueMissing,
+            ),
+            (
+                ConstructError::ExprType {
+                    field: "x".into(),
+                    expected: "int".into(),
+                    path: p(),
+                },
+                ErrorClass::ConstructErrorBase,
+            ),
+            (
+                ConstructError::ExprFieldMissing {
+                    field: "x".into(),
+                    path: p(),
+                },
+                ErrorClass::ConstructErrorBase,
+            ),
+            (
+                ConstructError::ExprContext {
+                    message: m(),
+                    path: p(),
+                },
+                ErrorClass::ConstructErrorBase,
+            ),
+            (
+                ConstructError::ExprDivByZero {
+                    message: m(),
+                    path: p(),
+                },
+                ErrorClass::ConstructErrorBase,
+            ),
+            (
+                ConstructError::ExprOverflow {
+                    message: m(),
+                    path: p(),
+                },
+                ErrorClass::ConstructErrorBase,
+            ),
+            (
+                ConstructError::ExprStackUnderflow { path: p() },
+                ErrorClass::ConstructErrorBase,
+            ),
+            (
+                ConstructError::BitField {
+                    message: m(),
+                    path: p(),
+                },
+                ErrorClass::Stream,
+            ),
+            (
+                ConstructError::Integer {
+                    message: m(),
+                    path: p(),
+                },
+                ErrorClass::Integer,
+            ),
+            (
+                ConstructError::Padding {
+                    message: m(),
+                    path: p(),
+                },
+                ErrorClass::Padding,
+            ),
+            (
+                ConstructError::Range {
+                    message: m(),
+                    path: p(),
+                },
+                ErrorClass::Range,
+            ),
+            (
+                ConstructError::Repeat {
+                    message: m(),
+                    path: p(),
+                },
+                ErrorClass::Repeat,
+            ),
+            (
+                ConstructError::StopField { path: p() },
+                ErrorClass::StopField,
+            ),
+            (
+                ConstructError::IndexField {
+                    message: m(),
+                    path: p(),
+                },
+                ErrorClass::IndexField,
+            ),
+            (
+                ConstructError::String {
+                    message: m(),
+                    path: p(),
+                },
+                ErrorClass::String,
+            ),
+            (
+                ConstructError::Explicit {
+                    message: m(),
+                    path: p(),
+                    original: original(),
+                },
+                ErrorClass::Explicit,
+            ),
+            (
+                ConstructError::Select {
+                    message: m(),
+                    path: p(),
+                },
+                ErrorClass::Select,
+            ),
+            (
+                ConstructError::Const {
+                    message: m(),
+                    path: p(),
+                },
+                ErrorClass::Const,
+            ),
+            (
+                ConstructError::Check {
+                    message: m(),
+                    path: p(),
+                },
+                ErrorClass::Check,
+            ),
+            (
+                ConstructError::Checksum {
+                    message: m(),
+                    path: p(),
+                },
+                ErrorClass::Checksum,
+            ),
+            (
+                ConstructError::Terminated {
+                    message: m(),
+                    path: p(),
+                },
+                ErrorClass::Terminated,
+            ),
+            (
+                ConstructError::CancelParsing {
+                    path: p(),
+                    original: original(),
+                },
+                ErrorClass::CancelParsing,
+            ),
+            (
+                ConstructError::Mapping {
+                    message: m(),
+                    path: p(),
+                },
+                ErrorClass::Mapping,
+            ),
+            (
+                ConstructError::Validation {
+                    message: m(),
+                    path: p(),
+                },
+                ErrorClass::Validation,
+            ),
+            (
+                ConstructError::Union {
+                    message: m(),
+                    path: p(),
+                },
+                ErrorClass::Union,
+            ),
+            (
+                ConstructError::Rotation {
+                    message: m(),
+                    path: p(),
+                },
+                ErrorClass::Rotation,
+            ),
+            (
+                ConstructError::NamedTuple {
+                    message: m(),
+                    path: p(),
+                },
+                ErrorClass::NamedTuple,
+            ),
+            (
+                ConstructError::Host(pyo3::exceptions::PyValueError::new_err("host")),
+                ErrorClass::ConstructErrorBase,
+            ),
+            (
+                ConstructError::Invariant { message: m() },
+                ErrorClass::ConstructErrorBase,
+            ),
+            (
+                user(ConstructError::Stream {
+                    message: m(),
+                    path: p(),
+                }),
+                ErrorClass::Stream,
+            ),
+            (
+                user(ConstructError::BitField {
+                    message: m(),
+                    path: p(),
+                }),
+                ErrorClass::Stream,
+            ),
+            (
+                user(ConstructError::ExprType {
+                    field: "x".into(),
+                    expected: "int".into(),
+                    path: p(),
+                }),
+                ErrorClass::ConstructErrorBase,
+            ),
+            (
+                ConstructError::User {
+                    site: CallSite::AdapterDecode,
+                    cause: pyo3::exceptions::PyValueError::new_err("outer"),
+                    error: Box::new(ConstructError::User {
+                        site: CallSite::AdapterDecode,
+                        cause: pyo3::exceptions::PyValueError::new_err("inner"),
+                        error: Box::new(ConstructError::Stream {
+                            message: m(),
+                            path: p(),
+                        }),
+                    }),
+                },
+                ErrorClass::Stream,
+            ),
+        ]
+    }
+
+    #[test]
+    fn exception_classes_and_all_variant_mapping() {
+        ensure_python();
+        Python::with_gil(|py| {
+            ensure_test_exception_cache(py);
+            let classes = EXCEPTIONS.get(py).expect("cache initialized");
+            let samples = sample_errors(py);
+            assert_eq!(samples.len(), 40);
+            for (err, expected) in &samples {
+                assert_eq!(error_class_for(err), *expected, "{:?}", err);
+                let selected = select_exception_class(err, classes, py);
+                assert_eq!(selected.as_ptr(), classes.get(*expected).as_ptr());
+                if matches!(
+                    err,
+                    ConstructError::Host(_)
+                        | ConstructError::Explicit { .. }
+                        | ConstructError::CancelParsing { .. }
+                ) {
+                    continue;
+                }
+                let pyerr = construct_error_to_pyerr(err, py);
+                assert!(
+                    pyerr.is_instance_bound(py, classes.get(*expected).bind(py)),
+                    "{:?} should become {:?}",
+                    err,
+                    expected
+                );
+                if matches!(err, ConstructError::User { .. }) {
+                    let value = pyerr.value_bound(py);
+                    assert_eq!(
+                        value
+                            .getattr("call_site")
+                            .unwrap()
+                            .extract::<String>()
+                            .unwrap(),
+                        "adapter_decode"
+                    );
+                    assert!(value
+                        .getattr("__cause__")
+                        .unwrap()
+                        .is_instance_of::<PyValueError>());
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn explicit_cancel_and_host_keep_original_exception() {
+        ensure_python();
+        Python::with_gil(|py| {
+            ensure_test_exception_cache(py);
+            let original_cls = py
+                .eval_bound("type('OriginalError', (Exception,), {})", None, None)
+                .expect("OriginalError");
+            for expected in [ErrorClass::Explicit, ErrorClass::CancelParsing] {
+                let inst = original_cls.call1(("original",)).expect("instance");
+                let original_ptr = inst.as_ptr();
+                let original = PyErr::from_value_bound(inst);
+                let err = if expected == ErrorClass::Explicit {
+                    ConstructError::Explicit {
+                        message: "m".into(),
+                        path: "p".into(),
+                        original,
+                    }
+                } else {
+                    ConstructError::CancelParsing {
+                        path: "p".into(),
+                        original,
+                    }
+                };
+                assert_eq!(error_class_for(&err), expected);
+                let pyerr = construct_error_to_pyerr(&err, py);
+                assert_eq!(pyerr.value_bound(py).as_ptr(), original_ptr);
+                assert!(pyerr.is_instance_bound(py, &original_cls));
+            }
+
+            let original = pyo3::exceptions::PyValueError::new_err("host");
+            let original_ptr = original.value_bound(py).as_ptr();
+            let err = ConstructError::Host(original);
+            assert_eq!(error_class_for(&err), ErrorClass::ConstructErrorBase);
+            let pyerr = construct_error_to_pyerr(&err, py);
+            assert_eq!(pyerr.value_bound(py).as_ptr(), original_ptr);
+            assert!(pyerr.is_instance_of::<PyValueError>(py));
         });
     }
 }
