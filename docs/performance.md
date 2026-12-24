@@ -118,3 +118,28 @@ new 相对 construct：flat10 13.1x、flat100 13.8x、nested 13.1x、struct_smal
 - 已做：声明协议校验编译期一次 + 类上快路径绑定；`_normalize` 调用句柄缓存；精确内置 int/bytes 快路径与 Enum exact-key 快路径；常量长度/计数静态化；parse 入口对精确 `bytes` 零复制；Select 默认不构造候选链。
 - 已知固定成本：同语义普通路径 +16–22 ns（4 项，来源见上）；Adapter 每回调 +97–134 ns（按绝对成本记录）；非精确 int 协议归一化 1.34–1.66×、Enum 成员 build +130 ns/字段。
 - 仍开放：**CI 性能回归阻断门禁与阈值未建立**（本轮为手动对照，不能替代门禁）；Enum 成员 build 归一化未优化；Adapter 快照每回调绝对成本的阈值/CI 阻断门禁尚未建立。
+
+## 局部名表达式支持的性能回归（2026-12-25，e813ff7 → 396540f）
+
+本节记录**新增带类型的局部名表达式（GetLocal）与字段 locals 跟踪**后的同语义普通路径对照；实验仍为手动对照，不替代自动 CI 门禁。old=`f194b56`，base=`e813ff7`，wip=`396540f`；独立 worktree/venv 重建、三变体同场、35 用例、逐轮反序、每轮新进程、200 次预热、3×repeat、中位数 + 95% CI、绑 P 核 CPU2（默认 strip release）。
+
+### 门禁证据与裁决
+
+| 协议 | old→wip `cond_if_false` | old→base 同场 | base→wip 同场 |
+|---|---|---|---|
+| 16 轮（首轮） | 1.0946 [1.0836, 1.1044] | 1.0622 | +10.2 ns（约 1.033） |
+| 48 轮（复核） | **1.0639 [1.0610, 1.0684]** | 1.0300 [1.0259, 1.0332] | 321.0/310.8 ns，**+10.2 ns（1.033）** |
+
+- 16 轮记录保留为 **CI 门禁 FAIL**（上限 1.1044 > 1.10，超线 0.0044），不写成通过。16 轮 old→wip 的结论受 old 基线会话漂移影响、不可重复（三次 16 轮 FAIL、一次 48 轮 PASS）；两次 base→wip 都约 +3.3%。
+- 48 轮同场复核（负载 9–10%，MAD ≤0.6%）作为最终门禁裁决：**CI 上限 1.0684 ≤1.10，CI 硬门禁通过**；`cond_false` 的 48 轮点值 1.0639。
+- 本裁决不表示点值目标全部达成：old→wip 点值 ≤1.05 为 **11/15**（base 同场 12/15）。未达项为 `expr_bytes(n)` 1.054、`expr_bytes(n+m)` 1.051（各仅高 1–3 ns，base 1.048/1.044）、`cond_if_true` 1.070、`cond_if_false` 1.095、`switch_int` 1.057（base 1.054）；按“点值≤1.05 为达标、CI≤1.10 为门禁”区分，以上作为边缘残余登记，不声称全部达标。
+- **协议要求**：未来性能门禁应预先固定足够轮次（建议 N≥48 或先做 power analysis）、三变体同场、所有尝试（含失败轮次）留档；不得事后无协议地挑轮次。当前 CI 自动性能阻断门禁仍未建立。
+
+### base→wip 同场配对（48 轮关键项）
+
+- 无表达式 Struct：flat10/flat100/nested/struct_small/aligned/const_bytes/const_array/enum 的 CI 与 base 重叠；与旧基线相比 flat10 1.009、flat100 0.995、struct_small 1.044、aligned 1.045、const_bytes 0.989、enum 1.049。
+- 表达式/条件/分支：expr_bytes(n) +2 ns、expr_bytes(n+m) +3 ns、cond_if_true +4 ns、switch_int +1 ns，均回到 base 的 CI 重叠（此前一轮分别 +6–10 ns）；Select 不慢于 base。
+- 仍稳定（CI 不重叠）：`cond_if_false` **+10.2 ns（+3.3%）**，`struct_small` +8 ns 与 `const_bytes` +5 ns 为边缘项。无表达式路径的退化已消除。
+- 指令级核查：`IfThenElseNode::parse`、`Context::UndoLog::*`、`get_int_at` 在 base/wip 间基本同构；同一 wip 源码换符号构建时 `cond_false` 残余由 +10 ns 变为 +28–35 ns，说明剩余偏差受构建/代码布局影响；未找到可指认的指令级热点，不再做无收益微调或 Stage 2A 结构隔离。
+- 非精确输入归一化、Adapter 只读快照、错误路径成本口径不变；Adapter 仍按每回调绝对成本单列，非精确 int/Enum 成员 build 仍为既有协议成本。
+- 仍开放：自动性能门禁；局部名表达式语义验收与兼容性登记见 API/兼容文档/测试章节。
