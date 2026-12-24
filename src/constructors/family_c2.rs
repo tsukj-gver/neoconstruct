@@ -10,7 +10,7 @@ use pyo3::types::PyDict;
 
 use crate::compile::{build_seek_or_pointer_offset, parse_expr_ops_from_py};
 use crate::error::ConstructError;
-use crate::expr::ExprProgram;
+use crate::expr::{ExprOp, ExprProgram};
 use crate::nodes::greedy_range::GreedyRangeNode;
 use crate::nodes::pointer::{PointerNode, PointerOffset};
 use crate::nodes::prefixed::PrefixedNode;
@@ -123,13 +123,23 @@ pub fn build_repeat_until(
                 field_index
             ),
         })?;
-    let field_exprs_dict =
+    let flat_dict =
         field_exprs
             .bind(py)
             .downcast::<PyDict>()
             .map_err(|_| ConstructError::Compilation {
                 message: "RepeatUntil expression program must be a dict".to_string(),
             })?;
+    // BL-08b-2：绑定元数据（terminator/element_field_idx/index_field_indices）按**该 RepeatUntil 自身**的
+    // `_expr_params` 读取（Python `set_compiled_expr_params` 注入），不读字段级扁平字典——同字段多个 RU /
+    // Sequence / 嵌套时扁平字典只保留最后一个循环的绑定。测试桩无自身元数据时回退扁平字典。
+    let own_params = i
+        .desc
+        .getattr("_expr_params")
+        .ok()
+        .and_then(|p| p.downcast_into::<PyDict>().ok())
+        .filter(|d| d.contains("element_field_idx").unwrap_or(false));
+    let field_exprs_dict = own_params.unwrap_or_else(|| flat_dict.clone());
 
     // 2a. 取终止表达式 ExprOp 列表（必填）。
     let ops_obj = field_exprs_dict
@@ -217,6 +227,45 @@ pub fn build_repeat_until(
                 ),
             })?;
     let element_field_name = crate::instance::intern_pystring(py, element_field_name_str);
+
+    // BL-08b-2 §2.4：GetLoop 编译期改写（LoopScope 绑定 = 本循环的 Element/Index 字段）。
+    //   GetLoop(0)（Index）→ GetInt(绑定的 Index 字段)；GetLoop(1)（Element）→ inner 根值类型为
+    //   Int/Bool/Any 时 GetInt(element_field_idx)（可算术），否则 GetField(element_field_idx)（对象读取，
+    //   仅作终值或经 ToBool；对象参与算术在下方类型走查拒绝）。改写后程序不含 GetLoop（VM 无循环感知）。
+    let elem_ty = inner_node.field_root_value_type(py);
+    let mut rewritten: Vec<ExprOp> = Vec::with_capacity(terminator.ops().len());
+    for op in terminator.ops() {
+        match *op {
+            ExprOp::GetLoop(1) => rewritten.push(if matches!(
+                elem_ty,
+                crate::constructors::spec::ExprTypeRef::Int
+                    | crate::constructors::spec::ExprTypeRef::Bool
+                    | crate::constructors::spec::ExprTypeRef::Any
+            ) {
+                ExprOp::GetInt(element_field_idx)
+            } else {
+                ExprOp::GetField(element_field_idx)
+            }),
+            ExprOp::GetLoop(0) => rewritten.push(ExprOp::GetInt(*index_field_indices.first().ok_or_else(|| {
+                ConstructError::Compilation {
+                    message: format!(
+                        "RepeatUntil terminator uses Index but no Index field (rfield(Index())) is bound to this loop (field index {})",
+                        field_index
+                    ),
+                }
+            })?)),
+            other => rewritten.push(other),
+        }
+    }
+    crate::compile::sites::check_program_types(&rewritten, field_index, &[]).map_err(|e| {
+        ConstructError::Compilation {
+            message: format!(
+                "RepeatUntil terminator (field index {}): {}",
+                field_index, e
+            ),
+        }
+    })?;
+    let terminator = ExprProgram::new(rewritten);
 
     // 4. discard 标志（默认 false）。
     let discard: bool = i

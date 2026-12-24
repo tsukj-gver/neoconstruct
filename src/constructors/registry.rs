@@ -939,7 +939,7 @@ const SWITCH: ConstructorEntry = entry(
     &[ExprSiteSpec {
         site_id: "key",
         param: "keyfunc",
-        expected_type: ExprTypeRef::Int,
+        expected_type: ExprTypeRef::Any,
     }],
     &[
         ChildSlotSpec {

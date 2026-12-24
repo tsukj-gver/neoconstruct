@@ -243,9 +243,10 @@ def test_flags_enum_non_boolable_is_rejected():
 # ---------------------------------------------------------------------------
 
 
-def test_switch_case_key_protocol_runs_in_python_at_declaration():
-    """Switch 构造器（Python）归一化 case key：__index__ 异常在 Python 内原样穿出，
-    不经 Rust；Rust 侧对仍非精确 key 的编译期拒绝见 switch.rs 单元测试。"""
+def test_switch_case_key_protocol_not_run_at_declaration_or_compile():
+    """BL-08b-2（兼容变化登记）：Switch case key 保留原始对象身份，构造期与编译期都**不**执行
+    `__index__`/`__eq__`/`__int__`（旧版在 Python 构造期经 enum_value 折叠 Enum 成员 → .value，
+    会运行 `__index__`）。非精确键的比较推迟到运行期经 L7（`SwitchCase::needs_user_eq`）。"""
     from neoconstruct import Switch
 
     kbi = KeyboardInterrupt()
@@ -254,9 +255,18 @@ def test_switch_case_key_protocol_runs_in_python_at_declaration():
         def __index__(self):
             raise kbi
 
-    with pytest.raises(KeyboardInterrupt) as exc_info:
-        Switch(Int8ub, {Evil(): Int8ub})  # noqa: F841
-    assert exc_info.value is kbi
+    calls = []
+
+    class Spy:
+        __hash__ = object.__hash__
+
+        def __eq__(self, other):
+            calls.append("__eq__")
+            return True
+
+    # 构造期不运行协议（可哈希即可）。
+    sw = Switch(Int8ub, {Evil(): Int8ub, Spy(): Int16ub})  # noqa: F841
+    assert len(sw.cases) == 2 and calls == []
 
 
 def test_const_non_exact_value_never_dispatches_user_hash_or_eq():

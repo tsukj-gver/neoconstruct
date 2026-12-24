@@ -553,10 +553,12 @@ def test_switch_descriptor_holds_exact_dict_with_exact_keys():
 
     sw = Switch(1, MyDict({Kind.A: Byte, StrSub("2"): Byte}))
     assert type(sw.cases) is dict
-    assert list(sw.cases) == [1, "2"]
-    assert all(type(k) in (int, str) for k in sw.cases)
+    # BL-08b-2（兼容变化登记）：case key 保留原始对象身份（Enum 成员 / str 子类不再折叠）。
+    keys = list(sw.cases)
+    assert keys[0] is Kind.A and type(keys[1]) is StrSub
+    # 不可哈希的键在构造器抛 TypeError（dict 语义）；非 dict 容器 TypeError 不变。
     with pytest.raises(TypeError):
-        Switch(1, {object(): Byte})
+        Switch(1, {[1]: Byte})
     with pytest.raises(TypeError):
         Switch(1, [1, 2])
 

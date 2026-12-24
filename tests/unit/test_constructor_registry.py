@@ -807,7 +807,8 @@ def test_07c4_specs_declare_params_sites_children():
     assert cv.params[0] == ("condfunc", "static_or_expr_site", True, True) and cv.expr_sites == (("cond", "condfunc", "bool"),)
     assert cv.children == (("thensubcon", "single"), ("elsesubcon", "single"))
     sw = C.spec_of(_cls_by_id("conditional.switch"))
-    assert sw.params[0] == ("keyfunc", "static_or_expr_site", True, False) and sw.expr_sites == (("key", "keyfunc", "int"),)
+    # BL-08b-2：key 站点期望 Any（Int 字段 → IntExpr，Bytes/Object 字段 → GetField Object 键）。
+    assert sw.params[0] == ("keyfunc", "static_or_expr_site", True, False) and sw.expr_sites == (("key", "keyfunc", "any"),)
     assert sw.params[1] == ("cases", "child", True, False) and sw.params[2] == ("default", "child", False, False)
     assert sw.children == (("cases", "list_of_pairs"), ("default", "single"))  # default 缺省 None → Pass（旧行为）
     se = C.spec_of(_cls_by_id("conditional.select"))

@@ -844,6 +844,7 @@ def _compile_expressions(descriptors, field_index_map):
     """
     expr_programs = {}
     site_programs = {}  # BL-08b-1：{field_index: [(consumer_desc, site_id, ops), ...]}
+    bound_element_fields = set()  # BL-08b-2：本类已被 RepeatUntil 绑定的 Element 字段索引（双绑定拒绝）
     for idx, (name, desc) in enumerate(descriptors):
         subcon = desc.subcon
         field_exprs, nested_repeat_untils, field_sites = _extract_and_compile_exprs(
@@ -865,16 +866,31 @@ def _compile_expressions(descriptors, field_index_map):
         # RepeatUntil 特殊处理（v0.1.1 起含包装器内任意深度的嵌套 RU）：
         # terminator 表达式需提取 element_field_idx。descriptors/idx/name
         # 沿用宿主字段。
+        # BL-08b-2：每个 RepeatUntil 的 terminator 站点绑定**自身**的 getloop 程序；绑定元数据
+        # （element_field_idx / index_field_indices）由 `set_compiled_expr_params` 存入该描述符自身的
+        # `_expr_params`，Rust build_repeat_until 按循环自身读取（同字段多个 RU / Sequence / 嵌套互不串扰；
+        # 旧扁平字典的元数据键仅为过渡，不再作为绑定来源）。
         for ru_desc, terminator_ops in nested_repeat_untils:
             _finalize_repeat_until(
-                ru_desc, terminator_ops, idx, name, descriptors, field_exprs
+                ru_desc, terminator_ops, idx, name, descriptors, field_exprs,
+                bound_element_fields,
             )
+            ru_params = ru_desc._expr_params
+            if idx in site_programs:
+                site_programs[idx] = [
+                    (s[0], s[1], ru_params["terminator"]) if s[0] is ru_desc and s[1] == "terminator" else s
+                    for s in site_programs[idx]
+                ]
+            if idx in site_programs:
+                for s in site_programs[idx]:
+                    _check_forward_reference(s[2], idx, name)
+                    _check_wo_reference(s[2], descriptors, name)
 
     return expr_programs, site_programs
 
 
 def _finalize_repeat_until(desc, terminator_ops, field_index, field_name,
-                           descriptors, field_exprs):
+                           descriptors, field_exprs, bound_element_fields):
     """完成 RepeatUntilDescriptor 的编译期参数注入。
 
     v0.1.1 起：对遍历中遇到的**每个** RepeatUntilDescriptor（含包装器内
@@ -949,6 +965,15 @@ def _finalize_repeat_until(desc, terminator_ops, field_index, field_name,
             )
         )
 
+    # BL-08b-2 §2.4：嵌套 RepeatUntil 不得绑定同一 Element 字段（内层需独立 Element()/Index()）。
+    if element_field_idx in bound_element_fields:
+        raise CompilationError(
+            "nested RepeatUntil binds the same Element/Index field: field '{}' (index {}) "
+            "is already bound by an outer loop in field '{}'. Declare a separate "
+            "rfield(Element()) for the inner loop.".format(elem_name, element_field_idx, field_name)
+        )
+    bound_element_fields.add(element_field_idx)
+
     # 其余 getint 索引分类：
     # - Index 字段（rfield(Index())）：每次迭代同步为当前下标
     # - 其他字段（普通 RW/RO 字段）：保留 StructNode.parse 写入的值（稳定值）
@@ -965,10 +990,24 @@ def _finalize_repeat_until(desc, terminator_ops, field_index, field_name,
             index_field_indices.append(idx)
         # 其他类型字段（Element/普通字段）：保留原值，不加入 index_field_indices。
 
+    # BL-08b-2 §2.4：terminator 中的 Element/Index 字段引用改写为循环虚拟槽位 op：
+    #   ("getint", element_field_idx) → ("getloop", 1)；("getint", index_idx) → ("getloop", 0)
+    # 其它字段引用（普通 RW/RO 字段）保持 getint（稳定值）。Rust L5b 在 build_repeat_until
+    # 按 LoopScope 绑定把 getloop 改写为 GetInt/GetField（不进运行期程序）。
+    index_set = set(index_field_indices)
+    loop_ops = []
+    for op in ops:
+        if op[0] == "getint" and op[1] == element_field_idx:
+            loop_ops.append(("getloop", 1))
+        elif op[0] == "getint" and op[1] in index_set:
+            loop_ops.append(("getloop", 0))
+        else:
+            loop_ops.append(op)
+
     # 注入编译产物到描述符（供 Rust 侧 build_repeat_until_node 读取）。
-    desc.set_compiled_expr_params(ops, element_field_idx, index_field_indices)
+    desc.set_compiled_expr_params(loop_ops, element_field_idx, index_field_indices)
     # 同步更新 field_exprs：替换 terminator 值为已编译 ops + 新增编译产物键。
-    field_exprs["terminator"] = ops
+    field_exprs["terminator"] = loop_ops
     field_exprs["element_field_idx"] = element_field_idx
     field_exprs["index_field_indices"] = index_field_indices
 

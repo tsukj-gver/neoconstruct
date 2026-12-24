@@ -13,7 +13,7 @@
 //! - i64 路径（[`SwitchKey::ConstInt`] / [`SwitchKey::IntExpr`]）：i64 key，
 //!   Rust 内 `==` 匹配（零 FFI）；keyfunc 支持 int/bool 常量与字段名表达式
 //!   （含算术，如 `n + 1`）
-//! - PyObject 路径（[`SwitchKey::FieldRef`]）：PyObject key，`PyObject_RichCompare` 匹配
+//! - PyObject 路径（[`SwitchKey::Object`] / [`SwitchKey::ConstObj`]）：PyObject key，经 L7 `__eq__` 匹配
 //!   （每比较 1 FFI，N=cases 数）；保留变体，当前编译路径仅产出 i64 路径
 //! - keyfunc 不接收 Python callable/lambda
 //!
@@ -22,13 +22,13 @@
 //! `sizeof` 拆分 `match_sub_int`（无需 py token）和 `match_sub_py`（需 py）。
 //! `sizeof` 仅调 `match_sub_int`，避免无谓获取 GIL。
 
+use crate::call_user::{call_user_with, CallSite};
 use crate::context::Context;
 use crate::error::ConstructError;
-use crate::expr::{eval_expr_int, ExprProgram};
-use crate::nodes::struct_node::FieldName;
+use crate::expr::{eval_expr_any_with_locals, eval_expr_int, ExprProgram};
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
-use crate::value_gate::{exact_eq, exact_int, is_exact_lookup_key, lookup_key_or_none};
+use crate::value_gate::{exact_eq, exact_int, is_exact_lookup_key};
 use pyo3::prelude::*;
 
 use super::{Construct, Node, PyTraverseError, PyVisit};
@@ -42,7 +42,7 @@ use super::{Construct, Node, PyTraverseError, PyVisit};
 /// 编译期从用户面 keyfunc 分类：
 /// - `ConstInt(k)`：常量 int key（罕见，主要用于调试）
 /// - `IntExpr(prog)`：字段名 int 表达式（`n` 是 int 字段，含算术如 `n + 1`）→ i64 路径（零 FFI）
-/// - `FieldRef(name)`：单字段引用（`tag` 是 str/bytes 字段）→ PyObject 路径（PyObject __eq__）；
+/// - `Object(prog)`：对象字段键（`GetField` 程序；BL-08b-2）→ PyObject 路径（经 L7 `__eq__`）；
 ///   保留变体，当前编译路径仅产出 ConstInt / IntExpr
 ///
 /// keyfunc 不接收 Python callable/lambda。
@@ -56,9 +56,11 @@ pub enum SwitchKey {
     /// 单字段 int 表达式（i64 匹配路径）。
     /// 运行时求值 ExprProgram 得 i64 → Rust 内 i64 == 匹配 cases（零 FFI）。
     IntExpr(ExprProgram),
-    /// 单字段引用（PyObject 匹配路径）。
-    /// 运行时从 ctx 读 PyObject → cases 用 PyObject `__eq__` 匹配（每比较 1 FFI）。
-    FieldRef(FieldName),
+    /// BL-08b-2：对象字段键（`GetField(idx)` 程序；字段根 SiteType 为 Bytes/Object）→ PyObject 路径。
+    /// 运行时经 `eval_expr_any_with_locals` 取对象 → cases 匹配。
+    Object(ExprProgram),
+    /// BL-08b-2：常量对象键（精确 str/bytes、Enum 成员、其它非 callable 常量）。
+    ConstObj(Py<PyAny>),
 }
 
 // ---------------------------------------------------------------------------
@@ -72,10 +74,12 @@ pub enum SwitchKey {
 /// - `key_int`：若 key 是 int，额外存 i64 用于零 FFI 快速匹配（i64 快速路径）
 #[derive(Debug)]
 pub struct SwitchCase {
-    /// Python 侧 key（原始对象，用于 PyObject `__eq__`）。
+    /// Python 侧 key（**原始对象身份**，BL-08b-2 起 Enum 成员/自定义对象不再折叠为 `.value`）。
     key_py: Py<PyAny>,
-    /// 若 key 是 int，缓存其 i64 值（i64 快速匹配用）；否则 None。
+    /// 若 key 是精确 int，缓存其 i64 值（i64 快速匹配用）；否则 None。
     key_int: Option<i64>,
+    /// 非精确内置键（Enum 成员 / 自定义对象）：比较经 L7（`ValueNormalize` 回调点，用户 `__eq__` 可执行任意代码）。
+    needs_user_eq: bool,
     /// 该 key 对应的子树。
     subcon: Box<Node>,
 }
@@ -88,25 +92,20 @@ impl SwitchCase {
     /// - `key_py`：Python 侧 key（int / str / bytes 等）
     /// - `subcon`：该 key 对应的子节点
     pub fn new(py: Python<'_>, key_py: Py<PyAny>, subcon: Node) -> Result<Self, ConstructError> {
-        // 尝试 extract i64（int key 才有快速路径）；失败则 key_int = None。
-        // Python bool 也是 int（True == 1, False == 0），extract::<i64>() 成功。
-        // case key 是用户对象：定义了 __index__ 时 extract 会执行用户代码 → 经 L7
-        // 边界（ValueExtract），Host / Control / User 原样传播（编译期）。
-        // case key 是声明期参数（L3 已归一化为精确内置标量）：非精确 → CompilationError
-        // （Program 类，不执行任何协议）；精确 int 走快速路径，其余精确标量走 PyObject 比较。
-        if !is_exact_lookup_key(key_py.bind(py)) {
-            return Err(ConstructError::Compilation {
-                message: format!(
-                    "Switch case key must be an exact built-in scalar (int/str/bytes/float/bool/None); \
-                     got instance of {}",
-                    key_py.bind(py).get_type().name().map(|n| n.to_string()).unwrap_or_default()
-                ),
-            });
-        }
-        let key_int: Option<i64> = exact_int(key_py.bind(py));
+        // BL-08b-2：case key **保留原始对象身份**（Enum 成员 / 自定义对象不再折叠）。
+        // 精确内置标量 → C 级比较（精确 int 额外走 i64 快速路径）；非精确 → `needs_user_eq`，
+        // 比较经 L7（用户 `__eq__` 可执行任意代码；Host/Control/User 原样传播）。
+        // 不执行任何协议（不调 __index__/__int__）。
+        let exact = is_exact_lookup_key(key_py.bind(py));
+        let key_int: Option<i64> = if exact {
+            exact_int(key_py.bind(py))
+        } else {
+            None
+        };
         Ok(Self {
             key_py,
             key_int,
+            needs_user_eq: !exact,
             subcon: Box::new(subcon),
         })
     }
@@ -116,9 +115,20 @@ impl SwitchCase {
         &self.key_py
     }
 
-    /// 返回 i64 快速匹配值（若 key 是 int）。
+    /// 返回 i64 快速匹配值（若 key 是精确 int）。
     pub fn key_int(&self) -> Option<i64> {
         self.key_int
+    }
+
+    /// 是否为非精确键（比较经 L7 用户 `__eq__`）。
+    pub fn needs_user_eq(&self) -> bool {
+        self.needs_user_eq
+    }
+
+    /// i64 快速路径无法匹配、需要走对象慢路径的键：非精确键，或**精确但非 int** 的标量
+    /// （bool/float/None：`key_int` 为 None；`1 == True`、`1 == 1.0` 按 Python 相等语义经 C 级比较命中）。
+    pub fn needs_slow_path(&self) -> bool {
+        self.needs_user_eq || self.key_int.is_none()
     }
 
     /// 返回子节点引用。
@@ -145,7 +155,7 @@ impl SwitchCase {
 /// 求出 key 后的匹配顺序（核心优化）：
 /// 1. **i64 快速路径**：若 key 是 IntExpr 求值结果 i64，遍历 cases 的 `key_int`，
 ///    Rust 内 i64 == 匹配（零 FFI）
-/// 2. **PyObject 慢路径**：快速路径未命中，或 key 是 FieldRef(PyObject)，遍历 cases
+/// 2. **PyObject 慢路径**：快速路径未命中，或 key 是 Object/ConstObj(PyObject)，遍历 cases
 ///    用 `PyObject_RichCompare` 求 `__eq__`（每比较 1 FFI）
 /// 3. **default 兜底**：全部未命中，委托 default subcon
 ///
@@ -191,16 +201,16 @@ impl SwitchNode {
     /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
     pub fn has_context_consumer(&self) -> bool {
         // BL-04a：key 引用字段，或任一 case/default 子树内有消费者。
-        !matches!(self.key, SwitchKey::ConstInt(_))
+        !matches!(self.key, SwitchKey::ConstInt(_) | SwitchKey::ConstObj(_))
             || self.cases.iter().any(|c| c.subcon.has_context_consumer())
             || self.default.has_context_consumer()
     }
 
-    /// has_expressions：IntExpr 与 FieldRef 都引用 Struct 字段，返回 true。
+    /// has_expressions：IntExpr 与 Object 都引用 Struct 字段，返回 true。
     /// ConstInt 不引用字段，返回 false。
     pub fn has_expressions(&self) -> bool {
         // BL-04a：所有 case 与 default 子树的表达式/按名消费者都需要宿主 sink。
-        !matches!(self.key, SwitchKey::ConstInt(_))
+        !matches!(self.key, SwitchKey::ConstInt(_) | SwitchKey::ConstObj(_))
             || self.cases.iter().any(|c| c.subcon.has_expressions())
             || self.default.has_expressions()
     }
@@ -209,10 +219,10 @@ impl SwitchNode {
     ///
     /// - [`SwitchKey::ConstInt`] → `(Some(k), None)` —— 仅走快速路径
     /// - [`SwitchKey::IntExpr`] → `(Some(求值结果), None)` —— 仅走快速路径
-    /// - [`SwitchKey::FieldRef`] → `(None, Some(PyObject))` —— 仅走慢路径
+    /// - [`SwitchKey::Object`] / [`SwitchKey::ConstObj`] → `(None, Some(PyObject))` —— 仅走慢路径
     ///
     /// IntExpr 求值失败（字段缺失）错误向上传播（与 Computed 同路径）。
-    /// FieldRef 字段缺失返回 [`ConstructError::ExprFieldMissing`]。
+    /// Object 键程序求值失败（字段缺失）错误向上传播。
     fn eval_key(
         &self,
         ctx: &Context<'_>,
@@ -226,24 +236,12 @@ impl SwitchNode {
                 let v = eval_expr_int(prog, ctx, py)?;
                 Ok((Some(v), None))
             }
-            SwitchKey::FieldRef(name) => {
-                // 从 ctx.fields() 读 PyObject（key = interned field name）。
-                let val = ctx
-                    .get_field(name.rust_name())
-                    .map_err(|e| ConstructError::Generic {
-                        message: format!(
-                            "Switch FieldRef failed to read field '{}': {}",
-                            name.rust_name(),
-                            e
-                        ),
-                        path: String::new(),
-                    })?;
-                let val = val.ok_or_else(|| ConstructError::ExprFieldMissing {
-                    field: name.rust_name().to_string(),
-                    path: String::new(),
-                })?;
-                Ok((None, Some(val.unbind())))
+            SwitchKey::Object(prog) => {
+                // BL-08b-2：对象字段键（GetField 程序）→ 对象栈求值。
+                let val = eval_expr_any_with_locals(prog, ctx, py, None)?;
+                Ok((None, Some(val)))
             }
+            SwitchKey::ConstObj(obj) => Ok((None, Some(obj.clone_ref(py)))),
         }
     }
 
@@ -259,6 +257,32 @@ impl SwitchNode {
             }
         }
         &self.default
+    }
+
+    /// 选择分支：i64 快速路径优先；快速路径落到 default 且存在非精确 case（Enum 成员/自定义对象，
+    /// BL-08b-2 保留对象身份）时，再用 i64 的 PyLong 走 L7 慢路径（`1 == Kind.A` 等）。
+    fn select_sub<'a>(
+        &'a self,
+        key_int: Option<i64>,
+        key_py: Option<&Py<PyAny>>,
+        py: Python<'_>,
+        path: &Path,
+    ) -> Result<&'a Node, ConstructError> {
+        match (key_int, key_py) {
+            (Some(k), _) => {
+                let fast = self.match_sub_int(k);
+                if std::ptr::eq(fast, self.default.as_ref())
+                    && self.cases.iter().any(|c| c.needs_slow_path())
+                {
+                    let k_obj: Py<PyAny> = k.into_py(py).into_any();
+                    return self.match_sub_py(&k_obj, py, path);
+                }
+                Ok(fast)
+            }
+            (None, Some(kp)) => self.match_sub_py(kp, py, path),
+            // eval_key 的返回保证二者恰一为 Some，不会到达此分支
+            (None, None) => Ok(&self.default),
+        }
     }
 
     /// PyObject 慢路径：PyObject `__eq__` 匹配 cases。
@@ -294,10 +318,22 @@ fn py_eq(
     py: Python<'_>,
     path: &Path,
 ) -> Result<bool, ConstructError> {
-    // case key 为精确内置；字段值先归一化（normalize(EnumValue)），两侧精确后 C 级比较。
-    Ok(lookup_key_or_none(py, a.bind(py), path)?
-        .and_then(|k| exact_eq(py, k.bind(py), b.bind(py)))
-        .unwrap_or(false))
+    // 仅当**两侧都精确**内置标量时 C 级比较（不执行用户代码）；否则对**原始对象**经 L7 调用
+    // `a == b`（用户 `__eq__`/Enum 比较；Host/Control/User 原样传播）。BL-08b-2：不再对字段值
+    // 做 normalize/`__index__` 折叠（plain Enum 成员键、自定义 `__index__` 键按身份/相等语义比较）。
+    if is_exact_lookup_key(a.bind(py)) && is_exact_lookup_key(b.bind(py)) {
+        return Ok(exact_eq(py, a.bind(py), b.bind(py)).unwrap_or(false));
+    }
+    call_user_with(
+        py,
+        CallSite::ValueNormalize,
+        path,
+        || a.bind(py).eq(b.bind(py)),
+        |e, p| ConstructError::Generic {
+            message: format!("Switch key comparison failed: {}", e),
+            path: p.to_string(),
+        },
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -305,11 +341,11 @@ fn py_eq(
 // ---------------------------------------------------------------------------
 
 impl SwitchKey {
-    /// GC traverse：FieldRef 持有 FieldName（PyString）；整数/表达式 key 无 Py。
+    /// GC traverse：ConstObj 持有 Py 对象；整数/表达式 key 无 Py。
     pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
         match self {
-            SwitchKey::ConstInt(_) | SwitchKey::IntExpr(_) => Ok(()),
-            SwitchKey::FieldRef(name) => name.visit_py(visit),
+            SwitchKey::ConstInt(_) | SwitchKey::IntExpr(_) | SwitchKey::Object(_) => Ok(()),
+            SwitchKey::ConstObj(obj) => visit.call(obj),
         }
     }
 }
@@ -320,6 +356,7 @@ impl SwitchCase {
         let Self {
             key_py,
             key_int: _,
+            needs_user_eq: _,
             subcon,
         } = self;
         visit.call(key_py)?;
@@ -352,12 +389,7 @@ impl Construct for SwitchNode {
         path: &mut Path,
     ) -> Result<Py<PyAny>, ConstructError> {
         let (key_int, key_py) = self.eval_key(ctx, py)?;
-        let sub = match (key_int, key_py.as_ref()) {
-            (Some(k), _) => self.match_sub_int(k),
-            (None, Some(kp)) => self.match_sub_py(kp, py, path)?,
-            // eval_key 的返回保证二者恰一为 Some，不会到达此分支
-            (None, None) => &self.default,
-        };
+        let sub = self.select_sub(key_int, key_py.as_ref(), py, path)?;
         sub.parse(py, stream, ctx, path)
     }
 
@@ -370,11 +402,7 @@ impl Construct for SwitchNode {
         path: &mut Path,
     ) -> Result<(), ConstructError> {
         let (key_int, key_py) = self.eval_key(ctx, py)?;
-        let sub = match (key_int, key_py.as_ref()) {
-            (Some(k), _) => self.match_sub_int(k),
-            (None, Some(kp)) => self.match_sub_py(kp, py, path)?,
-            (None, None) => &self.default,
-        };
+        let sub = self.select_sub(key_int, key_py.as_ref(), py, path)?;
         sub.build(py, obj, stream, ctx, path)
     }
 
@@ -384,16 +412,18 @@ impl Construct for SwitchNode {
         //
         // sizeof 接口无 py token，无法求值表达式。处理：
         // - ConstInt(k) → match_sub_int → sizeof（确定路径）
-        // - IntExpr / FieldRef → 返回 Generic（SizeofError 等价）
+        // - IntExpr / Object / ConstObj → 返回 Generic（SizeofError 等价）
         match &self.key {
             SwitchKey::ConstInt(k) => {
                 let sub = self.match_sub_int(*k);
                 sub.sizeof(py, ctx)
             }
-            SwitchKey::IntExpr(_) | SwitchKey::FieldRef(_) => Err(ConstructError::Generic {
-                message: "Switch size is undefined when keyfunc is not a constant".to_string(),
-                path: String::new(),
-            }),
+            SwitchKey::IntExpr(_) | SwitchKey::Object(_) | SwitchKey::ConstObj(_) => {
+                Err(ConstructError::Generic {
+                    message: "Switch size is undefined when keyfunc is not a constant".to_string(),
+                    path: String::new(),
+                })
+            }
         }
     }
 }
@@ -409,7 +439,6 @@ mod tests {
     use crate::expr::{ExprOp, ExprProgram};
     use crate::nodes::format_field::{FormatFieldNode, PythonFormat};
     use crate::nodes::pass::PassNode;
-    use crate::nodes::struct_node::FieldName;
     use crate::nodes::Construct;
 
     fn ensure_python() {
@@ -441,6 +470,11 @@ mod tests {
     }
 
     /// 构造一个 SwitchCase（Python str key + FormatField subcon）。
+    /// BL-08b-2：对象字段键（`GetField(0)`），配合 `ctx.init_expr_values(1)` + `set_field_at(0, "tag", …)`。
+    fn object_key_field0() -> ExprProgram {
+        ExprProgram::new(vec![crate::expr::ExprOp::GetField(0)])
+    }
+
     fn str_case(py: Python<'_>, key: &str, subcon: Node) -> SwitchCase {
         SwitchCase::new(py, key.into_py(py), subcon).expect("case")
     }
@@ -462,7 +496,7 @@ mod tests {
 
     #[test]
     fn has_expressions_depends_on_key_kind() {
-        with_py(|py| {
+        with_py(|_py| {
             // ConstInt → false
             let node = SwitchNode::new(SwitchKey::ConstInt(1), vec![], Node::Pass(PassNode::new()));
             assert!(!node.has_expressions());
@@ -475,10 +509,9 @@ mod tests {
             );
             assert!(node.has_expressions());
 
-            // FieldRef → true
-            let fname = FieldName::new(py, "tag");
+            // Object（对象字段键）→ true
             let node = SwitchNode::new(
-                SwitchKey::FieldRef(fname),
+                SwitchKey::Object(object_key_field0()),
                 vec![],
                 Node::Pass(PassNode::new()),
             );
@@ -608,7 +641,7 @@ mod tests {
     }
 
     // ======================================================================
-    // FieldRef 慢路径匹配
+    // Object 慢路径匹配（BL-08b-2：原 FieldRef 变体已删除，由 Object/ConstObj 取代）
     // ======================================================================
 
     #[test]
@@ -621,14 +654,16 @@ mod tests {
                 str_case(py, "bar", fmt_node(PythonFormat::UnsignedInt16Big)),
             ];
             let node = SwitchNode::new(
-                SwitchKey::FieldRef(FieldName::new(py, "tag")),
+                SwitchKey::Object(object_key_field0()),
                 cases,
                 Node::Pass(PassNode::new()),
             );
             let mut stream = ParseStream::new(&[0x42]);
             let mut ctx = Context::new_root(py).expect("ctx");
+            ctx.init_expr_values(1);
             let tag_val = PyString::new_bound(py, "foo");
-            ctx.set_field("tag", &tag_val).expect("set tag");
+            ctx.set_field_at(0, &PyString::new_bound(py, "tag").unbind(), &tag_val, py)
+                .expect("set tag");
             let mut path = Path::new();
             let r = node
                 .parse(py, &mut stream, &mut ctx, &mut path)
@@ -645,14 +680,16 @@ mod tests {
             use pyo3::types::PyString;
             let cases = vec![str_case(py, "foo", fmt_node(PythonFormat::UnsignedInt8Big))];
             let node = SwitchNode::new(
-                SwitchKey::FieldRef(FieldName::new(py, "tag")),
+                SwitchKey::Object(object_key_field0()),
                 cases,
                 Node::Pass(PassNode::new()),
             );
             let mut stream = ParseStream::new(&[]);
             let mut ctx = Context::new_root(py).expect("ctx");
+            ctx.init_expr_values(1);
             let tag_val = PyString::new_bound(py, "x");
-            ctx.set_field("tag", &tag_val).expect("set tag");
+            ctx.set_field_at(0, &PyString::new_bound(py, "tag").unbind(), &tag_val, py)
+                .expect("set tag");
             let mut path = Path::new();
             let r = node
                 .parse(py, &mut stream, &mut ctx, &mut path)
@@ -724,15 +761,17 @@ mod tests {
                 str_case(py, "bar", fmt_node(PythonFormat::UnsignedInt16Big)),
             ];
             let node = SwitchNode::new(
-                SwitchKey::FieldRef(FieldName::new(py, "tag")),
+                SwitchKey::Object(object_key_field0()),
                 cases,
                 Node::Pass(PassNode::new()),
             );
             let obj = py.eval_bound("0x42", None, None).expect("obj");
             let mut stream = BuildStream::new();
             let mut ctx = Context::new_root(py).expect("ctx");
+            ctx.init_expr_values(1);
             let tag_val = PyString::new_bound(py, "foo");
-            ctx.set_field("tag", &tag_val).expect("set tag");
+            ctx.set_field_at(0, &PyString::new_bound(py, "tag").unbind(), &tag_val, py)
+                .expect("set tag");
             let mut path = Path::new();
             node.build(py, &obj, &mut stream, &mut ctx, &mut path)
                 .expect("build");
@@ -782,7 +821,7 @@ mod tests {
     fn sizeof_field_ref_returns_error() {
         with_py(|py| {
             let node = SwitchNode::new(
-                SwitchKey::FieldRef(FieldName::new(py, "tag")),
+                SwitchKey::Object(object_key_field0()),
                 vec![],
                 Node::Pass(PassNode::new()),
             );
@@ -810,7 +849,7 @@ mod tests {
                 let case = SwitchCase::new(py, key, fmt_node(PythonFormat::UnsignedInt8Big))
                     .expect("exact case key");
                 SwitchNode::new(
-                    SwitchKey::FieldRef(FieldName::new(py, "tag")),
+                    SwitchKey::Object(object_key_field0()),
                     vec![case],
                     Node::Pass(PassNode::new()),
                 )
@@ -825,22 +864,39 @@ mod tests {
             let bad_obj = mk(
                 "type('BadEq', (), {'__eq__': lambda self, o: (_ for _ in ()).throw(RuntimeError('boom'))})",
             );
-            let err = SwitchCase::new(py, bad_obj, fmt_node(PythonFormat::UnsignedInt8Big))
-                .expect_err("non-exact case key rejected at compile time");
-            assert!(
-                matches!(err, ConstructError::Compilation { .. }),
-                "{:?}",
-                err
-            );
+            // BL-08b-2：非精确 case key 在编译期**接受**（保留对象身份，needs_user_eq），
+            // 且构造期不得执行任何协议（__index__/__eq__ 不被调用；bad_obj 的 __eq__ 会抛）。
+            let bad_case = SwitchCase::new(py, bad_obj, fmt_node(PythonFormat::UnsignedInt8Big))
+                .expect("non-exact case key accepted at compile time (no protocol run)");
+            assert!(bad_case.needs_user_eq() && bad_case.key_int().is_none());
 
-            // 字段值是定义了 __index__ 的自定义对象：经 normalize(EnumValue)（Python 内
-            // operator.index），其 __index__ 抛 KeyboardInterrupt → Host 直通，不被吞。
-            let kbi_val = mk(
+            // BL-08b-2：字段值**不再**经 normalize/`__index__` 折叠——定义了会抛错的 `__index__` 的字段值
+            // 与精确 case key 比较时按对象 `==`（不调用 __index__），未命中 → default（None）。
+            let kbi_idx_val = mk(
                 "type('KbiIdx', (), {'__index__': lambda self: (_ for _ in ()).throw(KeyboardInterrupt())})",
             );
+            ctx.init_expr_values(1);
+            ctx.set_field_at(
+                0,
+                &PyString::new_bound(py, "tag").unbind(),
+                &kbi_idx_val.bind(py).clone(),
+                py,
+            )
+            .expect("set tag");
             let case_key: Py<PyAny> = PyString::new_bound(py, "anything").into_any().unbind();
             let node = make_node(case_key);
-            ctx.set_field("tag", &kbi_val.bind(py).clone())
+            let r = node
+                .parse(py, &mut stream, &mut ctx, &mut path)
+                .expect("no protocol on field value");
+            assert!(r.bind(py).is_none(), "no match → default Pass");
+
+            // 非精确 case key 的 `__eq__` 抛 KeyboardInterrupt → Host 直通（L7，不被吞）。
+            let kbi_key = mk(
+                "type('KbiEq', (), {'__eq__': lambda self, o: (_ for _ in ()).throw(KeyboardInterrupt()), '__hash__': object.__hash__})",
+            );
+            let node = make_node(kbi_key);
+            let one = 1i64.into_py(py).into_bound(py);
+            ctx.set_field_at(0, &PyString::new_bound(py, "tag").unbind(), &one, py)
                 .expect("set tag");
             let err = node
                 .parse(py, &mut stream, &mut ctx, &mut path)
@@ -869,10 +925,11 @@ mod case_key_tests {
     use super::*;
 
     #[test]
-    fn case_key_non_exact_is_compilation_error_without_running_protocol() {
+    fn case_key_non_exact_is_accepted_without_running_protocol() {
         pyo3::prepare_freethreaded_python();
         Python::with_gil(|py| {
-            // 定义会抛错的 __index__/__eq__：不得被调用。
+            // BL-08b-2：定义会抛错的 __index__/__eq__ 的非精确键——编译期接受且不得被调用
+            // （比较推迟到运行期经 L7）。
             let key = py
                 .eval_bound(
                     "type('Evil', (), {'__index__': lambda s: (_ for _ in ()).throw(KeyboardInterrupt()), '__eq__': lambda s, o: (_ for _ in ()).throw(KeyboardInterrupt())})()",
@@ -881,13 +938,9 @@ mod case_key_tests {
                 )
                 .unwrap()
                 .unbind();
-            let err = SwitchCase::new(py, key, Node::Pass(crate::nodes::pass::PassNode::new()))
-                .expect_err("non-exact key must be rejected");
-            assert!(
-                matches!(err, ConstructError::Compilation { .. }),
-                "{:?}",
-                err
-            );
+            let case = SwitchCase::new(py, key, Node::Pass(crate::nodes::pass::PassNode::new()))
+                .expect("non-exact key accepted (no protocol run at compile time)");
+            assert!(case.needs_user_eq());
             // 精确 int 仍走快速路径。
             let k: Py<PyAny> = py.eval_bound("1", None, None).unwrap().unbind();
             let case =

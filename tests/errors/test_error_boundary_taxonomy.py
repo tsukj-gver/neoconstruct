@@ -581,38 +581,25 @@ def _assert_program_propagates(schema, data, path_prefix):
     return err
 
 
-@dataclass
-class _BytesLenProg(StructMixin):
-    n: bytes = field(Bytes(1))
-    x: Any = field(Select(Bytes(n), _NeverRaiser(Int8ub)))
+# BL-08b-2（行为变化登记）：bytes 字段作为 Int 站点（Bytes/Array/PaddedString 的 length/count）不再是
+# 运行期 ExprType（Program）错误，而是在**类定义期**由 L5b 类型走查拒绝（GetInt→GetField 改写后对象
+# 参与 Int 站点 → CompilationError "site expects Int but program yields Bytes"）。
+_BYTES_AS_INT_SITE_CASES = {
+    "bytes": "field(Select(Bytes(n), _NeverRaiser(Int8ub)))",
+    "array": "field(Select(Array(n, Int8ub), _NeverRaiser(Int8ub)))",
+    "padded_string": "field(Select(PaddedString(n, 'utf8'), _NeverRaiser(Int8ub)))",
+}
 
 
-def test_select_propagates_bytes_length_expr_program_error():
-    """Bytes(n) 的 n 是 bytes → ExprType（Program）→ Select 不得回退到下一候选。"""
-    err = _assert_program_propagates(_BytesLenProg, b"abc", "root.x.length")
-    assert type(err) is ConstructError
-    assert "wrong type" in err.message
+@pytest.mark.parametrize("case", sorted(_BYTES_AS_INT_SITE_CASES), ids=sorted(_BYTES_AS_INT_SITE_CASES))
+def test_bytes_field_as_int_site_rejected_at_class_definition(case):
+    from neoconstruct import CompilationError
 
-
-@dataclass
-class _ArrayCountProg(StructMixin):
-    n: bytes = field(Bytes(1))
-    x: Any = field(Select(Array(n, Int8ub), _NeverRaiser(Int8ub)))
-
-
-@dataclass
-class _PaddedLenProg(StructMixin):
-    n: bytes = field(Bytes(1))
-    x: Any = field(Select(PaddedString(n, "utf8"), _NeverRaiser(Int8ub)))
-
-
-@pytest.mark.parametrize(
-    "schema", [_ArrayCountProg, _PaddedLenProg], ids=["array", "padded_string"]
-)
-def test_select_propagates_count_length_expr_program_error(schema):
-    err = _assert_program_propagates(schema, b"ab", "root.x")
-    assert type(err) is ConstructError
-    assert "wrong type" in err.message
+    ns = {"StructMixin": StructMixin, "dataclass": dataclass, "field": field, "Bytes": Bytes, "Array": Array,
+          "PaddedString": PaddedString, "Int8ub": Int8ub, "_NeverRaiser": _NeverRaiser, "Any": Any, "Select": Select}
+    body = _BYTES_AS_INT_SITE_CASES[case]
+    with pytest.raises(CompilationError, match="site expects Int but program yields Bytes"):
+        exec("@dataclass\nclass _Prog(StructMixin):\n    n: bytes = field(Bytes(1))\n    x: Any = " + body, ns)
 
 
 def test_select_propagates_transform_non_fixed_size_program_error():

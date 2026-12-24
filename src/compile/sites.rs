@@ -588,15 +588,20 @@ thread_local! {
 pub struct FieldSitesGuard {
     prev_tables: Vec<Option<SiteTable>>,
     prev_field: usize,
+    prev_site_types: std::cell::Cell<Option<Vec<SiteType>>>,
 }
 
 impl FieldSitesGuard {
     pub fn install(tables: Vec<Option<SiteTable>>) -> Self {
         let prev_tables = FIELD_SITES.with(|s| std::mem::replace(&mut *s.borrow_mut(), tables));
         let prev_field = CURRENT_FIELD.with(|c| c.replace(usize::MAX));
+        let prev_site_types = std::cell::Cell::new(Some(
+            FIELD_SITE_TYPES.with(|s| std::mem::take(&mut *s.borrow_mut())),
+        ));
         Self {
             prev_tables,
             prev_field,
+            prev_site_types,
         }
     }
 }
@@ -606,12 +611,41 @@ impl Drop for FieldSitesGuard {
         let prev_tables = std::mem::take(&mut self.prev_tables);
         FIELD_SITES.with(|s| *s.borrow_mut() = prev_tables);
         CURRENT_FIELD.with(|c| c.set(self.prev_field));
+        let prev_site_types = self.prev_site_types.take().unwrap_or_default();
+        FIELD_SITE_TYPES.with(|s| *s.borrow_mut() = prev_site_types);
     }
+}
+
+thread_local! {
+    /// 本 schema 已编译字段的根 SiteType（按字段索引；BL-08b-2：Switch 字段键 Int/Object 判定、GetLoop 改写）。
+    static FIELD_SITE_TYPES: std::cell::RefCell<Vec<SiteType>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// 记录字段 `idx` 的根 SiteType（compile_schema 每字段构建后调用；与 guard 同生命周期）。
+pub fn push_field_site_type(ty: SiteType) {
+    FIELD_SITE_TYPES.with(|s| s.borrow_mut().push(ty));
+}
+
+/// 已编译字段 `idx` 的根 SiteType（越界 → None）。
+pub fn field_site_type(idx: usize) -> Option<SiteType> {
+    FIELD_SITE_TYPES.with(|s| s.borrow().get(idx).copied())
 }
 
 /// 当前是否已安装站点表（内层重入编译时为 true）。
 pub fn field_sites_installed() -> bool {
     !FIELD_SITES.with(|s| s.borrow().is_empty())
+}
+
+/// 填入字段 `idx` 的站点表（compile_schema 在构建该字段**之前**调用，此时前序字段的根 SiteType 已知，
+/// 使 Bytes/Object 字段的 GetInt→GetField 改写可用）。
+pub fn set_field_table(idx: usize, table: Option<SiteTable>) {
+    FIELD_SITES.with(|s| {
+        let mut v = s.borrow_mut();
+        while v.len() <= idx {
+            v.push(None);
+        }
+        v[idx] = table;
+    });
 }
 
 /// 设置正在编译的字段索引。
@@ -714,6 +748,20 @@ fn type_err(msg: String, req: &RequiredSite) -> ConstructError {
     compilation(format!("{} (site {})", msg, req.key))
 }
 
+/// BL-08b-2：把引用 **Bytes/Object 根类型字段** 的 `GetInt(idx)` 改写为 `GetField(idx)`（对象读取；
+/// 已编译的前序字段根 SiteType 经 `field_site_type` 可知）。Int/Bool 字段与未知（越界/StructRef）保持 GetInt。
+pub fn rewrite_object_getints(ops: &[ExprOp]) -> Vec<ExprOp> {
+    ops.iter()
+        .map(|op| match op {
+            ExprOp::GetInt(idx) => match field_site_type(*idx) {
+                Some(SiteType::Bytes) | Some(SiteType::Object) => ExprOp::GetField(*idx),
+                _ => *op,
+            },
+            other => *other,
+        })
+        .collect()
+}
+
 /// `load_site_program`：① 空程序 → 错误；② `max_stack > VM_STACK_SLOTS(32)` → 编译期错误（右嵌套 33/40 在
 /// 类定义期拒绝）；③ 栈类型走查；④ 站点期望类型兼容。返回可直接存入节点的 `ExprProgram`。
 pub fn load_site_program(
@@ -757,7 +805,12 @@ pub fn load_site_program(
                         req,
                     ));
                 }
-                stack.push(SiteType::Int);
+                // BL-08b-2：引用 Bytes/Object 根类型字段的 GetInt 在加载时改写为 GetField（对象读取）；
+                // 类型按 Object/Bytes 走查 → 对象参与算术在编译期拒绝。
+                stack.push(match field_site_type(*idx) {
+                    Some(t @ (SiteType::Bytes | SiteType::Object)) => t,
+                    _ => SiteType::Int,
+                });
             }
             ExprOp::Const(_) => stack.push(SiteType::Int),
             ExprOp::GetLocal(i) => {
@@ -789,10 +842,12 @@ pub fn load_site_program(
                         req,
                     ));
                 }
+                // Index 恒 Int；Element 类型由 RepeatUntil inner 决定（builder 改写时按 inner 根类型
+                // 选 GetInt/GetField 并复校验），加载期按 Any 放行。
                 stack.push(if *slot == 0 {
                     SiteType::Int
                 } else {
-                    SiteType::Object
+                    SiteType::Any
                 });
             }
             ExprOp::ToBool => {
@@ -848,6 +903,8 @@ pub fn load_site_program(
         ));
     }
     let result = stack[0];
+    let prog = ExprProgram::new(rewrite_object_getints(ops));
+    let prog = &prog;
     if !site_type_compatible(req.ty, result) {
         return Err(type_err(
             format!("site expects {:?} but program yields {:?}", req.ty, result),
@@ -855,7 +912,7 @@ pub fn load_site_program(
         ));
     }
     let _ = needs_locals;
-    Ok(prog)
+    Ok(prog.clone())
 }
 
 /// 程序结果类型（`Computed(prog)` 的 `site_type()`）：按 §2.2 走查；需 locals/越界等错误返回 `None`
@@ -893,6 +950,27 @@ pub fn program_result_type(ops: &[ExprOp]) -> Option<SiteType> {
         }
     }
     (stack.len() == 1).then(|| stack[0])
+}
+
+/// BL-08b-2：对（已改写的）程序做类型走查（与 `load_site_program` 同规则）。
+/// RepeatUntil builder 在 GetLoop 改写后调用；对象元素参与算术在此拒绝。
+pub fn check_program_types(
+    ops: &[ExprOp],
+    field_index: usize,
+    wo: &[bool],
+) -> Result<(), ConstructError> {
+    let req = RequiredSite {
+        key: SiteKey {
+            field: field_index as u32,
+            consumer: ConstructorId("arrays.repeat_until"),
+            param: "terminator",
+            ordinal: 0,
+        },
+        site_id: "terminator",
+        int_literal_is_expr: true,
+        ty: SiteType::Any,
+    };
+    load_site_program(&req, ops, field_index, wo, None).map(|_| ())
 }
 
 /// 站点期望类型兼容：Int 接受 Int；Bool 接受 Int/Bool；Bytes 接受 Bytes/Any；Object/Any 接受任意。

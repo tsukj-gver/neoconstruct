@@ -20,7 +20,7 @@ Select / Peek 不吞 ExplicitError，直接传播。
 from ._descriptors import Pass, Renamed
 from ._errors import CompilationError
 from ._mixin import _FieldDescriptor, _ExprRef
-from ._normalize import Mismatch, enum_value, to_mapping
+from ._normalize import Mismatch, to_mapping
 
 
 # ---------------------------------------------------------------------------
@@ -135,12 +135,14 @@ class SwitchDescriptor:
 
     对应 Python construct 的 ``Switch``（core.py L4002）。
 
-    keyfunc 接受的形态：
+    keyfunc 接受的形态（BL-08b-2 §2.5，按**类型**显式区分）：
     - int/bool 常量 → ``SwitchKey::ConstInt``
-    - 字段名 int 表达式（``n`` 直接引用，或 ``x + 1`` 等算术组合）→
-      ``SwitchKey::IntExpr``（零 FFI，复杂 int 表达式同样编译为 IntExpr，
-      按功能保留）
+    - 字段引用/表达式（``_FieldDescriptor`` / ``_ExprRef``）：int/bool 字段 → ``SwitchKey::IntExpr``
+      （零 FFI）；bytes/str/对象字段 → ``SwitchKey::Object``（``GetField`` 对象读取，
+      经 L7 ``__eq__`` 匹配；对象字段参与算术在编译期拒绝）
+    - 精确 str/bytes、Enum 成员、其它非 callable 常量 → ``SwitchKey::ConstObj``
     - Python callable/lambda → 构造期拒绝
+    - case key 保留原始对象身份（Enum 成员不再折叠为 ``.value``）
 
     v0.1.1 起可嵌套于包装器内（Prefixed/PrefixedArray/Bitwise/Hex/Union/
     Select 等），表达式引用同 Struct 前序字段。
@@ -173,9 +175,10 @@ class SwitchDescriptor:
                 "in the same Struct; arithmetic like (x + 1) is also supported."
             )
         self.keyfunc = keyfunc
-        # BL-03b R2（MF-2）：cases 复制为精确 dict，case key 归一化为精确内置
-        # （IntEnum / int 子类 → int，str 子类 → str，Enum 成员 → .value）；
-        # 不可归一的键在构造器抛 TypeError。Rust 侧只对精确键做 C 级比较。
+        # BL-08b-2 §2.5：cases 复制为精确 dict，case key **保留原始对象身份**
+        # （Enum 成员 / 自定义对象不再折叠为 ``.value``；兼容变化已登记）。
+        # 不可哈希的键在构造器抛 TypeError（dict 语义）。Rust 侧：精确内置 → C 级比较，
+        # 非精确 → 经 L7 用户 ``__eq__``（``SwitchCase::needs_user_eq``）。
         try:
             cases = to_mapping(cases) if cases else {}
         except Mismatch as exc:
@@ -184,16 +187,12 @@ class SwitchDescriptor:
                     type(cases).__name__, exc.reason
                 )
             ) from None
-        normalized_cases = {}
-        for key, subcon in cases.items():
-            try:
-                normalized_cases[enum_value(key)] = subcon
-            except Mismatch as exc:
-                raise TypeError(
-                    "Switch: case key expects an int/str/bytes scalar or Enum member, "
-                    "got {}. Convert explicitly with int(x)/str(x).".format(type(key).__name__)
-                ) from None
-        self.cases = normalized_cases
+        try:
+            self.cases = dict(cases)
+        except TypeError as exc:
+            raise TypeError(
+                "Switch: case key must be hashable (int/str/bytes/Enum member/custom object): {}".format(exc)
+            ) from None
         self.default = default if default is not None else Pass
 
     @property

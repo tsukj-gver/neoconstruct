@@ -232,21 +232,23 @@ pub fn compile_schema_py(
     let site_programs_slice: &[Option<Py<PyAny>>] = site_programs.as_deref().unwrap_or(&[]);
     // BL-08b-1：按站点程序（收集器 `[(consumer_desc, site_id, ops)]`）构建每字段 SiteTable；
     // 无站点输入时回退 08a 旧扁平适配器（过渡，08c 删除）。安装到 thread_local 供 builder/helper 消费。
-    let _sites_guard = sites::FieldSitesGuard::install(
-        (0..field_names.len())
-            .map(|i| -> Result<Option<sites::SiteTable>, ConstructError> {
-                let desc_bound = descriptors[i].bind(py);
-                let sp = site_programs_slice.get(i).and_then(Option::as_ref);
-                let legacy = expr_programs_slice.get(i).and_then(Option::as_ref);
-                if sp.is_none() && legacy.is_none() {
-                    return Ok(None);
-                }
-                if legacy.is_some()
-                    && !legacy.unwrap().bind(py).is_instance_of::<PyDict>()
-                    && sp.is_none()
-                {
-                    return Ok(None); // 非 dict 程序留给 builder 报旧文本
-                }
+    // BL-08b-1：每字段 SiteTable 在构建该字段之前填入（前序字段根 SiteType 已知 → GetInt→GetField 改写可用）。
+    let _sites_guard =
+        sites::FieldSitesGuard::install((0..field_names.len()).map(|_| None).collect());
+    // BL-04c：宿主字段表 guard（RAII：成功 / `?` 早退 / panic 均弹出）。
+    let _host_guard = HostGuard::push(&field_names, &modes_resolved);
+    let field_names_slice: &[String] = field_names.as_slice();
+    let mut fields: Vec<StructField> = Vec::with_capacity(field_names.len());
+    for (i, (name, desc)) in field_names.iter().zip(descriptors.iter()).enumerate() {
+        let desc_bound = desc.bind(py);
+        {
+            let desc_bound0 = desc.bind(py);
+            let sp = site_programs_slice.get(i).and_then(Option::as_ref);
+            let legacy = expr_programs_slice.get(i).and_then(Option::as_ref);
+            let legacy_ok = legacy
+                .map(|p| p.bind(py).is_instance_of::<PyDict>())
+                .unwrap_or(false);
+            if sp.is_some() || legacy_ok {
                 let wo: Vec<bool> = modes_resolved
                     .iter()
                     .map(|m| matches!(m, FieldMode::Wo))
@@ -255,22 +257,19 @@ pub fn compile_schema_py(
                     py,
                     i as u32,
                     i,
-                    desc_bound,
+                    desc_bound0,
                     sp.map(|p| p.bind(py)),
-                    legacy.map(|p| p.bind(py)),
+                    if legacy_ok {
+                        legacy.map(|p| p.bind(py))
+                    } else {
+                        None
+                    },
                     &wo,
                 )
-                .map_err(|e| with_field_context(e, &field_names[i]))?;
-                Ok(Some(table))
-            })
-            .collect::<Result<Vec<_>, _>>()?,
-    );
-    // BL-04c：宿主字段表 guard（RAII：成功 / `?` 早退 / panic 均弹出）。
-    let _host_guard = HostGuard::push(&field_names, &modes_resolved);
-    let field_names_slice: &[String] = field_names.as_slice();
-    let mut fields: Vec<StructField> = Vec::with_capacity(field_names.len());
-    for (i, (name, desc)) in field_names.iter().zip(descriptors.iter()).enumerate() {
-        let desc_bound = desc.bind(py);
+                .map_err(|e| with_field_context(e, name))?;
+                sites::set_field_table(i, Some(table));
+            }
+        }
         sites::set_current_field(i);
         let (node, kind) = build_node_with_meta(
             py,
@@ -290,6 +289,8 @@ pub fn compile_schema_py(
             ValueKind::Instance { .. } => ValueKind::Instance { expr_derived },
             other => other,
         };
+        // BL-08b-2：记录根 SiteType（Switch 字段键 Int/Object、GetLoop 改写用）。
+        sites::push_field_site_type(node.field_root_value_type(py));
         // FieldName::new 创建 interned PyString 缓存。
         // mode 从解析后的 modes_resolved 取。
         let field = StructField {
@@ -1240,6 +1241,56 @@ pub(crate) fn build_if_then_else_node(
     Ok(IfThenElseNode::new(cond, then_node, else_node))
 }
 
+/// 包内模块属性取类型对象（仅用于 `neoconstruct._mixin` 的类型身份比较；模块属性非用户对象）。
+fn ty_of(m: &Bound<'_, pyo3::types::PyModule>, name: &str) -> PyResult<Py<PyType>> {
+    Ok(m.getattr(name)?.downcast_into::<PyType>()?.unbind()) // boundary-allow(R-a): 包内模块属性（非用户对象）按名取类型对象，调用方为 _FieldDescriptor/_ExprRef 身份比较（同 structmixin_bases）
+}
+
+/// BL-08b-2：keyfunc 是否为字段引用——**真实类型身份**比较（`neoconstruct._mixin._FieldDescriptor` /
+/// `_ExprRef` 类型对象经 GILOnceCell 惰性导入缓存；不按名字/模块字符串、不读实例属性、不猜字段存在性）。
+pub(crate) fn is_field_ref_like(obj: &Bound<'_, PyAny>) -> bool {
+    use pyo3::sync::GILOnceCell;
+    static TYPES: GILOnceCell<(Py<PyType>, Py<PyType>)> = GILOnceCell::new();
+    let py = obj.py();
+    let Some(pair) = TYPES
+        .get_or_try_init(py, || -> PyResult<(Py<PyType>, Py<PyType>)> {
+            let m = py.import_bound("neoconstruct._mixin")?;
+            // boundary-allow(R-a): 包内模块属性（非用户对象）取真实类型对象做身份比较（同 structmixin_bases）
+            let fd = ty_of(&m, "_FieldDescriptor")?;
+            // boundary-allow(R-a): 包内模块属性（非用户对象）取真实类型对象做身份比较（同 structmixin_bases）
+            let er = ty_of(&m, "_ExprRef")?;
+            Ok((fd, er))
+        })
+        .ok()
+    else {
+        return false;
+    };
+    let ty = obj.get_type();
+    ty.is(pair.0.bind(py)) || ty.is(pair.1.bind(py))
+}
+
+/// BL-08b-2 §2.5：字段键程序 → `IntExpr`（Int/Bool 字段）或 `Object`（Bytes/Object 字段：单 `GetInt(idx)`
+/// 改写为 `GetField(idx)`，对象读取）。算术组合（如 `typ + 1`）只能产生 Int；对象字段参与算术由 L5b 拒绝。
+pub(crate) fn field_key_switch_key(prog: ExprProgram) -> SwitchKey {
+    if prog.has_object_ops() {
+        // L5b 已把 Bytes/Object 字段的 GetInt 改写为 GetField → 对象键。
+        return SwitchKey::Object(prog);
+    }
+    let ops = prog.ops();
+    if let [ExprOp::GetInt(idx)] = ops {
+        if let Some(ty) = sites::field_site_type(*idx) {
+            if !matches!(
+                ty,
+                crate::constructors::spec::ExprTypeRef::Int
+                    | crate::constructors::spec::ExprTypeRef::Bool
+            ) {
+                return SwitchKey::Object(ExprProgram::new(vec![ExprOp::GetField(*idx)]));
+            }
+        }
+    }
+    SwitchKey::IntExpr(prog)
+}
+
 /// 从 `SwitchDescriptor` 构建 `SwitchNode`。
 pub(crate) fn build_switch_node(
     py: Python<'_>,
@@ -1263,49 +1314,59 @@ pub(crate) fn build_switch_node(
         SwitchKey::ConstInt(if b { 1 } else { 0 })
     } else if let Ok(k) = compile_int(&key_obj) {
         SwitchKey::ConstInt(k)
-    } else if let Some(prog) = sites::current_site_program(desc, "key") {
-        // BL-08b-1：按站点程序直取（消费描述符身份 + site_id）。
-        SwitchKey::IntExpr(prog)
-    } else {
-        // 旧路径（08c 删除）：从 expr_programs[field_index] 取 "key"
-        let field_exprs = expr_programs.get(field_index).and_then(Option::as_ref);
-        let field_exprs_dict = field_exprs
-            .ok_or_else(|| ConstructError::Compilation {
-                message: format!(
-                    "Switch keyfunc is not a constant and no expression program was \
-                     collected for this field (field index {}). Nested Switch inside \
-                     wrappers (Prefixed / PrefixedArray / Bitwise / Hex / Union / \
-                     Select / If / ...) is supported since v0.1.1. Supported keyfunc: \
-                     int/bool constant, or an expression over field names declared \
-                     earlier in the same Struct, e.g. Switch(typ, {{...}}) or \
-                     Switch(typ + 1, {{...}}). Python callables/lambdas are not \
-                     supported. If your case matches the supported forms, please \
-                     report this as a bug.",
-                    field_index
-                ),
-            })?
-            .bind(py)
-            .downcast::<PyDict>()
-            .map_err(|_| ConstructError::Compilation {
-                message: "Switch expression program must be a dict".to_string(),
-            })?;
-
-        if let Ok(Some(key_ops)) = field_exprs_dict.get_item("key") {
-            // 表达式 → IntExpr
-            let ops = parse_expr_ops_from_py(&key_ops)?;
-            SwitchKey::IntExpr(ExprProgram::new(ops))
+    } else if is_field_ref_like(&key_obj) {
+        // BL-08b-2 §2.5：字段键（_FieldDescriptor/_ExprRef 按**类型**识别，不按字段存在性猜）。
+        let prog = if let Some(prog) = sites::current_site_program(desc, "key") {
+            prog
         } else {
-            // 都无 → keyfunc 类型不受支持
-            return Err(ConstructError::Compilation {
-                message: format!(
-                    "Switch keyfunc could not be compiled (field index {}): expected \
-                     an int/bool constant or a field-name expression (e.g. \
-                     Switch(typ, {{...}}) where 'typ' is a field declared earlier in \
-                     the same Struct; arithmetic like typ + 1 also works).",
-                    field_index
-                ),
-            });
-        }
+            // 旧路径（08c 删除）：从 expr_programs[field_index] 取 "key"
+            let field_exprs = expr_programs.get(field_index).and_then(Option::as_ref);
+            let field_exprs_dict = field_exprs
+                .ok_or_else(|| ConstructError::Compilation {
+                    message: format!(
+                        "Switch keyfunc is not a constant and no expression program was \
+                         collected for this field (field index {}). Nested Switch inside \
+                         wrappers (Prefixed / PrefixedArray / Bitwise / Hex / Union / \
+                         Select / If / ...) is supported since v0.1.1. Supported keyfunc: \
+                         int/bool constant, or an expression over field names declared \
+                         earlier in the same Struct, e.g. Switch(typ, {{...}}) or \
+                         Switch(typ + 1, {{...}}). Python callables/lambdas are not \
+                         supported. If your case matches the supported forms, please \
+                         report this as a bug.",
+                        field_index
+                    ),
+                })?
+                .bind(py)
+                .downcast::<PyDict>()
+                .map_err(|_| ConstructError::Compilation {
+                    message: "Switch expression program must be a dict".to_string(),
+                })?;
+            match field_exprs_dict.get_item("key") {
+                Ok(Some(key_ops)) => ExprProgram::new(parse_expr_ops_from_py(&key_ops)?),
+                _ => {
+                    return Err(ConstructError::Compilation {
+                        message: format!(
+                            "Switch keyfunc could not be compiled (field index {}): expected \
+                             an int/bool constant or a field-name expression (e.g. \
+                             Switch(typ, {{...}}) where 'typ' is a field declared earlier in \
+                             the same Struct; arithmetic like typ + 1 also works).",
+                            field_index
+                        ),
+                    });
+                }
+            }
+        };
+        field_key_switch_key(prog)
+    } else if key_obj.is_callable() {
+        return Err(ConstructError::Compilation {
+            message: format!(
+                "Switch keyfunc must not be a Python callable (field index {})",
+                field_index
+            ),
+        });
+    } else {
+        // BL-08b-2 §2.5：精确 str/bytes、Enum 成员、其它非 callable 常量 → ConstObj（对象身份保留）。
+        SwitchKey::ConstObj(key_obj.clone().unbind())
     };
 
     // 2. 展开 cases dict

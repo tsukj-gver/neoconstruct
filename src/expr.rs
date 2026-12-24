@@ -660,12 +660,12 @@ pub fn eval_expr_int(
             ExprOp::Le => cmp_fixed(&mut stack_buf, &mut stack_len, |a, b| a <= b)?,
             ExprOp::Gt => cmp_fixed(&mut stack_buf, &mut stack_len, |a, b| a > b)?,
             ExprOp::Ge => cmp_fixed(&mut stack_buf, &mut stack_len, |a, b| a >= b)?,
-            // BL-08 新 op 在 08a 仅编译期加载/走查；运行期支持随 08b 落地（L5b 不应把未改写的
-            // GetLoop/未接 locals 的 GetLocal 放进运行期程序，此处为防御）。
+            // i64 VM 不处理对象 op：含 GetLocal/GetField/ToBool 的程序经 eval_expr_any_with_locals
+            // （对象栈）；GetLoop 在 L5b 改写、不进入运行期程序。到达此处即为程序性错误（防御）。
             ExprOp::GetLocal(_) | ExprOp::GetField(_) | ExprOp::GetLoop(_) | ExprOp::ToBool => {
                 return Err(ConstructError::Generic {
                     message: format!(
-                        "expression op '{}' requires BL-08b runtime support (compile-only in 08a)",
+                        "expression op '{}' cannot run on the i64 VM (object ops go through eval_expr_any_with_locals; GetLoop is compile-only)",
                         op.name()
                     ),
                     path: String::new(),
@@ -696,6 +696,21 @@ pub fn eval_expr_bool(
     ctx: &Context<'_>,
     py: Python<'_>,
 ) -> Result<bool, ConstructError> {
+    // 含对象 op（ToBool 等）的程序走对象栈；纯 i64 程序保持快速 VM。
+    if program.has_object_ops() {
+        let v = eval_expr_any_with_locals(program, ctx, py, None)?;
+        let path = crate::path::Path::new();
+        return crate::call_user::call_user_with(
+            py,
+            crate::call_user::CallSite::ValueNormalize,
+            &path,
+            || v.bind(py).is_truthy(),
+            |e, p| ConstructError::Generic {
+                message: format!("bool() failed: {}", e),
+                path: p.to_string(),
+            },
+        );
+    }
     let v = eval_expr_int(program, ctx, py)?;
     Ok(v != 0)
 }
@@ -755,9 +770,203 @@ pub fn eval_expr_any(
         }
     }
 
-    // 通用 fallback：i64 → PyLong（覆盖 Const + 算术）。
-    let v = eval_expr_int(program, ctx, py)?;
-    Ok(v.into_py(py))
+    eval_expr_any_with_locals(program, ctx, py, None)
+}
+
+/// BL-08b-2：通用对象栈求值（含 `GetField`/`GetLocal`/`ToBool` 的程序必经此路径；纯 i64 程序
+/// 仍走 [`eval_expr_int`] 快速路径以保持性能）。
+///
+/// - `GetInt(idx)` / `GetField(idx)`：从 ctx 读字段**对象**；`GetLocal(i)`：读节点级 locals 表
+///   （`locals` 为 None 或越界 → `Generic`（Invariant 类，仅程序性错误可达））；
+/// - `Const(v)` → PyLong；`ToBool` → Python `bool()` 经 L7（`ValueNormalize` 回调点）；
+/// - 算术/比较/一元：两侧须为精确 int（L5b 已拒绝对象参与算术；运行期防御）。
+/// - `GetLoop` 不进入运行期程序（L5b 改写），此处防御性报错。
+pub fn eval_expr_any_with_locals(
+    program: &ExprProgram,
+    ctx: &Context<'_>,
+    py: Python<'_>,
+    locals: Option<&crate::compile::sites::LocalTable>,
+) -> Result<Py<PyAny>, ConstructError> {
+    // 快速路径（仅纯 i64 程序）：单 GetInt 直取字段对象；其余走 i64 VM。语义与通用对象栈一致
+    //（见 `eval_expr_any_fast_path_matches_generic_semantics`）；含对象 op 的程序一律走通用路径。
+    if !program.has_object_ops() {
+        let ops = program.ops();
+        if let [ExprOp::GetInt(idx)] = ops {
+            return Ok(ctx.get_field_at(*idx, py)?.unbind());
+        }
+        if program.is_empty() {
+            return Err(ConstructError::ExprContext {
+                message: "eval_expr_any: empty expression program".to_string(),
+                path: String::new(),
+            });
+        }
+        let v = eval_expr_int(program, ctx, py)?;
+        return Ok(v.into_py(py));
+    }
+    eval_expr_any_generic(program, ctx, py, locals)
+}
+
+/// 通用对象栈求值（不经快速路径；测试/等价性对照用）。
+fn eval_expr_any_generic(
+    program: &ExprProgram,
+    ctx: &Context<'_>,
+    py: Python<'_>,
+    _locals: Option<&crate::compile::sites::LocalTable>,
+) -> Result<Py<PyAny>, ConstructError> {
+    if program.is_empty() {
+        return Err(ConstructError::ExprContext {
+            message: "eval_expr_any: empty expression program".to_string(),
+            path: String::new(),
+        });
+    }
+    let mut stack: Vec<Py<PyAny>> = Vec::with_capacity(program.max_stack().min(VM_STACK_SLOTS));
+    let int_of = |v: &Py<PyAny>| -> Result<i64, ConstructError> {
+        crate::value_gate::exact_int(v.bind(py)).ok_or_else(|| ConstructError::Generic {
+            message: "object value cannot participate in arithmetic".to_string(),
+            path: String::new(),
+        })
+    };
+    for op in program.ops() {
+        match op {
+            ExprOp::GetInt(idx) => stack.push(ctx.get_field_at(*idx, py)?.unbind()),
+            ExprOp::GetField(idx) => stack.push(ctx.get_field_at(*idx, py)?.unbind()),
+            ExprOp::GetLocal(i) => {
+                // BL-08b-2：局部名表达式（GetLocal 节点级 owner / Python 发射）延后到 08b-3；L5b 已在
+                // 无 locals 表时拒绝。到达运行期即为程序性错误（Invariant）——LocalTable 只存名字，不是值。
+                return Err(ConstructError::Generic {
+                    message: format!(
+                        "GetLocal({}) is not supported until BL-08b-3 (local-name expressions; no node-level locals owner)",
+                        i
+                    ),
+                    path: String::new(),
+                });
+            }
+            ExprOp::Const(v) => stack.push(v.into_py(py).into_any()),
+            ExprOp::ToBool => {
+                let v = stack
+                    .pop()
+                    .ok_or_else(|| ConstructError::ExprStackUnderflow {
+                        path: String::new(),
+                    })?;
+                let path = crate::path::Path::new();
+                let b = crate::call_user::call_user_with(
+                    py,
+                    crate::call_user::CallSite::ValueNormalize,
+                    &path,
+                    || v.bind(py).is_truthy(),
+                    |e, p| ConstructError::Generic {
+                        message: format!("ToBool: bool() failed: {}", e),
+                        path: p.to_string(),
+                    },
+                )?;
+                stack.push(b.into_py(py).into_any());
+            }
+            ExprOp::GetLoop(s) => {
+                return Err(ConstructError::Generic {
+                    message: format!(
+                        "GetLoop({}) must be rewritten at compile time (BL-08 L5b)",
+                        s
+                    ),
+                    path: String::new(),
+                });
+            }
+            ExprOp::Neg | ExprOp::Not => {
+                let a = stack
+                    .pop()
+                    .ok_or_else(|| ConstructError::ExprStackUnderflow {
+                        path: String::new(),
+                    })?;
+                let a = int_of(&a)?;
+                let r = if matches!(op, ExprOp::Neg) {
+                    a.checked_neg()
+                } else {
+                    Some(!a)
+                }
+                .ok_or_else(|| ConstructError::ExprOverflow {
+                    message: String::new(),
+                    path: String::new(),
+                })?;
+                stack.push(r.into_py(py).into_any());
+            }
+            bin => {
+                let b = stack
+                    .pop()
+                    .ok_or_else(|| ConstructError::ExprStackUnderflow {
+                        path: String::new(),
+                    })?;
+                let a = stack
+                    .pop()
+                    .ok_or_else(|| ConstructError::ExprStackUnderflow {
+                        path: String::new(),
+                    })?;
+                let (a, b) = (int_of(&a)?, int_of(&b)?);
+                let r = match bin {
+                    ExprOp::Add => a.checked_add(b),
+                    ExprOp::Sub => a.checked_sub(b),
+                    ExprOp::Mul => a.checked_mul(b),
+                    ExprOp::FloorDiv => {
+                        if b == 0 {
+                            return Err(ConstructError::ExprDivByZero {
+                                message: String::new(),
+                                path: String::new(),
+                            });
+                        }
+                        a.checked_div(b)
+                    }
+                    ExprOp::Mod => {
+                        if b == 0 {
+                            return Err(ConstructError::ExprDivByZero {
+                                message: String::new(),
+                                path: String::new(),
+                            });
+                        }
+                        a.checked_rem(b)
+                    }
+                    ExprOp::BitAnd => Some(a & b),
+                    ExprOp::BitOr => Some(a | b),
+                    ExprOp::BitXor => Some(a ^ b),
+                    ExprOp::Shl => (0..64)
+                        .contains(&b)
+                        .then(|| a.checked_shl(b as u32))
+                        .flatten(),
+                    ExprOp::Shr => (0..64)
+                        .contains(&b)
+                        .then(|| a.checked_shr(b as u32))
+                        .flatten(),
+                    ExprOp::Eq => Some((a == b) as i64),
+                    ExprOp::Ne => Some((a != b) as i64),
+                    ExprOp::Lt => Some((a < b) as i64),
+                    ExprOp::Le => Some((a <= b) as i64),
+                    ExprOp::Gt => Some((a > b) as i64),
+                    ExprOp::Ge => Some((a >= b) as i64),
+                    _ => unreachable!("object ops handled above"),
+                }
+                .ok_or_else(|| ConstructError::ExprOverflow {
+                    message: String::new(),
+                    path: String::new(),
+                })?;
+                stack.push(r.into_py(py).into_any());
+            }
+        }
+    }
+    stack
+        .pop()
+        .ok_or_else(|| ConstructError::ExprStackUnderflow {
+            path: String::new(),
+        })
+}
+
+impl ExprProgram {
+    /// 是否含对象读取类 op（GetLocal/GetField/GetLoop/ToBool）：含则不能走 i64 快速 VM，
+    /// 须经 [`eval_expr_any_with_locals`] 的对象栈求值。
+    pub fn has_object_ops(&self) -> bool {
+        self.ops.iter().any(|op| {
+            matches!(
+                op,
+                ExprOp::GetLocal(_) | ExprOp::GetField(_) | ExprOp::GetLoop(_) | ExprOp::ToBool
+            )
+        })
+    }
 }
 
 /// 压入一个值到固定大小 VM 栈顶。
@@ -2029,6 +2238,45 @@ mod bl08_op_table_tests {
         });
     }
 
+    /// 快速路径与通用对象栈语义一致：单 GetInt 都返回字段原始对象；含对象 op 的程序必走通用路径。
+    #[test]
+    fn eval_expr_any_fast_path_matches_generic_semantics() {
+        pyo3::prepare_freethreaded_python();
+        Python::with_gil(|py| {
+            let mut ctx = Context::new_root(py).expect("ctx");
+            ctx.init_expr_values(1);
+            ctx.set_field_at(
+                0,
+                &PyString::new_bound(py, "a").unbind(),
+                &7i64.into_py(py).into_bound(py),
+                py,
+            )
+            .unwrap();
+            let single = ExprProgram::new(vec![ExprOp::GetInt(0)]);
+            assert!(!single.has_object_ops());
+            let fast = eval_expr_any(&single, &ctx, py).unwrap();
+            let generic = eval_expr_any_generic(&single, &ctx, py, None).unwrap();
+            assert!(fast.bind(py).eq(generic.bind(py)).unwrap());
+            assert_eq!(fast.bind(py).extract::<i64>().unwrap(), 7);
+            // 含对象 op 的程序走通用路径：字段为精确 int 时可参与算术（与 L5b 判定互补，运行期防御仅在非 int 时触发）。
+            let obj = ExprProgram::new(vec![ExprOp::GetField(0), ExprOp::Const(1), ExprOp::Add]);
+            assert!(obj.has_object_ops());
+            assert_eq!(
+                eval_expr_any(&obj, &ctx, py)
+                    .unwrap()
+                    .bind(py)
+                    .extract::<i64>()
+                    .unwrap(),
+                8
+            );
+            let bytes_val = pyo3::types::PyBytes::new_bound(py, b"x").into_any();
+            ctx.set_field_at(0, &PyString::new_bound(py, "a").unbind(), &bytes_val, py)
+                .unwrap();
+            let e = eval_expr_any(&obj, &ctx, py).unwrap_err();
+            assert!(e.to_string().contains("cannot participate in arithmetic"));
+        });
+    }
+
     #[test]
     fn max_stack_counts_new_pushes_and_vm_is_defensive() {
         assert_eq!(
@@ -2041,20 +2289,38 @@ mod bl08_op_table_tests {
             2
         );
         assert_eq!(ExprProgram::new(vec![ExprOp::GetLoop(0)]).max_stack(), 1);
-        // 未改写的 GetLoop/未接 locals 的 GetLocal：运行期防御性错误（编译期 L5b 不应放入）。
+        // BL-08b-2：GetField 真实执行（对象栈，读 ctx 字段对象）；未改写的 GetLoop / 无 locals 表的
+        // GetLocal → 运行期防御性 Generic（L5b 不应放入运行期程序）。
         Python::with_gil(|py| {
             let ctx = Context::placeholder(py);
             let prog = ExprProgram::new(vec![ExprOp::GetLoop(0)]);
-            let e = eval_expr_int(&prog, &ctx, py).unwrap_err();
+            let e = eval_expr_any_with_locals(&prog, &ctx, py, None).unwrap_err();
             assert!(
                 matches!(e, ConstructError::Generic { .. })
-                    && e.to_string().contains("BL-08b runtime support")
+                    && e.to_string().contains("rewritten at compile time")
             );
-            let prog = ExprProgram::new(vec![ExprOp::GetField(0)]);
-            assert!(matches!(
-                eval_expr_any(&prog, &ctx, py),
-                Err(ConstructError::Generic { .. })
-            ));
+            let prog = ExprProgram::new(vec![ExprOp::GetLocal(0)]);
+            let e = eval_expr_any_with_locals(&prog, &ctx, py, None).unwrap_err();
+            assert!(
+                e.to_string().contains("not supported until BL-08b-3"),
+                "{}",
+                e
+            );
+            // BL-08b-2：即便给出 LocalTable（仅名字），运行期也不得把名字当值——明确 unsupported（08b-3）。
+            let table = crate::compile::sites::LocalTable {
+                names: vec![pyo3::types::PyString::new_bound(py, "x").unbind()].into_boxed_slice(),
+            };
+            let e = eval_expr_any_with_locals(&prog, &ctx, py, Some(&table)).unwrap_err();
+            assert!(
+                e.to_string().contains("not supported until BL-08b-3"),
+                "{}",
+                e
+            );
+            // ToBool：对象 truthiness 经 L7。
+            // ToBool 与对象算术防御用 GetField 路径验证（GetLocal 见上）。
+            let prog = ExprProgram::new(vec![ExprOp::Const(1), ExprOp::ToBool]);
+            let v = eval_expr_any_with_locals(&prog, &ctx, py, None).unwrap();
+            assert!(v.bind(py).extract::<bool>().unwrap());
         });
     }
 }

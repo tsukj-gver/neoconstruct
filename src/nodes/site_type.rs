@@ -122,7 +122,62 @@ pub fn site_type(node: &Node, py: Python<'_>) -> T {
     }
 }
 
+/// BL-08b-2：**字段值类型**（用于 `GetInt`→`GetField` 改写判定）。与 [`site_type`] 的区别：Peek 转发到
+/// inner 的值类型（RawCopy/Hex/HexDump 按实际返回 Object）；`Element` 字段的值类型由 RepeatUntil 的
+/// inner 决定（公开用法为 int 元素），按 Int 处理（GetLoop/Object 元素类型为 08b-2 后续项）。
+#[inline(never)]
+pub fn field_root_value_type(node: &Node, py: Python<'_>) -> T {
+    match node {
+        // Peek 返回 inner 的值（回退流位置但值透传）→ 按 inner 值类型。
+        Node::Peek(n) => field_root_value_type(n.inner(), py),
+        // RawCopy parse 返回 dict、Hex/HexDump 返回显示对象：按**实际结果** Object（不转发 inner）。
+        Node::RawCopy(_) | Node::Hex(_) | Node::HexDump(_) => T::Object,
+        Node::Element(_) | Node::Index(_) => T::Int,
+        // Pass 不产出值（条件分支缺省）：与任意分支类型相容 → Any。
+        Node::Pass(_) => T::Any,
+        // 条件节点的值类型 = 各分支值类型的公共类型（全部相同才确定，否则 Object）。
+        Node::IfThenElse(n) => unify(
+            field_root_value_type(n.then_sub(), py),
+            field_root_value_type(n.else_sub(), py),
+        ),
+        Node::Switch(n) => {
+            let mut ty = field_root_value_type(n.default(), py);
+            for c in n.cases() {
+                ty = unify(ty, field_root_value_type(c.subcon(), py));
+            }
+            ty
+        }
+        Node::Select(n) => {
+            let mut ty: Option<T> = None;
+            for s in n.subcons() {
+                ty = Some(match ty {
+                    None => field_root_value_type(s, py),
+                    Some(prev) => unify(prev, field_root_value_type(s, py)),
+                });
+            }
+            ty.unwrap_or(T::Object)
+        }
+        other => site_type(other, py),
+    }
+}
+
+/// 分支值类型的公共类型：相同 → 该类型；否则 Object（Any 与任意类型 → 另一侧）。
+fn unify(a: T, b: T) -> T {
+    match (a, b) {
+        (x, y) if x == y => x,
+        (T::Any, y) => y,
+        (x, T::Any) => x,
+        _ => T::Object,
+    }
+}
+
 impl Node {
+    /// 见 [`field_root_value_type`]。
+    #[inline(never)]
+    pub fn field_root_value_type(&self, py: Python<'_>) -> crate::constructors::spec::ExprTypeRef {
+        field_root_value_type(self, py)
+    }
+
     /// 见 [`site_type`]。
     #[inline(never)]
     pub fn site_type(&self, py: Python<'_>) -> crate::constructors::spec::ExprTypeRef {
