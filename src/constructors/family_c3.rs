@@ -1,4 +1,4 @@
-//! 层/职责：L4b 族 builder——BL-07c-3 迁移 `wrappers` 族。
+//! 层/职责：L4b 族 builder——`wrappers` 族。
 //!
 //! 分派：`id_of_type → lookup → builder`。参数读取/校验/错误文本与被删除的旧臂逐字一致：
 //! 复杂族复用 `compile` 模块既有 helper（`build_*_node`，函数体不变；其内部递归仍经

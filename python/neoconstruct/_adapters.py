@@ -137,7 +137,7 @@ class Adapter:
     ``Node::AdapterCallback``；用户子类无需改 ``__name__``。详见
     :class:`AdapterDescriptor`。
     """
-    #: BL-07c-4/07d：构造器 ID（Rust 注册表 ``adapter.callback`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 ``adapter.callback`` 的派生视图；分派只按此 ID。
     #: 放在用户面根类 ``Adapter`` 上：SymmetricAdapter / Validator / AdapterDescriptor 及所有用户子类经 MRO 继承。
     __constructor_id__ = "adapter.callback"
 

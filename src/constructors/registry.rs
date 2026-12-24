@@ -1,9 +1,7 @@
-//! 层/职责：L4b 构造器注册表（BL-07a）——静态只读注册表、`init_check`、测试 overlay。
+//! 层/职责：L4b 构造器注册表——静态只读注册表、`init_check`、测试 overlay。
 //!
 //! 生产路径无 mutable registry：`lookup(id)` 在排序静态切片上二分；`RegistryOverlay` 仅供
 //! 测试（`lookup_with` / `all_with`），`Compiler.overlay` 默认 `None`（AC-DESC-11）。
-//! BL-07a 只登记试点族（primitive.format_field / primitive.bytes / arrays.array）的规格，
-//! builder 占位（`None`，07b 起填充并切分派）；其余族未迁移（见 07c/07d）。
 
 use std::collections::HashMap;
 
@@ -14,16 +12,16 @@ use super::spec::{
 use super::{BuiltNode, Compiler, DescriptorInput};
 use crate::error::ConstructError;
 
-/// 族 builder：从描述符输入构造节点 + 元数据（07b 起逐族实现并切分派）。
+/// 族 builder：从描述符输入构造节点 + 元数据。
 pub type BuilderFn = for<'a, 'b> fn(
     &mut Compiler<'a>,
     &DescriptorInput<'a, 'b>,
 ) -> Result<BuiltNode, ConstructError>;
 
-/// 注册表条目：规格 + builder（BL-07a 为占位 `None`）。
+/// 注册表条目：规格 + builder。
 pub struct ConstructorEntry {
     pub spec: ConstructorSpec,
-    /// 族 builder。**生产条目必须为 `Some`**（`init_check` 强制；07b 起三试点族已填充）；
+    /// 族 builder。**生产条目必须为 `Some`**（`init_check` 强制）；
     /// `None` 仅允许出现在测试 overlay 的占位条目中。
     pub builder: Option<BuilderFn>,
 }
@@ -39,7 +37,7 @@ const fn entry(
     entry_with_loop(id, family, params, expr_sites, children, &[], builder)
 }
 
-/// 带 `loop_slots` 的条目构造（生产可用；仅 Arrays 族可非空——07c-2 RepeatUntil 迁移时声明
+/// 带 `loop_slots` 的条目构造（生产可用；仅 Arrays 族可非空，见 RepeatUntil 的
 /// `[LoopSlot::Index, LoopSlot::Element]`）。
 const fn entry_with_loop(
     id: &'static str,
@@ -64,7 +62,7 @@ const fn entry_with_loop(
 }
 
 // ---------------------------------------------------------------------------
-// 已声明条目（BL-07a 试点族；按 ID 字典序排列供二分）
+// 已声明条目（按 ID 字典序排列供二分）
 // ---------------------------------------------------------------------------
 
 /// `primitive.format_field`：无表达式参数；`format` 为 pyclass 字段（静态）。
@@ -141,7 +139,7 @@ const fn no_params(id: &'static str, family: Family, builder: BuilderFn) -> Cons
 }
 
 // ---------------------------------------------------------------------------
-// BL-07c-1：primitive 其余族
+// primitive 其余族
 // ---------------------------------------------------------------------------
 
 /// `primitive.bits_integer`：`length` 仅常量（表达式 → Compilation，旧文本）；`signed`/`swapped` 静态。
@@ -218,7 +216,7 @@ const ZIGZAG: ConstructorEntry = no_params(
 );
 
 // ---------------------------------------------------------------------------
-// BL-07c-1：strings 族
+// strings 族
 // ---------------------------------------------------------------------------
 
 const STR_ENCODING: ParamSpec = ParamSpec {
@@ -376,7 +374,7 @@ const PASCAL_STRING: ConstructorEntry = entry(
 );
 
 // ---------------------------------------------------------------------------
-// BL-07c-2：arrays 其余族
+// arrays 其余族
 // ---------------------------------------------------------------------------
 
 /// `arrays.element`：无参数。
@@ -448,7 +446,7 @@ const PREFIXED_ARRAY: ConstructorEntry = entry(
 );
 
 /// `arrays.repeat_until`：subcon 子槽位 + terminator 站点（精确 int 也编为 Const 程序）+ discard；
-/// `loop_slots = [Index, Element]`（仅声明，BL-08 消费）。
+/// `loop_slots = [Index, Element]`（仅声明，循环语义消费）。
 const REPEAT_UNTIL: ConstructorEntry = entry_with_loop(
     "arrays.repeat_until",
     Family::Arrays,
@@ -505,7 +503,7 @@ const STOP_IF: ConstructorEntry = entry(
 );
 
 // ---------------------------------------------------------------------------
-// BL-07c-2：streams 族
+// streams 族
 // ---------------------------------------------------------------------------
 
 /// `streams.pointer`：offset（静态或站点）+ relativeOffset + subcon 子槽位 + stream（静态，须 None）。
@@ -611,7 +609,7 @@ const SEEK: ConstructorEntry = entry(
 );
 
 // ---------------------------------------------------------------------------
-// BL-07c-3：wrappers 族
+// wrappers 族
 // ---------------------------------------------------------------------------
 
 const SUBCON_CHILD: ParamSpec = ParamSpec {
@@ -810,7 +808,7 @@ const SUBCONSTRUCT: ConstructorEntry = only_subcon(
 );
 
 // ---------------------------------------------------------------------------
-// BL-07c-4：adapter / conditional / lookup / struct / readonly
+// adapter / conditional / lookup / struct / readonly 族
 // ---------------------------------------------------------------------------
 
 /// `adapter.callback`：subcon 子槽位；`_decode` / `_encode` 为类方法（非参数）。
@@ -1580,7 +1578,7 @@ pub fn check_entries<'a>(
 /// 注册表一致性检查（模块初始化与 `cargo test` 均调用；失败 → `PyImportError`）。
 pub fn init_check() -> Result<(), String> {
     check_entries(REGISTRY.iter())
-        // 生产条目 builder 必须为 Some（07a 占位出口已翻转；None 仅允许测试 overlay）。
+        // 生产条目 builder 必须为 Some（None 仅允许测试 overlay）。
         .and_then(|_| {
             let missing: Vec<&str> = REGISTRY
                 .iter()
@@ -1958,7 +1956,7 @@ mod tests {
         assert_eq!(LoopSlot::Index.as_str(), "index");
         assert_eq!(LoopSlot::Element.as_str(), "element");
         assert_eq!(ExprTypeRef::Object.as_str(), "object");
-        // 07c-2：RepeatUntil 声明 [Index, Element]；其余为空。
+        // RepeatUntil 声明 [Index, Element]；其余为空。
         assert_eq!(
             lookup("arrays.repeat_until").unwrap().spec.loop_slots,
             &[LoopSlot::Index, LoopSlot::Element]
@@ -1969,7 +1967,7 @@ mod tests {
             .all(|e| e.spec.loop_slots.is_empty()));
     }
 
-    /// 07b：生产条目 builder 必须全部为 `Some`（07a 占位出口已翻转）。
+    /// 生产条目 builder 必须全部为 `Some`。
     #[test]
     fn all_production_builders_are_present() {
         assert!(all().iter().all(|e| e.builder.is_some()));

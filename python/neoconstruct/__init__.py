@@ -55,7 +55,7 @@ from ._errors import (
 )
 
 # ---------------------------------------------------------------------------
-# Rust 扩展导入（唯一的 fail-fast 点；BL-06c / DEC-08）
+# Rust 扩展导入（唯一的 fail-fast 点；DEC-08）
 # ---------------------------------------------------------------------------
 
 
@@ -96,7 +96,7 @@ def _import_native():
 
 _native = _import_native()
 
-#: BL-04a：Adapter ``context`` 的只读快照类型（= ``types.MappingProxyType``；核心模块导出同名别名）。
+#: Adapter ``context`` 的只读快照类型（= ``types.MappingProxyType``；核心模块导出同名别名）。
 ContextView = _native._ContextView
 
 # 版本号与 Rust 内核（Cargo.toml [package] version，经

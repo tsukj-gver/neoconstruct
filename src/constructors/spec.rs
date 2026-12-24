@@ -1,11 +1,10 @@
-//! 层/职责：L4b 构造器规格注册表（BL-07a 基础设施）——`ConstructorSpec`/`ConstructorId`
+//! 层/职责：L4b 构造器规格注册表——`ConstructorSpec`/`ConstructorId`
 //! 纯数据叶子模块。
 //!
-//! 唯一事实源：参数名 / 槽位名 / 站点只在 Rust 一处声明；Python 描述符类只携带常量
-//! `__constructor_id__`，经 `constructor_spec(id)` 读取派生视图。BL-07a 只定义与暴露，
-//! **不改**编译分派（`compile/mod.rs` 仍走旧 match）、不改 `{param: ops}` 程序格式（BL-08）。
+//! 参数名 / 槽位名 / 站点只在 Rust 一处声明；Python 描述符类只携带常量
+//! `__constructor_id__`，经 `constructor_spec(id)` 读取派生视图。
 
-/// 构造器 ID：`"<family>.<snake_name>"`。不是公开 ABI；发布后改名/复用须走兼容评审。
+/// 不是公开 ABI；发布后改名/复用按兼容流程处理。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ConstructorId(pub &'static str);
 
@@ -80,8 +79,8 @@ pub struct ParamSpec {
     pub required: bool,
 }
 
-/// 站点期望类型 == BL-08 `SiteType`（同一枚举）：Int / Bool / Bytes / Object / Any；
-/// BL-07 声明，BL-08 填实并校验（不参与 BL-07 编译校验）。
+/// 站点期望类型（`SiteType` 同一枚举）：Int / Bool / Bytes / Object / Any；
+/// 在 spec 中声明，编译期填实并校验。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExprTypeRef {
     Int,
@@ -104,7 +103,7 @@ impl ExprTypeRef {
     }
 }
 
-/// 表达式站点元数据（`site_id` 在 spec 内唯一；程序仍按 `{param: ops}` 传递，BL-08 改为按站点键控）。
+/// 表达式站点元数据（`site_id` 在 spec 内唯一；程序按站点键控）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExprSiteSpec {
     pub site_id: &'static str,
@@ -137,8 +136,8 @@ pub struct ChildSlotSpec {
     pub shape: ChildShape,
 }
 
-/// 循环虚拟槽位（BL-07 v4）：循环构造器在每轮迭代绑定的只读虚拟槽，不是用户字段参数。
-/// BL-07 只声明；BL-08 消费为 `GetLoop` 操作数与 RAII 绑定。
+/// 循环虚拟槽位：循环构造器在每轮迭代绑定的只读虚拟槽，不是用户字段参数。
+/// 编译器消费为 `GetLoop` 操作数与 RAII 绑定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoopSlot {
     /// `Index()`：当前迭代下标。

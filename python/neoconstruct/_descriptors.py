@@ -40,7 +40,7 @@ from ._errors import CompilationError
 from ._internals import EnumInteger, EnumIntegerString
 from ._hashalgo import HashAlgo
 
-# BL-03b：声明期输入归一化（L3 职责，设计 §2.3）。int 型参数经 operator.index、
+# 声明期输入归一化（L3 职责，设计 §2.3）。int 型参数经 operator.index、
 # bytes 型参数经 bytes()、集合复制为精确 dict/frozenset/list、callable 校验，
 # 全部在构造器内由 Python 完成；失败直接在构造器抛出（用户协议异常原样
 # 传播，类型不支持抛 TypeError）。Rust 编译器因此只会看到精确内置或
@@ -56,7 +56,7 @@ from ._normalize import (
     to_sequence,
 )
 
-# 从 Rust 扩展导入描述符类与单例（BL-06c：扩展缺失在 ``neoconstruct/__init__.py`` 处
+# 从 Rust 扩展导入描述符类与单例（扩展缺失在 ``neoconstruct/__init__.py`` 处
 # fail-fast，这里普通 import）。
 from ._neoconstruct_core import (
         # 描述符 pyclass
@@ -110,7 +110,7 @@ from ._neoconstruct_core import (
 
 
 # ---------------------------------------------------------------------------
-# 声明期参数归一化 helper（BL-03b，L3 职责）
+# 声明期参数归一化 helper（L3 职责）
 #
 # 规则：
 # - 表达式对象（``_FieldDescriptor`` / ``_ExprRef``）原样透传给表达式编译管线；
@@ -331,7 +331,7 @@ class BitsIntegerDescriptor:
     """
 
     __slots__ = ("length", "signed", "swapped")
-    #: BL-07c-1：构造器 ID（Rust 注册表 ``primitive.bits_integer`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 primitive.bits_integer 的派生视图；分派只按此 ID。。
     __constructor_id__ = "primitive.bits_integer"
 
     def __init__(self, length, signed=False, swapped=False):
@@ -433,7 +433,7 @@ class BitwiseDescriptor:
     """
 
     __slots__ = ("subcon",)
-    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.bitwise`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 wrappers.bitwise 的派生视图；分派只按此 ID。。
     __constructor_id__ = "wrappers.bitwise"
 
     def __init__(self, subcon):
@@ -500,7 +500,7 @@ class PaddingDescriptor:
     """
 
     __slots__ = ("length", "pattern")
-    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.padding`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 wrappers.padding 的派生视图；分派只按此 ID。。
     __constructor_id__ = "wrappers.padding"
 
     def __init__(self, length, pattern=b"\x00"):
@@ -512,7 +512,7 @@ class PaddingDescriptor:
         """
         self.length = _int_param(length, "length", "Padding")
         # pattern 在 Python construct 中是 bytes；这里取首字节作为 int 保留。
-        # BL-03b：bytes-like（含 __bytes__/buffer）→ bytes 后取首字节；其它
+        # bytes-like（含 __bytes__/buffer）→ bytes 后取首字节；其它
         # （int / int-like）→ to_int 精确 int。Rust 侧只读取精确 int。
         try:
             data = to_bytes(pattern)
@@ -572,7 +572,7 @@ class BytewiseDescriptor:
     """
 
     __slots__ = ("subcon",)
-    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.bytewise`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 wrappers.bytewise 的派生视图；分派只按此 ID。。
     __constructor_id__ = "wrappers.bytewise"
 
     def __init__(self, subcon):
@@ -617,7 +617,7 @@ class BitsSwappedDescriptor:
     """
 
     __slots__ = ("subcon",)
-    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.bits_swapped`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 wrappers.bits_swapped 的派生视图；分派只按此 ID。。
     __constructor_id__ = "wrappers.bits_swapped"
 
     def __init__(self, subcon):
@@ -661,7 +661,7 @@ class ByteSwappedDescriptor:
     """
 
     __slots__ = ("subcon",)
-    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.byte_swapped`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 wrappers.byte_swapped 的派生视图；分派只按此 ID。。
     __constructor_id__ = "wrappers.byte_swapped"
 
     def __init__(self, subcon):
@@ -729,8 +729,7 @@ class ArrayDescriptor:
 
     __slots__ = ("count", "subcon", "discard")
 
-    #: BL-07a：构造器 ID（Rust 注册表 ``arrays.array`` 的唯一事实源派生视图；仅类属性，
-    #: 07b 起用于分派，当前不改编译行为）。
+    #: 构造器 ID：Rust 注册表 ``arrays.array`` 的派生视图；仅类属性，分派只按此 ID。
     __constructor_id__ = "arrays.array"
 
     def __init__(self, count, subcon, discard=False):
@@ -815,7 +814,7 @@ class GreedyRangeDescriptor:
     """
 
     __slots__ = ("subcon", "discard")
-    #: BL-07c-2：构造器 ID（Rust 注册表 ``arrays.greedy_range`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 arrays.greedy_range 的派生视图；分派只按此 ID。。
     __constructor_id__ = "arrays.greedy_range"
 
     def __init__(self, subcon, discard=False):
@@ -894,7 +893,7 @@ class PrefixedArrayDescriptor:
     """
 
     __slots__ = ("countfield", "subcon")
-    #: BL-07c-2：构造器 ID（Rust 注册表 ``arrays.prefixed_array`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 arrays.prefixed_array 的派生视图；分派只按此 ID。。
     __constructor_id__ = "arrays.prefixed_array"
 
     def __init__(self, countfield, subcon):
@@ -975,7 +974,7 @@ class IndexDescriptor:
     """
 
     __slots__ = ()
-    #: BL-07c-2：构造器 ID（Rust 注册表 ``arrays.index`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 arrays.index 的派生视图；分派只按此 ID。。
     __constructor_id__ = "arrays.index"
 
     # 类级别常量：Index 无表达式参数。
@@ -1050,7 +1049,7 @@ class ElementDescriptor:
     """
 
     __slots__ = ()
-    #: BL-07c-2：构造器 ID（Rust 注册表 ``arrays.element`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 arrays.element 的派生视图；分派只按此 ID。。
     __constructor_id__ = "arrays.element"
 
     # 类级别常量：Element 无表达式参数。
@@ -1103,7 +1102,7 @@ class StopIfDescriptor:
     """
 
     __slots__ = ("condfunc",)
-    #: BL-07c-2：构造器 ID（Rust 注册表 ``arrays.stop_if`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 arrays.stop_if 的派生视图；分派只按此 ID。。
     __constructor_id__ = "arrays.stop_if"
 
     def __init__(self, condfunc):
@@ -1216,7 +1215,7 @@ class RepeatUntilDescriptor:
     """
 
     __slots__ = ("terminator", "subcon", "discard", "_expr_params", "_element_field_idx")
-    #: BL-07c-2：构造器 ID（Rust 注册表 ``arrays.repeat_until`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 arrays.repeat_until 的派生视图；分派只按此 ID。。
     __constructor_id__ = "arrays.repeat_until"
 
     def __init__(self, terminator, subcon, discard=False):
@@ -1333,7 +1332,7 @@ class VarIntDescriptor:
     """
 
     __slots__ = ()
-    #: BL-07c-1：构造器 ID（Rust 注册表 ``primitive.varint`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 primitive.varint 的派生视图；分派只按此 ID。。
     __constructor_id__ = "primitive.varint"
 
     # 类级别常量：VarInt 无表达式参数。
@@ -1362,7 +1361,7 @@ class ZigZagDescriptor:
     """
 
     __slots__ = ()
-    #: BL-07c-1：构造器 ID（Rust 注册表 ``primitive.zigzag`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 primitive.zigzag 的派生视图；分派只按此 ID。。
     __constructor_id__ = "primitive.zigzag"
 
     # 类级别常量：ZigZag 无表达式参数。
@@ -1445,7 +1444,7 @@ class CStringDescriptor:
     """
 
     __slots__ = ("encoding", "term", "include", "consume", "require")
-    #: BL-07c-1：构造器 ID（Rust 注册表 ``strings.cstring`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 strings.cstring 的派生视图；分派只按此 ID。。
     __constructor_id__ = "strings.cstring"
 
     def __init__(self, encoding, term=None, include=False, consume=True, require=True):
@@ -1515,7 +1514,7 @@ class GreedyStringDescriptor:
     """
 
     __slots__ = ("encoding",)
-    #: BL-07c-1：构造器 ID（Rust 注册表 ``strings.greedy_string`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 strings.greedy_string 的派生视图；分派只按此 ID。。
     __constructor_id__ = "strings.greedy_string"
 
     def __init__(self, encoding):
@@ -1573,7 +1572,7 @@ class PaddedStringDescriptor:
     """
 
     __slots__ = ("length", "encoding")
-    #: BL-07c-1：构造器 ID（Rust 注册表 ``strings.padded_string`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 strings.padded_string 的派生视图；分派只按此 ID。。
     __constructor_id__ = "strings.padded_string"
 
     def __init__(self, length, encoding):
@@ -1649,7 +1648,7 @@ class PascalStringDescriptor:
     """
 
     __slots__ = ("lengthfield", "encoding")
-    #: BL-07c-1：构造器 ID（Rust 注册表 ``strings.pascal_string`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 strings.pascal_string 的派生视图；分派只按此 ID。。
     __constructor_id__ = "strings.pascal_string"
 
     def __init__(self, lengthfield, encoding):
@@ -1716,7 +1715,7 @@ class NullTerminatedDescriptor:
     """
 
     __slots__ = ("subcon", "term", "include", "consume", "require")
-    #: BL-07c-1：构造器 ID（Rust 注册表 ``strings.null_terminated`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 strings.null_terminated 的派生视图；分派只按此 ID。。
     __constructor_id__ = "strings.null_terminated"
 
     def __init__(self, subcon, term=b"\x00", include=False, consume=True, require=True):
@@ -1791,7 +1790,7 @@ class NullStrippedDescriptor:
     """
 
     __slots__ = ("subcon", "pad")
-    #: BL-07c-1：构造器 ID（Rust 注册表 ``strings.null_stripped`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 strings.null_stripped 的派生视图；分派只按此 ID。。
     __constructor_id__ = "strings.null_stripped"
 
     def __init__(self, subcon, pad=b"\x00"):
@@ -1864,7 +1863,7 @@ class SubconstructDescriptor:
     """
 
     __slots__ = ("subcon",)
-    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.subconstruct`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 wrappers.subconstruct 的派生视图；分派只按此 ID。。
     __constructor_id__ = "wrappers.subconstruct"
 
     _expr_params = {}
@@ -1910,7 +1909,7 @@ class PeekDescriptor:
     """
 
     __slots__ = ("subcon",)
-    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.peek`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 wrappers.peek 的派生视图；分派只按此 ID。。
     __constructor_id__ = "wrappers.peek"
 
     _expr_params = {}
@@ -1961,7 +1960,7 @@ class RawCopyDescriptor:
     """
 
     __slots__ = ("subcon",)
-    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.raw_copy`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 wrappers.raw_copy 的派生视图；分派只按此 ID。。
     __constructor_id__ = "wrappers.raw_copy"
 
     _expr_params = {}
@@ -2019,7 +2018,7 @@ class RebuildDescriptor:
     """
 
     __slots__ = ("subcon", "func")
-    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.rebuild`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 wrappers.rebuild 的派生视图；分派只按此 ID。。
     __constructor_id__ = "wrappers.rebuild"
 
     def __init__(self, subcon, func):
@@ -2086,7 +2085,7 @@ class PassDescriptor:
     """
 
     __slots__ = ()
-    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.pass`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 wrappers.pass 的派生视图；分派只按此 ID。。
     __constructor_id__ = "wrappers.pass"
 
     _expr_params = {}
@@ -2131,7 +2130,7 @@ class SeekDescriptor:
     """
 
     __slots__ = ("at", "whence")
-    #: BL-07c-2：构造器 ID（Rust 注册表 ``streams.seek`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 streams.seek 的派生视图；分派只按此 ID。。
     __constructor_id__ = "streams.seek"
 
     def __init__(self, at, whence=0):
@@ -2211,7 +2210,7 @@ class PointerDescriptor:
     """
 
     __slots__ = ("offset", "subcon", "stream", "relativeOffset")
-    #: BL-07c-2：构造器 ID（Rust 注册表 ``streams.pointer`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 streams.pointer 的派生视图；分派只按此 ID。。
     __constructor_id__ = "streams.pointer"
 
     def __init__(self, offset, subcon, stream=None, relativeOffset=False):
@@ -2313,7 +2312,7 @@ class PrefixedDescriptor:
     """
 
     __slots__ = ("lengthfield", "subcon", "includelength")
-    #: BL-07c-2：构造器 ID（Rust 注册表 ``streams.prefixed`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 streams.prefixed 的派生视图；分派只按此 ID。。
     __constructor_id__ = "streams.prefixed"
 
     def __init__(self, lengthfield, subcon, includelength=False):
@@ -2394,7 +2393,7 @@ def Prefixed(lengthfield, subcon, includelength=False):
 
 
 class ConstDescriptor:
-    #: BL-07c-4：构造器 ID（Rust 注册表 ``readonly.const`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 readonly.const 的派生视图；分派只按此 ID。。
     __constructor_id__ = "readonly.const"
     """``Const(value, subcon=None)`` 描述符。
 
@@ -2479,7 +2478,7 @@ def Const(value, subcon=None):
 
 
 class DefaultDescriptor:
-    #: BL-07c-4：构造器 ID（Rust 注册表 ``readonly.default`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 readonly.default 的派生视图；分派只按此 ID。。
     __constructor_id__ = "readonly.default"
     """``Default(subcon, value)`` 描述符。
 
@@ -2561,7 +2560,7 @@ def Default(subcon, value):
 
 
 class CheckDescriptor:
-    #: BL-07c-4：构造器 ID（Rust 注册表 ``readonly.check`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 readonly.check 的派生视图；分派只按此 ID。。
     __constructor_id__ = "readonly.check"
     """``Check(func)`` 描述符。
 
@@ -2637,7 +2636,7 @@ def Check(func):
 
 
 class TerminatedDescriptor:
-    #: BL-07c-4：构造器 ID（Rust 注册表 ``readonly.terminated`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 readonly.terminated 的派生视图；分派只按此 ID。。
     __constructor_id__ = "readonly.terminated"
     """``Terminated`` 描述符（singleton）。
 
@@ -2662,7 +2661,7 @@ Terminated = TerminatedDescriptor()
 
 
 class ProbeDescriptor:
-    #: BL-07c-4：构造器 ID（Rust 注册表 ``readonly.probe`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 readonly.probe 的派生视图；分派只按此 ID。。
     __constructor_id__ = "readonly.probe"
     """``Probe(into=None, lookahead=None)`` 描述符。
 
@@ -2755,7 +2754,7 @@ class AlignedDescriptor:
     """
 
     __slots__ = ("modulus", "subcon", "pattern")
-    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.aligned`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 wrappers.aligned 的派生视图；分派只按此 ID。。
     __constructor_id__ = "wrappers.aligned"
 
     def __init__(self, modulus, subcon, pattern=b"\x00"):
@@ -2853,7 +2852,7 @@ class HexDescriptor:
     """
 
     __slots__ = ("subcon",)
-    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.hex`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 wrappers.hex 的派生视图；分派只按此 ID。。
     __constructor_id__ = "wrappers.hex"
 
     _expr_params = {}
@@ -2924,7 +2923,7 @@ class HexDumpDescriptor:
     """
 
     __slots__ = ("subcon",)
-    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.hex_dump`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 wrappers.hex_dump 的派生视图；分派只按此 ID。。
     __constructor_id__ = "wrappers.hex_dump"
 
     _expr_params = {}
@@ -2979,7 +2978,7 @@ def HexDump(subcon):
 
 
 class ChecksumDescriptor:
-    #: BL-07c-4：构造器 ID（Rust 注册表 ``readonly.checksum`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 readonly.checksum 的派生视图；分派只按此 ID。。
     __constructor_id__ = "readonly.checksum"
     """``Checksum(checksumfield, hashfunc, bytesfunc=None, start=None, end=None)`` 描述符。
 
@@ -3026,7 +3025,7 @@ class ChecksumDescriptor:
         :param end: StreamRange 结束偏移。
         """
         self.checksumfield = checksumfield
-        # BL-03b：hashfunc 必须是 HashAlgo 成员或 callable（不调用）。
+        # hashfunc 必须是 HashAlgo 成员或 callable（不调用）。
         if not isinstance(hashfunc, HashAlgo):
             _callable_param(hashfunc, "hashfunc", "Checksum")
         self.hashfunc = hashfunc
@@ -3306,7 +3305,7 @@ __all__ = list(__all__) + ["EnumInteger", "EnumIntegerString"]
 
 
 class EnumDescriptor:
-    #: BL-07c-4：构造器 ID（Rust 注册表 ``lookup.enum`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 lookup.enum 的派生视图；分派只按此 ID。。
     __constructor_id__ = "lookup.enum"
     """``Enum(subcon, *merge, **mapping)`` 描述符。
 
@@ -3346,7 +3345,7 @@ class EnumDescriptor:
                     mapping[name] = int(val)
             elif isinstance(m, dict):
                 mapping.update(m)
-        # BL-03b：值归一化为精确 int（IntEnum / int-like 经 __index__），表为精确
+        # 值归一化为精确 int（IntEnum / int-like 经 __index__），表为精确
         # dict。decmapping 键因此是精确 int，Rust 侧可直接 C 级查找。
         # 构造 decmapping（int → EnumIntegerString）+ encmapping（str → int）
         # 预构造 EnumIntegerString 避免 parse 时调 factory
@@ -3387,7 +3386,7 @@ def Enum(subcon, *merge, **mapping):
 
 
 class FlagsEnumDescriptor:
-    #: BL-07c-4：构造器 ID（Rust 注册表 ``lookup.flags_enum`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 lookup.flags_enum 的派生视图；分派只按此 ID。。
     __constructor_id__ = "lookup.flags_enum"
     """``FlagsEnum(subcon, *merge, **flags)`` 描述符。
 
@@ -3411,7 +3410,7 @@ class FlagsEnumDescriptor:
         for m in merge:
             if isinstance(m, dict):
                 flags.update(m)
-        # BL-03b：值归一化为精确 int，表为精确 dict。
+        # 值归一化为精确 int，表为精确 dict。
         self.flags = {
             k: _int_param(v, "flags[{!r}]".format(k), "FlagsEnum") for k, v in flags.items()
         }
@@ -3445,7 +3444,7 @@ def FlagsEnum(subcon, *merge, **flags):
 
 
 class MappingDescriptor:
-    #: BL-07c-4：构造器 ID（Rust 注册表 ``lookup.mapping`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 lookup.mapping 的派生视图；分派只按此 ID。。
     __constructor_id__ = "lookup.mapping"
     """``Mapping(subcon, mapping)`` 描述符。
 
@@ -3468,7 +3467,7 @@ class MappingDescriptor:
         :param mapping: dict（key 是 raw value，value 是 mapped object）。
         """
         self.subcon = subcon
-        # BL-03b：复制为精确 dict（dict 子类 / Mapping 协议 → dict()），
+        # 复制为精确 dict（dict 子类 / Mapping 协议 → dict()），
         # 查找键归一化（Enum 成员 → value、int-like → int、str 子类 → str）。
         try:
             mapping = to_mapping(mapping)
@@ -3508,7 +3507,7 @@ def Mapping(subcon, mapping):
 
 
 class OneOfDescriptor:
-    #: BL-07c-4：构造器 ID（Rust 注册表 ``lookup.one_of`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 lookup.one_of 的派生视图；分派只按此 ID。。
     __constructor_id__ = "lookup.one_of"
     """``OneOf(subcon, valids)`` 描述符。
 
@@ -3528,7 +3527,7 @@ class OneOfDescriptor:
     def __init__(self, subcon, valids):
         """初始化 OneOf 描述符。"""
         self.subcon = subcon
-        # BL-03b：编译期统一物化为精确 frozenset（元素归一化），compile.rs
+        # 编译期统一物化为精确 frozenset（元素归一化），compile.rs
         # 直接复用；原值不再保留（Rust 侧只接受精确集合）。
         self.valids = _frozenset_param(valids, "valids", "OneOf")
 
@@ -3555,7 +3554,7 @@ def OneOf(subcon, valids):
 
 
 class NoneOfDescriptor:
-    #: BL-07c-4：构造器 ID（Rust 注册表 ``lookup.none_of`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 lookup.none_of 的派生视图；分派只按此 ID。。
     __constructor_id__ = "lookup.none_of"
     """``NoneOf(subcon, invalids)`` 描述符。
 
@@ -3618,7 +3617,7 @@ class Renamed:
     :param name: 字段名（str）。
     :param subcon: 被包装的子构造器。
     """
-    #: BL-07d：构造器 ID（Rust 注册表 ``struct.renamed`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 struct.renamed 的派生视图；分派只按此 ID。。
     __constructor_id__ = "struct.renamed"
 
     __slots__ = ("name", "subcon")
@@ -3637,7 +3636,7 @@ class Renamed:
 
 
 class UnionDescriptor:
-    #: BL-07c-4：构造器 ID（Rust 注册表 ``struct.union`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 struct.union 的派生视图；分派只按此 ID。。
     __constructor_id__ = "struct.union"
     """``Union(parsefrom, *subcons, **subconskw)`` 描述符。
 
@@ -3696,7 +3695,7 @@ def Union(parsefrom, *subcons, **subconskw):
 
 
 class SequenceDescriptor:
-    #: BL-07c-4：构造器 ID（Rust 注册表 ``struct.sequence`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 struct.sequence 的派生视图；分派只按此 ID。。
     __constructor_id__ = "struct.sequence"
     """``Sequence(*subcons, **subconskw)`` 描述符。
 
@@ -3762,7 +3761,7 @@ class ProcessXorDescriptor:
     """
 
     __slots__ = ("padfunc", "subcon")
-    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.process_xor`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 wrappers.process_xor 的派生视图；分派只按此 ID。。
     __constructor_id__ = "wrappers.process_xor"
 
     def __init__(self, padfunc, subcon):
@@ -3833,7 +3832,7 @@ class ProcessRotateLeftDescriptor:
     """
 
     __slots__ = ("amount", "group", "subcon")
-    #: BL-07c-3：构造器 ID（Rust 注册表 ``wrappers.process_rotate_left`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 wrappers.process_rotate_left 的派生视图；分派只按此 ID。。
     __constructor_id__ = "wrappers.process_rotate_left"
 
     def __init__(self, amount, group, subcon):
@@ -3881,7 +3880,7 @@ def ProcessRotateLeft(amount, group, subcon):
 
 
 class NamedTupleDescriptor:
-    #: BL-07c-4：构造器 ID（Rust 注册表 ``struct.named_tuple`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 struct.named_tuple 的派生视图；分派只按此 ID。。
     __constructor_id__ = "struct.named_tuple"
     """``NamedTuple(tuplename, tuplefields, subcon)`` 描述符。
 

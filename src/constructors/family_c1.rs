@@ -1,4 +1,4 @@
-//! 层/职责：L4b 族 builder——BL-07c-1 迁移 `primitive` 其余族与 `strings` 族。
+//! 层/职责：L4b 族 builder——`primitive` 其余族与 `strings` 族。
 //!
 //! 分派：`id_of_type → lookup → builder`。参数读取复用 `compile` 模块既有的属性解析
 //! helper（`parse_*_attr` / `build_*_node`），错误文本/类别与被删除的旧分支逐字一致；

@@ -1,8 +1,7 @@
-//! 层/职责：L4b 构造器规格注册表入口（BL-07a）——编译器/builder 骨架、`NodeMeta`、
+//! 层/职责：L4b 构造器规格注册表入口——编译器/builder 骨架、`NodeMeta`、
 //! Python 派生视图 `constructor_spec(id)` / `constructor_ids()`。
 //!
-//! BL-07a 定义与暴露；BL-07b 起 `primitive.format_field` / `primitive.bytes` / `arrays.array`
-//! 由 `pilot::builder` 经 `compile::build_node_by_constructor_id` 分派，其余族仍走旧 match（07c）。
+//! 全部族经 `compile::build_node_by_constructor_id` 按构造器 ID 分派。
 
 // pyo3 0.22 #[pyfunction] 宏展开生成 `PyErr.into()` 冗余转换（clippy::useless_conversion，同 schema.rs）。
 #![allow(clippy::useless_conversion)]
@@ -34,7 +33,7 @@ pub use spec::{
 };
 
 /// 节点元数据：完整承载值策略（`ValueKind` 含载荷；builder 返回类型强制每个 builder 给出）。
-/// BL-07a 仅定义，07b 起由族 builder 填充并替代 `ValueKind::classify` 调用点。
+/// 由族 builder 填充并替代 `ValueKind::classify` 调用点。
 #[derive(Debug)]
 pub struct NodeMeta {
     pub value: ValueKind,
@@ -94,7 +93,7 @@ pub struct Compiler<'a> {
     pub compile_child_meta: CompileChildMetaFn,
 }
 
-/// builder 输入：描述符对象引用（07b 起按 spec 的 params/children 读取属性）。
+/// builder 输入：描述符对象引用（按 spec 的 params/children 读取属性）。
 pub struct DescriptorInput<'a, 'b> {
     pub desc: &'b Bound<'a, PyAny>,
 }
@@ -122,7 +121,7 @@ impl ValueKind {
     }
 }
 
-/// `ValueKind` 变体的分类视图枚举（BL-09/覆盖测试按变体分组用）。
+/// `ValueKind` 变体的分类视图枚举（覆盖测试按变体分组用）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValuePolicy {
     Instance,
@@ -232,7 +231,7 @@ pub(crate) fn ensure_type_ids(py: Python<'_>) -> PyResult<()> {
 }
 
 /// 供 compile 的类型级 ID 读取（MRO `tp_dict` 直读，不触发用户 `__getattribute__`）——
-/// BL-07a 仅定义，07b 起用于分派。
+/// 用于按构造器 ID 分派。
 pub fn id_of_type(cls: &Bound<'_, pyo3::types::PyType>) -> Option<String> {
     use pyo3::types::PyTypeMethods;
     for klass in cls.mro() {

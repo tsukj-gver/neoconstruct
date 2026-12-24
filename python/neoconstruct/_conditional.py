@@ -1,4 +1,4 @@
-# 层/职责：L3 描述符 —— IfThenElse/Switch/Select/FocusedSeq（历史独立模块，与 `_descriptors.py` 同层）。
+# 层/职责：L3 描述符 —— IfThenElse/Switch/Select/FocusedSeq（与 `_descriptors.py` 同层）。
 """Conditional 构造器（If / IfThenElse / Switch / Select / FocusedSeq）。
 
 本模块提供 5 个 Conditional 构造器的 Python 用户面 + Descriptor 类。
@@ -29,7 +29,7 @@ from ._normalize import Mismatch, to_mapping
 
 
 class IfThenElseDescriptor:
-    #: BL-07c-4：构造器 ID（Rust 注册表 ``conditional.if_then_else`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 ``conditional.if_then_else`` 的派生视图；分派只按此 ID。
     __constructor_id__ = "conditional.if_then_else"
     """``IfThenElse(condfunc, thensubcon, elsesubcon)`` 描述符。
 
@@ -127,7 +127,7 @@ def If(condfunc, subcon):
 
 
 class SwitchDescriptor:
-    #: BL-07c-4：构造器 ID（Rust 注册表 ``conditional.switch`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 ``conditional.switch`` 的派生视图；分派只按此 ID。
     __constructor_id__ = "conditional.switch"
     """``Switch(keyfunc, cases, default=Pass)`` 描述符。
 
@@ -175,7 +175,7 @@ class SwitchDescriptor:
                 "in the same Struct; arithmetic like (x + 1) is also supported."
             )
         self.keyfunc = keyfunc
-        # BL-08b-2 §2.5：cases 复制为精确 dict，case key **保留原始对象身份**
+        # cases 复制为精确 dict，case key **保留原始对象身份**
         # （Enum 成员 / 自定义对象不再折叠为 ``.value``；兼容变化已登记）。
         # 不可哈希的键在构造器抛 TypeError（dict 语义）。Rust 侧：精确内置 → C 级比较，
         # 非精确 → 经 L7 用户 ``__eq__``（``SwitchCase::needs_user_eq``）。
@@ -256,7 +256,7 @@ def Switch(keyfunc, cases, default=None):
 
 
 class SelectDescriptor:
-    #: BL-07c-4：构造器 ID（Rust 注册表 ``conditional.select`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 ``conditional.select`` 的派生视图；分派只按此 ID。
     __constructor_id__ = "conditional.select"
     """``Select(*subcons)`` 描述符。
 
@@ -310,7 +310,7 @@ def Select(*subcons):
 
 
 class FocusedSeqDescriptor:
-    #: BL-07c-4：构造器 ID（Rust 注册表 ``conditional.focused_seq`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 ``conditional.focused_seq`` 的派生视图；分派只按此 ID。
     __constructor_id__ = "conditional.focused_seq"
     """``FocusedSeq(parsebuildfrom, *subcons)`` 描述符。
 

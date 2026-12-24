@@ -1,11 +1,11 @@
-//! BL-08 §2.2（v5.1）：根节点 → 站点类型 `site_type()`，**穷尽 match，无通配**（新增 Node 变体时编译器强制登记）。
+//! 根节点 → 站点类型 `site_type()`，**穷尽 match，无通配**（新增 Node 变体时编译器强制登记）。
 //!
 //! 独立文件 + `#[inline(never)]`：避免把大函数并入 `nodes/mod.rs` 的热 `build/parse` 分派代码单元
-//!（08a 复测发现每字段 build +~1.5 ns 的布局/内联副作用）。
+//!（避免每字段 build 的布局/内联副作用，实测约 +1.5 ns/字段）。
 //!
 //! - `Int`：整型 FormatField、BitsInteger、BytesInteger、VarInt、ZigZag、Index、Tell、Enum（**精确 int** 键）、
 //!   `Const(v)` 且 `type(v) is int`、`Computed(prog)` 且程序结果类型 Int。
-//! - `Bool`：仅 `Const(v)` 且 `type(v) is bool`（Check/StopIf/Probe/Element 为控制节点，非值源 → Object，v5.1）。
+//! - `Bool`：仅 `Const(v)` 且 `type(v) is bool`（Check/StopIf/Probe/Element 为控制节点，非值源 → Object）。
 //! - `Bytes`：Bytes、GreedyBytes、CString/GreedyString/PaddedString/PascalString/NullTerminated/NullStripped、Terminated、
 //!   `Const(v)` 且 `type(v) is bytes`。
 //! - `Object`：其余（Float* FormatField、Struct/StructRef、容器、条件、适配、显示类型等；Seek 无 inner → Object）。
@@ -58,7 +58,7 @@ pub fn site_type(node: &Node, py: Python<'_>) -> T {
                 .get_type()
                 .is(&pyo3::types::PyBytes::type_object_bound(py))
             {
-                // v5.1：仅**精确 bytes**（类型对象身份）→ Bytes；bytes 子类 / bytearray / memoryview → Object。
+                // 仅**精确 bytes**（类型对象身份）→ Bytes；bytes 子类 / bytearray / memoryview → Object。
                 T::Bytes
             } else {
                 T::Object
@@ -122,9 +122,9 @@ pub fn site_type(node: &Node, py: Python<'_>) -> T {
     }
 }
 
-/// BL-08b-2：**字段值类型**（用于 `GetInt`→`GetField` 改写判定）。与 [`site_type`] 的区别：Peek 转发到
+/// **字段值类型**（用于 `GetInt`→`GetField` 改写判定）。与 [`site_type`] 的区别：Peek 转发到
 /// inner 的值类型（RawCopy/Hex/HexDump 按实际返回 Object）；`Element` 字段的值类型由 RepeatUntil 的
-/// inner 决定（公开用法为 int 元素），按 Int 处理（GetLoop/Object 元素类型为 08b-2 后续项）。
+/// inner 决定（公开用法为 int 元素），按 Int 处理。
 #[inline(never)]
 pub fn field_root_value_type(node: &Node, py: Python<'_>) -> T {
     match node {

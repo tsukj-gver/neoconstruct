@@ -42,7 +42,7 @@ use super::{Construct, Node, PyTraverseError, PyVisit};
 /// 编译期从用户面 keyfunc 分类：
 /// - `ConstInt(k)`：常量 int key（罕见，主要用于调试）
 /// - `IntExpr(prog)`：字段名 int 表达式（`n` 是 int 字段，含算术如 `n + 1`）→ i64 路径（零 FFI）
-/// - `Object(prog)`：对象字段键（`GetField` 程序；BL-08b-2）→ PyObject 路径（经 L7 `__eq__`）；
+/// - `Object(prog)`：对象字段键（`GetField` 程序）→ PyObject 路径（经 L7 `__eq__`）；
 ///   保留变体，当前编译路径仅产出 ConstInt / IntExpr
 ///
 /// keyfunc 不接收 Python callable/lambda。
@@ -56,10 +56,10 @@ pub enum SwitchKey {
     /// 单字段 int 表达式（i64 匹配路径）。
     /// 运行时求值 ExprProgram 得 i64 → Rust 内 i64 == 匹配 cases（零 FFI）。
     IntExpr(ExprProgram),
-    /// BL-08b-2：对象字段键（`GetField(idx)` 程序；字段根 SiteType 为 Bytes/Object）→ PyObject 路径。
+    /// 对象字段键（`GetField(idx)` 程序；字段根 SiteType 为 Bytes/Object）→ PyObject 路径。
     /// 运行时经 `eval_expr_any_with_locals` 取对象 → cases 匹配。
     Object(ExprProgram),
-    /// BL-08b-2：常量对象键（精确 str/bytes、Enum 成员、其它非 callable 常量）。
+    /// 常量对象键（精确 str/bytes、Enum 成员、其它非 callable 常量）。
     ConstObj(Py<PyAny>),
 }
 
@@ -74,7 +74,7 @@ pub enum SwitchKey {
 /// - `key_int`：若 key 是 int，额外存 i64 用于零 FFI 快速匹配（i64 快速路径）
 #[derive(Debug)]
 pub struct SwitchCase {
-    /// Python 侧 key（**原始对象身份**，BL-08b-2 起 Enum 成员/自定义对象不再折叠为 `.value`）。
+    /// Python 侧 key（**原始对象身份**：Enum 成员/自定义对象不折叠为 `.value`）。
     key_py: Py<PyAny>,
     /// 若 key 是精确 int，缓存其 i64 值（i64 快速匹配用）；否则 None。
     key_int: Option<i64>,
@@ -92,7 +92,7 @@ impl SwitchCase {
     /// - `key_py`：Python 侧 key（int / str / bytes 等）
     /// - `subcon`：该 key 对应的子节点
     pub fn new(py: Python<'_>, key_py: Py<PyAny>, subcon: Node) -> Result<Self, ConstructError> {
-        // BL-08b-2：case key **保留原始对象身份**（Enum 成员 / 自定义对象不再折叠）。
+        // case key **保留原始对象身份**（Enum 成员 / 自定义对象不折叠）。
         // 精确内置标量 → C 级比较（精确 int 额外走 i64 快速路径）；非精确 → `needs_user_eq`，
         // 比较经 L7（用户 `__eq__` 可执行任意代码；Host/Control/User 原样传播）。
         // 不执行任何协议（不调 __index__/__int__）。
@@ -131,7 +131,6 @@ impl SwitchCase {
         self.needs_user_eq || self.key_int.is_none()
     }
 
-    /// 返回子节点引用。
     pub fn subcon(&self) -> &Node {
         &self.subcon
     }
@@ -198,9 +197,9 @@ impl SwitchNode {
         &self.default
     }
 
-    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
+    /// 子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
     pub fn has_context_consumer(&self) -> bool {
-        // BL-04a：key 引用字段，或任一 case/default 子树内有消费者。
+        // key 引用字段，或任一 case/default 子树内有消费者。
         !matches!(self.key, SwitchKey::ConstInt(_) | SwitchKey::ConstObj(_))
             || self.cases.iter().any(|c| c.subcon.has_context_consumer())
             || self.default.has_context_consumer()
@@ -209,7 +208,7 @@ impl SwitchNode {
     /// has_expressions：IntExpr 与 Object 都引用 Struct 字段，返回 true。
     /// ConstInt 不引用字段，返回 false。
     pub fn has_expressions(&self) -> bool {
-        // BL-04a：所有 case 与 default 子树的表达式/按名消费者都需要宿主 sink。
+        // 所有 case 与 default 子树的表达式/按名消费者都需要宿主 sink。
         !matches!(self.key, SwitchKey::ConstInt(_) | SwitchKey::ConstObj(_))
             || self.cases.iter().any(|c| c.subcon.has_expressions())
             || self.default.has_expressions()
@@ -237,7 +236,7 @@ impl SwitchNode {
                 Ok((Some(v), None))
             }
             SwitchKey::Object(prog) => {
-                // BL-08b-2：对象字段键（GetField 程序）→ 对象栈求值。
+                // 对象字段键（GetField 程序）→ 对象栈求值。
                 let val = eval_expr_any_with_locals(prog, ctx, py, None)?;
                 Ok((None, Some(val)))
             }
@@ -260,7 +259,7 @@ impl SwitchNode {
     }
 
     /// 选择分支：i64 快速路径优先；快速路径落到 default 且存在非精确 case（Enum 成员/自定义对象，
-    /// BL-08b-2 保留对象身份）时，再用 i64 的 PyLong 走 L7 慢路径（`1 == Kind.A` 等）。
+    /// 保留对象身份）时，再用 i64 的 PyLong 走 L7 慢路径（`1 == Kind.A` 等）。
     fn select_sub<'a>(
         &'a self,
         key_int: Option<i64>,
@@ -309,9 +308,8 @@ impl SwitchNode {
 
 /// PyObject `__eq__` 比较（经 L7 边界 `EqualityCompare`：用户 `__eq__` 可执行任意代码）。
 ///
-/// 历史实现对 `__eq__` 异常 `PyErr_Clear` 并视为不匹配——会把 KeyboardInterrupt /
-/// ExplicitError 子类 / 用户 `__eq__` 的真实错误一并吞掉。现按 DEC-06 经 L7 分类：
-/// 普通异常 → User，BaseException → Host，控制流 → Control，原样传播。
+/// `__eq__` 异常按 DEC-06 经 L7 分类：普通异常 → User，BaseException → Host，
+/// 控制流 → Control，原样传播（不吞 `KeyboardInterrupt` / `ExplicitError` 子类）。
 fn py_eq(
     a: &Py<PyAny>,
     b: &Py<PyAny>,
@@ -319,8 +317,8 @@ fn py_eq(
     path: &Path,
 ) -> Result<bool, ConstructError> {
     // 仅当**两侧都精确**内置标量时 C 级比较（不执行用户代码）；否则对**原始对象**经 L7 调用
-    // `a == b`（用户 `__eq__`/Enum 比较；Host/Control/User 原样传播）。BL-08b-2：不再对字段值
-    // 做 normalize/`__index__` 折叠（plain Enum 成员键、自定义 `__index__` 键按身份/相等语义比较）。
+    // `a == b`（用户 `__eq__`/Enum 比较；Host/Control/User 原样传播）。字段值不做
+    // normalize/`__index__` 折叠（plain Enum 成员键、自定义 `__index__` 键按身份/相等语义比较）。
     if is_exact_lookup_key(a.bind(py)) && is_exact_lookup_key(b.bind(py)) {
         return Ok(exact_eq(py, a.bind(py), b.bind(py)).unwrap_or(false));
     }
@@ -470,7 +468,7 @@ mod tests {
     }
 
     /// 构造一个 SwitchCase（Python str key + FormatField subcon）。
-    /// BL-08b-2：对象字段键（`GetField(0)`），配合 `ctx.init_expr_values(1)` + `set_field_at(0, "tag", …)`。
+    /// 对象字段键（`GetField(0)`），配合 `ctx.init_expr_values(1)` + `set_field_at(0, "tag", …)`。
     fn object_key_field0() -> ExprProgram {
         ExprProgram::new(vec![crate::expr::ExprOp::GetField(0)])
     }
@@ -641,7 +639,7 @@ mod tests {
     }
 
     // ======================================================================
-    // Object 慢路径匹配（BL-08b-2：原 FieldRef 变体已删除，由 Object/ConstObj 取代）
+    // Object 慢路径匹配
     // ======================================================================
 
     #[test]
@@ -831,7 +829,7 @@ mod tests {
     }
 
     // ======================================================================
-    // 慢路径比较（BL-03a）：Rust 不对非精确对象派发 __eq__；字段值经 normalize
+    // 慢路径比较：Rust 不对非精确对象派发 __eq__；字段值经 normalize
     // ======================================================================
 
     #[test]
@@ -864,13 +862,13 @@ mod tests {
             let bad_obj = mk(
                 "type('BadEq', (), {'__eq__': lambda self, o: (_ for _ in ()).throw(RuntimeError('boom'))})",
             );
-            // BL-08b-2：非精确 case key 在编译期**接受**（保留对象身份，needs_user_eq），
+            // 非精确 case key 在编译期**接受**（保留对象身份，needs_user_eq），
             // 且构造期不得执行任何协议（__index__/__eq__ 不被调用；bad_obj 的 __eq__ 会抛）。
             let bad_case = SwitchCase::new(py, bad_obj, fmt_node(PythonFormat::UnsignedInt8Big))
                 .expect("non-exact case key accepted at compile time (no protocol run)");
             assert!(bad_case.needs_user_eq() && bad_case.key_int().is_none());
 
-            // BL-08b-2：字段值**不再**经 normalize/`__index__` 折叠——定义了会抛错的 `__index__` 的字段值
+            // 字段值不经 normalize/`__index__` 折叠——定义了会抛错的 `__index__` 的字段值
             // 与精确 case key 比较时按对象 `==`（不调用 __index__），未命中 → default（None）。
             let kbi_idx_val = mk(
                 "type('KbiIdx', (), {'__index__': lambda self: (_ for _ in ()).throw(KeyboardInterrupt())})",
@@ -928,7 +926,7 @@ mod case_key_tests {
     fn case_key_non_exact_is_accepted_without_running_protocol() {
         pyo3::prepare_freethreaded_python();
         Python::with_gil(|py| {
-            // BL-08b-2：定义会抛错的 __index__/__eq__ 的非精确键——编译期接受且不得被调用
+            // 定义会抛错的 __index__/__eq__ 的非精确键——编译期接受且不得被调用
             // （比较推迟到运行期经 L7）。
             let key = py
                 .eval_bound(
