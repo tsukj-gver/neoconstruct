@@ -66,10 +66,6 @@ class TestFamilyARoundtrip:
     def test_if_true_branch_roundtrip(self):
         """If(x>0, Byte) 真分支：parse 产物 build 还原字节与值。"""
 
-        @dataclass
-        class MI(StructMixin):
-            x: int = field(Byte)
-            c: Any = field(If(x > 0, Byte))
 
         parsed = MI.parse(b"\x01\x7f")
         assert (parsed.x, parsed.c) == (1, 0x7F)
@@ -78,10 +74,6 @@ class TestFamilyARoundtrip:
     def test_if_false_branch_none_roundtrip(self):
         """If(x>0, Byte) 假分支：parse 产 c=None，build 还原。"""
 
-        @dataclass
-        class MI(StructMixin):
-            x: int = field(Byte)
-            c: Any = field(If(x > 0, Byte))
 
         parsed = MI.parse(b"\x00")
         assert parsed.c is None
@@ -158,10 +150,6 @@ class TestFamilyBInconsistencyGuard:
     def test_if_byte_branch_none_raises_branch_error(self):
         """If(x>0, Byte) 真分支 + c=None → 分支节点自然报 FormatFieldError。"""
 
-        @dataclass
-        class MI(StructMixin):
-            x: int = field(Byte)
-            c: Any = field(If(x > 0, Byte))
 
         with pytest.raises(FormatFieldError):
             MI(x=1, c=None).build()
@@ -194,10 +182,6 @@ class TestFamilyBInconsistencyGuard:
     def test_if_byte_branch_omitted_raises_branch_error(self):
         """省略 c（属性不存在 ≡ None）同样分支自然报错。"""
 
-        @dataclass
-        class MI(StructMixin):
-            x: int = field(Byte)
-            c: Any = field(If(x > 0, Byte))
 
         with pytest.raises(FormatFieldError):
             MI(x=1).build()
@@ -218,30 +202,18 @@ class TestFamilyCNoneSourceEquivalence:
     def test_parse_produced_none_builds(self):
         """parse 产出 None（Pass 分支）→ build == b'\\x00'。"""
 
-        @dataclass
-        class MI(StructMixin):
-            x: int = field(Byte)
-            c: Any = field(If(x > 0, Byte))
 
         assert MI.parse(b"\x00").build() == b"\x00"
 
     def test_explicit_none_builds(self):
         """显式传 c=None → build == b'\\x00'（与 parse 产出 None 同字节）。"""
 
-        @dataclass
-        class MI(StructMixin):
-            x: int = field(Byte)
-            c: Any = field(If(x > 0, Byte))
 
         assert MI(x=0, c=None).build() == b"\x00"
 
     def test_absent_attribute_builds(self):
         """属性不存在（删类级默认使 getattr 抛 AttributeError）→ 同 b'\\x00'。"""
 
-        @dataclass
-        class MI(StructMixin):
-            x: int = field(Byte)
-            c: Any = field(If(x > 0, Byte))
 
         obj = MI.__new__(MI)
         obj.x = 0
@@ -267,11 +239,6 @@ class TestFamilyDContextVisibility:
     def test_effective_value_flows_to_consumer(self):
         """If 真值 + 后继 Bytes(c) 读 ctx → roundtrip。"""
 
-        @dataclass
-        class DC(StructMixin):
-            x: int = field(Byte)
-            c: Any = field(If(x > 0, Byte))
-            n: bytes = field(Bytes(c))
 
         parsed = DC.parse(b"\x01\x02ab")
         assert (parsed.x, parsed.c, parsed.n) == (1, 2, b"ab")
@@ -281,11 +248,6 @@ class TestFamilyDContextVisibility:
     def test_none_flows_to_consumer_raises(self):
         """x=0 → c=None 写入 ctx → Bytes(c) 消费 None → 显式报错。"""
 
-        @dataclass
-        class DC(StructMixin):
-            x: int = field(Byte)
-            c: Any = field(If(x > 0, Byte))
-            n: bytes = field(Bytes(c))
 
         with pytest.raises(ConstructError):
             DC(x=0).build()
@@ -385,10 +347,6 @@ class TestFamilyFInitDefaults:
     def test_conditional_field_omittable_at_init(self):
         """field(If(...)) 实例化可省：MI(x=0) → c is None。"""
 
-        @dataclass
-        class MI(StructMixin):
-            x: int = field(Byte)
-            c: Any = field(If(x > 0, Byte))
 
         inst = MI(x=0)
         assert inst.c is None
@@ -543,3 +501,23 @@ class TestFamilyGBoundaries:
         parsed = SK.parse(b"\x01\x7f")
         assert parsed.s == 0x7F
         assert parsed.build() == b"\x01\x7f"
+
+
+
+
+# ---------------------------------------------------------------------------
+# 共享 schema（测试夹具治理试点）：同文件内重复定义、体完全一致的 @dataclass
+# 收敛为模块级单份定义（解析/构建语义不变）。
+# ---------------------------------------------------------------------------
+
+@dataclass
+class MI(StructMixin):
+    x: int = field(Byte)
+    c: Any = field(If(x > 0, Byte))
+
+
+@dataclass
+class DC(StructMixin):
+    x: int = field(Byte)
+    c: Any = field(If(x > 0, Byte))
+    n: bytes = field(Bytes(c))

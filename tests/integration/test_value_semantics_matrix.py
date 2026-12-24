@@ -100,18 +100,12 @@ class TestConstIntSixTimings:
     def test_instantiation_carries_const_value(self):
         """实例化：C2().c == 5（Const 值即字段默认值）。"""
 
-        @dataclass
-        class C2(StructMixin):
-            c: int = field(Const(0x05, Int8ub))
 
         assert C2().c == 0x05
 
     def test_parse_returns_const(self):
         """parse：parse(b'\\x05').c == 5（校验相等后转发值）。"""
 
-        @dataclass
-        class C2(StructMixin):
-            c: int = field(Const(0x05, Int8ub))
 
         parsed = C2.parse(b"\x05")
         assert parsed.c == 5
@@ -119,27 +113,18 @@ class TestConstIntSixTimings:
     def test_build_defaulted_uses_const(self):
         """build 缺省：C2().build() == b'\\x05'（resolve 补常量）。"""
 
-        @dataclass
-        class C2(StructMixin):
-            c: int = field(Const(0x05, Int8ub))
 
         assert C2().build() == b"\x05"
 
     def test_build_explicit_equal_accepted(self):
         """build 显式等值：C2(c=5).build() == b'\\x05'。"""
 
-        @dataclass
-        class C2(StructMixin):
-            c: int = field(Const(0x05, Int8ub))
 
         assert C2(c=5).build() == b"\x05"
 
     def test_build_explicit_unequal_const_error(self):
         """build 显式不等值：C2(c=9).build() → ConstError（节点校验）。"""
 
-        @dataclass
-        class C2(StructMixin):
-            c: int = field(Const(0x05, Int8ub))
 
         with pytest.raises(ConstError):
             C2(c=9).build()
@@ -147,9 +132,6 @@ class TestConstIntSixTimings:
     def test_build_explicit_none_uses_const(self):
         """build 显式 None：C2(c=None).build() == b'\\x05'（None≡缺省）。"""
 
-        @dataclass
-        class C2(StructMixin):
-            c: int = field(Const(0x05, Int8ub))
 
         assert C2(c=None).build() == b"\x05"
 
@@ -232,45 +214,30 @@ class TestDefaultConstantSixTimings:
     def test_instantiation_carries_folded_constant(self):
         """实例化：D0().d == 0（常量折叠为默认值）。"""
 
-        @dataclass
-        class D0(StructMixin):
-            d: int = field(Default(Byte, 0))
 
         assert D0().d == 0
 
     def test_parse_forwards_inner(self):
         """parse 转发：parse(b'\\x07').d == 7（不使用默认值）。"""
 
-        @dataclass
-        class D0(StructMixin):
-            d: int = field(Default(Byte, 0))
 
         assert D0.parse(b"\x07").d == 7
 
     def test_build_defaulted_evaluates(self):
         """build 缺省：D0().build() == b'\\x00'。"""
 
-        @dataclass
-        class D0(StructMixin):
-            d: int = field(Default(Byte, 0))
 
         assert D0().build() == b"\x00"
 
     def test_build_explicit_overrides(self):
         """build 显式：D0(d=9).build() == b'\\x09'（显式值优先）。"""
 
-        @dataclass
-        class D0(StructMixin):
-            d: int = field(Default(Byte, 0))
 
         assert D0(d=9).build() == b"\x09"
 
     def test_build_explicit_none_uses_default(self):
         """build 显式 None：D0(d=None).build() == b'\\x00'（None≡缺省）。"""
 
-        @dataclass
-        class D0(StructMixin):
-            d: int = field(Default(Byte, 0))
 
         assert D0(d=None).build() == b"\x00"
 
@@ -301,50 +268,30 @@ class TestDefaultExprTimings:
     def test_instantiation_none(self):
         """实例化：D1(x=4).d is None（表达式值不可静态求值）。"""
 
-        @dataclass
-        class D1(StructMixin):
-            x: int = field(Byte)
-            d: int = field(Default(Byte, x + 1))
 
         assert D1(x=4).d is None
 
     def test_build_defaulted_evaluates(self):
         """build 缺省：D1(x=4).build() == b'\\x04\\x05'（求值 x+1）。"""
 
-        @dataclass
-        class D1(StructMixin):
-            x: int = field(Byte)
-            d: int = field(Default(Byte, x + 1))
 
         assert D1(x=4).build() == b"\x04\x05"
 
     def test_build_explicit_overrides(self):
         """build 显式：D1(x=4, d=9).build() == b'\\x04\\x09'。"""
 
-        @dataclass
-        class D1(StructMixin):
-            x: int = field(Byte)
-            d: int = field(Default(Byte, x + 1))
 
         assert D1(x=4, d=9).build() == b"\x04\x09"
 
     def test_parse_forwards_inner(self):
         """parse 转发：parse(b'\\x04\\t').d == 9（数据优先于默认值）。"""
 
-        @dataclass
-        class D1(StructMixin):
-            x: int = field(Byte)
-            d: int = field(Default(Byte, x + 1))
 
         assert D1.parse(b"\x04\x09").d == 9
 
     def test_explicit_none_re_evaluates(self):
         """build 显式 None：D1(x=4, d=None).build() == b'\\x04\\x05'。"""
 
-        @dataclass
-        class D1(StructMixin):
-            x: int = field(Byte)
-            d: int = field(Default(Byte, x + 1))
 
         assert D1(x=4, d=None).build() == b"\x04\x05"
 
@@ -375,11 +322,6 @@ class TestDefaultExprConsumedByExpr:
     def test_instantiation_optional(self):
         """实例化：D9(x=4) 可省 d/y（表达式派生字段→Optional）。"""
 
-        @dataclass
-        class D9(StructMixin):
-            x: int = field(Byte)
-            d: int = field(Default(Byte, x + 1))
-            y: bytes = field(Bytes(d + 1))
 
         inst = D9(x=4)
         assert inst.x == 4
@@ -391,22 +333,12 @@ class TestDefaultExprConsumedByExpr:
         D9(x=4, y=b'abcdef').build() == b'\\x04\\x05abcdef'。
         """
 
-        @dataclass
-        class D9(StructMixin):
-            x: int = field(Byte)
-            d: int = field(Default(Byte, x + 1))
-            y: bytes = field(Bytes(d + 1))
 
         assert D9(x=4, y=b"abcdef").build() == b"\x04\x05abcdef"
 
     def test_build_explicit_effective_value_flows(self):
         """build 显式：d=9 → context 9 → y 读 10 字节。"""
 
-        @dataclass
-        class D9(StructMixin):
-            x: int = field(Byte)
-            d: int = field(Default(Byte, x + 1))
-            y: bytes = field(Bytes(d + 1))
 
         y10 = bytes(range(10))
         assert D9(x=4, d=9, y=y10).build() == b"\x04\x09" + y10
@@ -426,10 +358,6 @@ class TestRebuildRfield:
     def test_instantiation_without_r(self):
         """实例化：R(n=3) 可省 r（rfield init=False）。"""
 
-        @dataclass
-        class R(StructMixin):
-            n: int = field(Byte)
-            r: int = rfield(Rebuild(Byte, n * 2))
 
         inst = R(n=3)
         assert inst.n == 3
@@ -437,20 +365,12 @@ class TestRebuildRfield:
     def test_build_recomputes(self):
         """build 缺省：R(n=3).build() == b'\\x03\\x06'（求值 n*2）。"""
 
-        @dataclass
-        class R(StructMixin):
-            n: int = field(Byte)
-            r: int = rfield(Rebuild(Byte, n * 2))
 
         assert R(n=3).build() == b"\x03\x06"
 
     def test_parse_stored_value_ignored_on_rebuild(self):
         """parse：parse(b'\\x03\\xff').r == 255；rebuild 忽略 255 重算。"""
 
-        @dataclass
-        class R(StructMixin):
-            n: int = field(Byte)
-            r: int = rfield(Rebuild(Byte, n * 2))
 
         parsed = R.parse(b"\x03\xff")
         assert parsed.n == 3
@@ -460,10 +380,6 @@ class TestRebuildRfield:
     def test_explicit_r_raises_typeerror(self):
         """显式传 r → TypeError（rfield init=False 既有语义）。"""
 
-        @dataclass
-        class R(StructMixin):
-            n: int = field(Byte)
-            r: int = rfield(Rebuild(Byte, n * 2))
 
         with pytest.raises(TypeError):
             R(n=3, r=99)
@@ -479,10 +395,6 @@ class TestRebuildField:
     def test_instantiation_optional(self):
         """实例化：R2(n=3) 可省 r（值来源=表达式重算→Optional）。"""
 
-        @dataclass
-        class R2(StructMixin):
-            n: int = field(Byte)
-            r: int = field(Rebuild(Byte, n * 2))
 
         inst = R2(n=3)
         assert inst.r is None
@@ -490,30 +402,18 @@ class TestRebuildField:
     def test_build_ignores_explicit_value(self):
         """build：R2(n=3, r=99).build() == b'\\x03\\x06'（忽略 99 重算）。"""
 
-        @dataclass
-        class R2(StructMixin):
-            n: int = field(Byte)
-            r: int = field(Rebuild(Byte, n * 2))
 
         assert R2(n=3, r=99).build() == b"\x03\x06"
 
     def test_build_defaulted_recomputes(self):
         """build 缺省：R2(n=3).build() == b'\\x03\\x06'。"""
 
-        @dataclass
-        class R2(StructMixin):
-            n: int = field(Byte)
-            r: int = field(Rebuild(Byte, n * 2))
 
         assert R2(n=3).build() == b"\x03\x06"
 
     def test_parse_stores_inner_value(self):
         """parse：parse(b'\\x03\\xff').r == 255（RW 存 inner 值）。"""
 
-        @dataclass
-        class R2(StructMixin):
-            n: int = field(Byte)
-            r: int = field(Rebuild(Byte, n * 2))
 
         assert R2.parse(b"\x03\xff").r == 255
 
@@ -532,10 +432,6 @@ class TestComputedRfield:
     def test_instantiation_c_not_in_init(self):
         """实例化：D(x=5) 可省 c；c 属性为 None（init=False default=None）。"""
 
-        @dataclass
-        class D(StructMixin):
-            x: int = field(Byte)
-            c: int = rfield(Computed(x * 2))
 
         inst = D(x=5)
         assert inst.c is None
@@ -543,20 +439,12 @@ class TestComputedRfield:
     def test_build_noop(self):
         """build：D(x=5).build() == b'\\x05'（Computed 不写字节）。"""
 
-        @dataclass
-        class D(StructMixin):
-            x: int = field(Byte)
-            c: int = rfield(Computed(x * 2))
 
         assert D(x=5).build() == b"\x05"
 
     def test_parse_evaluates(self):
         """parse：parse(b'\\x05').c == 10（表达式求值存值）。"""
 
-        @dataclass
-        class D(StructMixin):
-            x: int = field(Byte)
-            c: int = rfield(Computed(x * 2))
 
         parsed = D.parse(b"\x05")
         assert parsed.x == 5
@@ -565,10 +453,6 @@ class TestComputedRfield:
     def test_roundtrip_bytes_stable(self):
         """round-trip：parse → build 字节不变（Computed no-op）。"""
 
-        @dataclass
-        class D(StructMixin):
-            x: int = field(Byte)
-            c: int = rfield(Computed(x * 2))
 
         parsed = D.parse(b"\x05")
         assert parsed.build() == b"\x05"
@@ -633,11 +517,6 @@ class TestPaddingWfield:
     def test_instantiation_optional(self):
         """实例化：E(x=1, y=2) 可省 p（填充值→Optional）。"""
 
-        @dataclass
-        class E(StructMixin):
-            x: int = field(Byte)
-            p: bytes = wfield(Padding(2))
-            y: int = field(Byte)
 
         inst = E(x=1, y=2)
         assert inst.p is None
@@ -645,22 +524,12 @@ class TestPaddingWfield:
     def test_build_writes_pattern(self):
         """build 缺省：E(x=1, y=2).build() == b'\\x01\\x00\\x00\\x02'。"""
 
-        @dataclass
-        class E(StructMixin):
-            x: int = field(Byte)
-            p: bytes = wfield(Padding(2))
-            y: int = field(Byte)
 
         assert E(x=1, y=2).build() == b"\x01\x00\x00\x02"
 
     def test_parse_consumes_not_stored(self):
         """parse：p 不携带解析值（WO 消费字节，实例值为 None）。"""
 
-        @dataclass
-        class E(StructMixin):
-            x: int = field(Byte)
-            p: bytes = wfield(Padding(2))
-            y: int = field(Byte)
 
         parsed = E.parse(b"\x01\x00\x00\x02")
         assert (parsed.x, parsed.y) == (1, 2)
@@ -669,11 +538,6 @@ class TestPaddingWfield:
     def test_build_ignores_explicit_value(self):
         """build 显式：p 值被忽略仍写 pattern（实例值不参与编码）。"""
 
-        @dataclass
-        class E(StructMixin):
-            x: int = field(Byte)
-            p: bytes = wfield(Padding(2))
-            y: int = field(Byte)
 
         assert E(x=1, y=2, p=b"ZZ").build() == b"\x01\x00\x00\x02"
 
@@ -688,33 +552,18 @@ class TestPaddingField:
     def test_instantiation_none(self):
         """实例化：EP(x=1, y=2).p is None。"""
 
-        @dataclass
-        class EP(StructMixin):
-            x: int = field(Byte)
-            p: bytes = field(Padding(2))
-            y: int = field(Byte)
 
         assert EP(x=1, y=2).p is None
 
     def test_build_defaulted_writes_pattern(self):
         """build 缺省：EP(x=1, y=2).build() == b'\\x01\\x00\\x00\\x02'。"""
 
-        @dataclass
-        class EP(StructMixin):
-            x: int = field(Byte)
-            p: bytes = field(Padding(2))
-            y: int = field(Byte)
 
         assert EP(x=1, y=2).build() == b"\x01\x00\x00\x02"
 
     def test_parse_stores_none(self):
         """parse：parse 后 p is None 且属性存在（RW 存 None 行为）。"""
 
-        @dataclass
-        class EP(StructMixin):
-            x: int = field(Byte)
-            p: bytes = field(Padding(2))
-            y: int = field(Byte)
 
         parsed = EP.parse(b"\x01\x00\x00\x02")
         assert hasattr(parsed, "p")
@@ -723,11 +572,6 @@ class TestPaddingField:
     def test_build_ignores_explicit_value(self):
         """build 显式：EP(x=1, y=2, p=b'ZZ') 仍写 pattern。"""
 
-        @dataclass
-        class EP(StructMixin):
-            x: int = field(Byte)
-            p: bytes = field(Padding(2))
-            y: int = field(Byte)
 
         assert EP(x=1, y=2, p=b"ZZ").build() == b"\x01\x00\x00\x02"
 
@@ -797,10 +641,6 @@ class TestPrefixedExprField:
     def test_parse(self):
         """parse：M.parse(b'\\x01\\x02ab').p == b'ab'。"""
 
-        @dataclass
-        class M(StructMixin):
-            x: int = field(Int8ub)
-            p: bytes = field(Prefixed(Int8ub, Bytes(x + 1)))
 
         parsed = M.parse(b"\x01\x02ab")
         assert parsed.x == 1
@@ -809,20 +649,12 @@ class TestPrefixedExprField:
     def test_build(self):
         """build：M(x=1, p=b'ab').build() == b'\\x01\\x02ab'。"""
 
-        @dataclass
-        class M(StructMixin):
-            x: int = field(Int8ub)
-            p: bytes = field(Prefixed(Int8ub, Bytes(x + 1)))
 
         assert M(x=1, p=b"ab").build() == b"\x01\x02ab"
 
     def test_roundtrip(self):
         """round-trip：parse → build 字节不变。"""
 
-        @dataclass
-        class M(StructMixin):
-            x: int = field(Int8ub)
-            p: bytes = field(Prefixed(Int8ub, Bytes(x + 1)))
 
         parsed = M.parse(b"\x01\x02ab")
         assert parsed.build() == b"\x01\x02ab"
@@ -849,10 +681,6 @@ class TestDeepNestedExprField:
     def test_double_prefixed_parse(self):
         """parse：M2.parse(b'\\x01\\x03\\x02ab').p == b'ab'。"""
 
-        @dataclass
-        class M2(StructMixin):
-            x: int = field(Int8ub)
-            p: bytes = field(Prefixed(Int8ub, Prefixed(Int8ub, Bytes(x + 1))))
 
         parsed = M2.parse(b"\x01\x03\x02ab")
         assert parsed.p == b"ab"
@@ -860,10 +688,6 @@ class TestDeepNestedExprField:
     def test_double_prefixed_roundtrip(self):
         """round-trip：build → parse 字节/值稳定。"""
 
-        @dataclass
-        class M2(StructMixin):
-            x: int = field(Int8ub)
-            p: bytes = field(Prefixed(Int8ub, Prefixed(Int8ub, Bytes(x + 1))))
 
         assert M2(x=1, p=b"ab").build() == b"\x01\x03\x02ab"
         assert M2.parse(b"\x01\x03\x02ab").build() == b"\x01\x03\x02ab"
@@ -998,9 +822,6 @@ class TestUserScenarioRegressions:
     def test_const_int_instantiation(self):
         """C2().c == 5（Const int 形态）。"""
 
-        @dataclass
-        class C2(StructMixin):
-            c: int = field(Const(0x05, Int8ub))
 
         assert C2().c == 5
 
@@ -1126,10 +947,6 @@ class TestPeekField:
     def test_instantiation_optional(self):
         """实例化：PK(x=9) 可省 p（控制类→哑值 Optional）。"""
 
-        @dataclass
-        class PK(StructMixin):
-            p: int = field(Peek(Byte))
-            x: int = field(Byte)
 
         inst = PK(x=9)
         assert inst.p is None
@@ -1137,10 +954,6 @@ class TestPeekField:
     def test_parse_stores_effective_value(self):
         """parse 存有效值：parse(b'\\x05\\x99') → p==5；Peek 不消费流。"""
 
-        @dataclass
-        class PK(StructMixin):
-            p: int = field(Peek(Byte))
-            x: int = field(Byte)
 
         parsed = PK.parse(b"\x05\x99")
         assert parsed.p == 5
@@ -1150,20 +963,12 @@ class TestPeekField:
     def test_build_defaulted_noop(self):
         """build 缺省 no-op：PK(x=9).build() == b'\\x09'（Peek 0 字节）。"""
 
-        @dataclass
-        class PK(StructMixin):
-            p: int = field(Peek(Byte))
-            x: int = field(Byte)
 
         assert PK(x=9).build() == b"\x09"
 
     def test_build_explicit_ignored(self):
         """build 显式忽略：PK(p=5, x=9).build() == b'\\x09'（字节同缺省）。"""
 
-        @dataclass
-        class PK(StructMixin):
-            p: int = field(Peek(Byte))
-            x: int = field(Byte)
 
         assert PK(p=5, x=9).build() == b"\x09"
 
@@ -1299,16 +1104,6 @@ class TestChecksumField:
     def test_instantiation_optional(self):
         """实例化：Pkt(addr=.., data=..) 可省 crc（控制类→哑值 Optional）。"""
 
-        @dataclass
-        class Pkt(StructMixin):
-            body_start: int = rfield(Tell())
-            addr: int = field(Byte)
-            fc: int = field(Byte)
-            data: bytes = field(Bytes(2))
-            body_end: int = rfield(Tell())
-            crc: bytes = field(
-                Checksum(Bytes(2), _modbus_crc16, start=body_start, end=body_end)
-            )
 
         inst = Pkt(addr=1, fc=2, data=b"\x03\x04")
         assert inst.crc is None
@@ -1316,16 +1111,6 @@ class TestChecksumField:
     def test_parse_verifies_and_stores_digest(self):
         """parse 校验通过 + crc == 重算 digest。"""
 
-        @dataclass
-        class Pkt(StructMixin):
-            body_start: int = rfield(Tell())
-            addr: int = field(Byte)
-            fc: int = field(Byte)
-            data: bytes = field(Bytes(2))
-            body_end: int = rfield(Tell())
-            crc: bytes = field(
-                Checksum(Bytes(2), _modbus_crc16, start=body_start, end=body_end)
-            )
 
         payload = bytes([0x01, 0x02, 0x03, 0x04])
         frame = payload + _modbus_crc16(payload)
@@ -1335,45 +1120,18 @@ class TestChecksumField:
     def test_build_defaulted_recomputes(self):
         """build 缺省重算：b'\\x01\\x02\\x81\\xe1'（crc16 校验和）。"""
 
-        @dataclass
-        class Pkt2(StructMixin):
-            body_start: int = rfield(Tell())
-            addr: int = field(Byte)
-            fc: int = field(Byte)
-            body_end: int = rfield(Tell())
-            crc: bytes = field(
-                Checksum(Bytes(2), _modbus_crc16, start=body_start, end=body_end)
-            )
 
         assert Pkt2(addr=1, fc=2).build() == b"\x01\x02\x81\xe1"
 
     def test_build_explicit_wrong_value_ignored(self):
         """build 显式错误值忽略：仍写正确 digest（实例值不参与编码）。"""
 
-        @dataclass
-        class Pkt2(StructMixin):
-            body_start: int = rfield(Tell())
-            addr: int = field(Byte)
-            fc: int = field(Byte)
-            body_end: int = rfield(Tell())
-            crc: bytes = field(
-                Checksum(Bytes(2), _modbus_crc16, start=body_start, end=body_end)
-            )
 
         assert Pkt2(addr=1, fc=2, crc=b"\x00\x00").build() == b"\x01\x02\x81\xe1"
 
     def test_parse_mismatch_raises_checksum_error(self):
         """parse 校验失败 → ChecksumError。"""
 
-        @dataclass
-        class Pkt2(StructMixin):
-            body_start: int = rfield(Tell())
-            addr: int = field(Byte)
-            fc: int = field(Byte)
-            body_end: int = rfield(Tell())
-            crc: bytes = field(
-                Checksum(Bytes(2), _modbus_crc16, start=body_start, end=body_end)
-            )
 
         bad_frame = bytes([0x01, 0x02, 0x00, 0x00])
         with pytest.raises(ChecksumError):
@@ -1499,30 +1257,18 @@ class TestWrapperRootClassification:
     def test_if_padding_defaulted_build_writes_pattern(self):
         """field(If(flag>0, Padding(2))) 缺省 build → Padding 分支忽略值写 pattern。"""
 
-        @dataclass
-        class W1C(StructMixin):
-            flag: int = field(Byte)
-            p: Any = field(If(flag > 0, Padding(2)))
 
         assert W1C(flag=1).build() == b"\x01\x00\x00"
 
     def test_if_padding_explicit_none_build_writes_pattern(self):
         """显式 None ≡ 缺省（None ≡ 缺席，来源无关）→ 同样写 pattern。"""
 
-        @dataclass
-        class W1C(StructMixin):
-            flag: int = field(Byte)
-            p: Any = field(If(flag > 0, Padding(2)))
 
         assert W1C(flag=1, p=None).build() == b"\x01\x00\x00"
 
     def test_if_byte_defaulted_build_raises_branch_error(self):
         """field(If(flag>0, Byte)) 缺省 build → 实值分支收到 None 自然报错。"""
 
-        @dataclass
-        class W2C(StructMixin):
-            flag: int = field(Byte)
-            b: Any = field(If(flag > 0, Byte))
 
         # 分支节点（Byte）自然报错，非字段层 FieldValueMissingError
         with pytest.raises(FormatFieldError):
@@ -1531,10 +1277,6 @@ class TestWrapperRootClassification:
     def test_if_byte_false_branch_defaulted_build_writes_nothing(self):
         """cond 假 → Pass 分支不写字节（缺省/None 均可 build）。"""
 
-        @dataclass
-        class W2C(StructMixin):
-            flag: int = field(Byte)
-            b: Any = field(If(flag > 0, Byte))
 
         assert W2C(flag=0).build() == b"\x00"
         assert W2C(flag=0, b=None).build() == b"\x00"
@@ -1542,9 +1284,120 @@ class TestWrapperRootClassification:
     def test_if_byte_explicit_value_builds(self):
         """field(If(flag>0, Byte)) 显式传值仍成功。"""
 
-        @dataclass
-        class W2C(StructMixin):
-            flag: int = field(Byte)
-            b: Any = field(If(flag > 0, Byte))
 
         assert W2C(flag=1, b=0x7F).build() == b"\x01\x7f"
+
+
+
+
+# ---------------------------------------------------------------------------
+# 共享 schema（测试夹具治理试点）：同文件内重复定义、体完全一致的 @dataclass
+# 收敛为模块级单份定义（解析/构建语义不变）。
+# ---------------------------------------------------------------------------
+
+@dataclass
+class C2(StructMixin):
+    c: int = field(Const(0x05, Int8ub))
+
+
+@dataclass
+class D0(StructMixin):
+    d: int = field(Default(Byte, 0))
+
+
+@dataclass
+class D1(StructMixin):
+    x: int = field(Byte)
+    d: int = field(Default(Byte, x + 1))
+
+
+@dataclass
+class D9(StructMixin):
+    x: int = field(Byte)
+    d: int = field(Default(Byte, x + 1))
+    y: bytes = field(Bytes(d + 1))
+
+
+@dataclass
+class R(StructMixin):
+    n: int = field(Byte)
+    r: int = rfield(Rebuild(Byte, n * 2))
+
+
+@dataclass
+class R2(StructMixin):
+    n: int = field(Byte)
+    r: int = field(Rebuild(Byte, n * 2))
+
+
+@dataclass
+class D(StructMixin):
+    x: int = field(Byte)
+    c: int = rfield(Computed(x * 2))
+
+
+@dataclass
+class E(StructMixin):
+    x: int = field(Byte)
+    p: bytes = wfield(Padding(2))
+    y: int = field(Byte)
+
+
+@dataclass
+class EP(StructMixin):
+    x: int = field(Byte)
+    p: bytes = field(Padding(2))
+    y: int = field(Byte)
+
+
+@dataclass
+class M(StructMixin):
+    x: int = field(Int8ub)
+    p: bytes = field(Prefixed(Int8ub, Bytes(x + 1)))
+
+
+@dataclass
+class M2(StructMixin):
+    x: int = field(Int8ub)
+    p: bytes = field(Prefixed(Int8ub, Prefixed(Int8ub, Bytes(x + 1))))
+
+
+@dataclass
+class PK(StructMixin):
+    p: int = field(Peek(Byte))
+    x: int = field(Byte)
+
+
+@dataclass
+class Pkt(StructMixin):
+    body_start: int = rfield(Tell())
+    addr: int = field(Byte)
+    fc: int = field(Byte)
+    data: bytes = field(Bytes(2))
+    body_end: int = rfield(Tell())
+    crc: bytes = field(
+        Checksum(Bytes(2), _modbus_crc16, start=body_start, end=body_end)
+    )
+
+
+@dataclass
+class Pkt2(StructMixin):
+    body_start: int = rfield(Tell())
+    addr: int = field(Byte)
+    fc: int = field(Byte)
+    body_end: int = rfield(Tell())
+    crc: bytes = field(
+        Checksum(Bytes(2), _modbus_crc16, start=body_start, end=body_end)
+    )
+
+
+@dataclass
+class W1C(StructMixin):
+    flag: int = field(Byte)
+    p: Any = field(If(flag > 0, Padding(2)))
+
+
+@dataclass
+class W2C(StructMixin):
+    flag: int = field(Byte)
+    b: Any = field(If(flag > 0, Byte))

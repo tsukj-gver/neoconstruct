@@ -50,9 +50,6 @@ class TestEnumSemantics:
     def test_enum_parse_hit_returns_label_string(self):
         """parse 命中：b'\\x01' → "READ"（EnumIntegerString，int()==1）。[文档]"""
 
-        @dataclass
-        class P(StructMixin):
-            op: Any = field(Enum(Byte, READ=1, WRITE=2))
 
         parsed = P.parse(b"\x01")
         assert str(parsed.op) == "READ"
@@ -63,9 +60,6 @@ class TestEnumSemantics:
     def test_enum_parse_unknown_value_falls_back_to_int(self):
         """parse 未命中：b'\\xff' → int 255 fallback（不报错）。[文档]"""
 
-        @dataclass
-        class P(StructMixin):
-            op: Any = field(Enum(Byte, READ=1, WRITE=2))
 
         parsed = P.parse(b"\xff")
         assert int(parsed.op) == 255
@@ -74,9 +68,6 @@ class TestEnumSemantics:
     def test_enum_parse_fallback_roundtrip_preserves_bytes(self):
         """round-trip：fallback 值 build 回原字节（int 语义保持）。[自然]"""
 
-        @dataclass
-        class P(StructMixin):
-            op: Any = field(Enum(Byte, READ=1, WRITE=2))
 
         parsed = P.parse(b"\xff")
         assert parsed.build() == b"\xff"
@@ -84,9 +75,6 @@ class TestEnumSemantics:
     def test_enum_build_from_label(self):
         """build label：op="READ" → b'\\x01'。[文档]"""
 
-        @dataclass
-        class P(StructMixin):
-            op: Any = field(Enum(Byte, READ=1, WRITE=2))
 
         assert P(op="READ").build() == b"\x01"
         assert P(op="WRITE").build() == b"\x02"
@@ -94,27 +82,18 @@ class TestEnumSemantics:
     def test_enum_build_from_mapped_int(self):
         """build 已映射 int：op=2 → b'\\x02'（int 直接用）。[文档]"""
 
-        @dataclass
-        class P(StructMixin):
-            op: Any = field(Enum(Byte, READ=1, WRITE=2))
 
         assert P(op=2).build() == b"\x02"
 
     def test_enum_build_unknown_int_passes_through(self):
         """build 未知 int：op=99 → b'\\x63'（int 透传，不报错）。[文档]"""
 
-        @dataclass
-        class P(StructMixin):
-            op: Any = field(Enum(Byte, READ=1, WRITE=2))
 
         assert P(op=99).build() == b"\x63"
 
     def test_enum_build_unknown_label_raises_mapping_error(self):
         """build 未知 label：MappingError + 消息含 "no mapping"。[自然]"""
 
-        @dataclass
-        class P(StructMixin):
-            op: Any = field(Enum(Byte, READ=1, WRITE=2))
 
         with pytest.raises(MappingError, match="no mapping"):
             P(op="NOPE").build()
@@ -122,18 +101,12 @@ class TestEnumSemantics:
     def test_enum_roundtrip_hit_label(self):
         """round-trip：命中 label parse → build 字节不变。[自然]"""
 
-        @dataclass
-        class P(StructMixin):
-            op: Any = field(Enum(Byte, READ=1, WRITE=2))
 
         assert P.parse(b"\x02").build() == b"\x02"
 
     def test_enum_field_requires_explicit_value_on_instantiation(self):
         """实例化：field(Enum(...)) 必填（Instance 值来源 → TypeError）。[基线]"""
 
-        @dataclass
-        class P(StructMixin):
-            op: Any = field(Enum(Byte, READ=1, WRITE=2))
 
         with pytest.raises(TypeError):
             P()
@@ -155,9 +128,6 @@ class TestFlagsEnumSemantics:
         因此可用。双重断言：值逐键相等；无 "_flagsenum" 键。
         """
 
-        @dataclass
-        class F(StructMixin):
-            flags: Any = field(FlagsEnum(Byte, READ=1, WRITE=2, EXEC=4))
 
         parsed = F.parse(b"\x03")
         assert parsed.flags == {
@@ -171,9 +141,6 @@ class TestFlagsEnumSemantics:
     def test_flagsenum_parse_zero_all_false(self):
         """parse b'\\x00' → 全 False 边界。[自然]"""
 
-        @dataclass
-        class F(StructMixin):
-            flags: Any = field(FlagsEnum(Byte, READ=1, WRITE=2, EXEC=4))
 
         parsed = F.parse(b"\x00")
         assert parsed.flags["READ"] is False
@@ -183,9 +150,6 @@ class TestFlagsEnumSemantics:
     def test_flagsenum_build_partial_dict(self):
         """build 部分键 dict：dict(READ=True) → b'\\x01'（缺省键为 False）。[文档]"""
 
-        @dataclass
-        class F(StructMixin):
-            flags: Any = field(FlagsEnum(Byte, READ=1, WRITE=2, EXEC=4))
 
         assert F(flags=dict(READ=True)).build() == b"\x01"
         assert F(flags=dict(READ=True, WRITE=True)).build() == b"\x03"
@@ -193,9 +157,6 @@ class TestFlagsEnumSemantics:
     def test_flagsenum_build_from_int_and_pipe_string(self):
         """build int=3 / "READ|WRITE" → b'\\x03'（两种便捷形态）。[文档]"""
 
-        @dataclass
-        class F(StructMixin):
-            flags: Any = field(FlagsEnum(Byte, READ=1, WRITE=2, EXEC=4))
 
         assert F(flags=3).build() == b"\x03"
         assert F(flags="READ|WRITE").build() == b"\x03"
@@ -203,9 +164,6 @@ class TestFlagsEnumSemantics:
     def test_flagsenum_build_unknown_label_raises_mapping_error(self):
         """build 未知 label：MappingError + 消息含 "unknown label"。[自然]"""
 
-        @dataclass
-        class F(StructMixin):
-            flags: Any = field(FlagsEnum(Byte, READ=1, WRITE=2, EXEC=4))
 
         with pytest.raises(MappingError, match="unknown label"):
             F(flags=dict(NOPE=True)).build()
@@ -213,18 +171,12 @@ class TestFlagsEnumSemantics:
     def test_flagsenum_roundtrip(self):
         """round-trip：parse b'\\x05' → build 回 b'\\x05'。[自然]"""
 
-        @dataclass
-        class F(StructMixin):
-            flags: Any = field(FlagsEnum(Byte, READ=1, WRITE=2, EXEC=4))
 
         assert F.parse(b"\x05").build() == b"\x05"
 
     def test_flagsenum_field_requires_explicit_value(self):
         """实例化：必填（Instance 值来源 → TypeError）。[基线]"""
 
-        @dataclass
-        class F(StructMixin):
-            flags: Any = field(FlagsEnum(Byte, READ=1, WRITE=2, EXEC=4))
 
         with pytest.raises(TypeError):
             F()
@@ -322,3 +274,20 @@ def test_enum_parse_fast_path_keeps_label_identity_and_normalizes_keys():
     # 未知整数 fallback：EnumInteger(obj)，int() == 原值。
     unknown = Pkt.parse(b"\x7f").op
     assert int(unknown) == 0x7F and type(unknown).__name__ == "EnumInteger"
+
+
+
+
+# ---------------------------------------------------------------------------
+# 共享 schema（测试夹具治理试点）：同文件内重复定义、体完全一致的 @dataclass
+# 收敛为模块级单份定义（解析/构建语义不变）。
+# ---------------------------------------------------------------------------
+
+@dataclass
+class P(StructMixin):
+    op: Any = field(Enum(Byte, READ=1, WRITE=2))
+
+
+@dataclass
+class F(StructMixin):
+    flags: Any = field(FlagsEnum(Byte, READ=1, WRITE=2, EXEC=4))

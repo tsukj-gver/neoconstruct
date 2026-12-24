@@ -50,9 +50,6 @@ class TestHexIntSemantics:
         """parse：b'\\x00\\x00\\x01\\x02' → HexDisplayedInteger(258)，
         int()==258，str()=='0x00000102'。[文档]"""
 
-        @dataclass
-        class H(StructMixin):
-            magic: Any = field(Hex(Int32ub))
 
         parsed = H.parse(b"\x00\x00\x01\x02")
         assert int(parsed.magic) == 258
@@ -62,27 +59,18 @@ class TestHexIntSemantics:
     def test_hex_int_build_from_plain_int(self):
         """build：magic=0x102 → b'\\x00\\x00\\x01\\x02'（透传 inner）。[自然]"""
 
-        @dataclass
-        class H(StructMixin):
-            magic: Any = field(Hex(Int32ub))
 
         assert H(magic=0x102).build() == b"\x00\x00\x01\x02"
 
     def test_hex_int_roundtrip(self):
         """round-trip：parse → build 字节不变。[自然]"""
 
-        @dataclass
-        class H(StructMixin):
-            magic: Any = field(Hex(Int32ub))
 
         assert H.parse(b"\x00\x00\x01\x02").build() == b"\x00\x00\x01\x02"
 
     def test_hex_int_field_requires_explicit_value(self):
         """实例化：over Int → 必填（随 inner 根分类）。[基线]"""
 
-        @dataclass
-        class H(StructMixin):
-            magic: Any = field(Hex(Int32ub))
 
         with pytest.raises(TypeError):
             H()
@@ -98,9 +86,6 @@ class TestHexBytesSemantics:
         执行），display 场景用户应使用 bytes 值本身或 hex()。
         """
 
-        @dataclass
-        class HB(StructMixin):
-            data: Any = field(Hex(Bytes(4)))
 
         parsed = HB.parse(b"\x00\x00\x01\x02")
         assert parsed.data == b"\x00\x00\x01\x02"
@@ -109,9 +94,6 @@ class TestHexBytesSemantics:
     def test_hex_bytes_build_roundtrip(self):
         """build/round-trip：data=bytes → 原字节；parse→build 稳定。[自然]"""
 
-        @dataclass
-        class HB(StructMixin):
-            data: Any = field(Hex(Bytes(4)))
 
         assert HB(data=b"\xde\xad\xbe\xef").build() == b"\xde\xad\xbe\xef"
         assert HB.parse(b"\xde\xad\xbe\xef").build() == b"\xde\xad\xbe\xef"
@@ -121,9 +103,6 @@ class TestHexBytesSemantics:
         （DEC-13）→ 字段保持 Required；旧行为曾因 Const 程序把它误标为 Optional。
         """
 
-        @dataclass
-        class HB(StructMixin):
-            data: Any = field(Hex(Bytes(4)))
 
         with pytest.raises(TypeError):
             HB()
@@ -137,9 +116,6 @@ class TestHexDumpSemantics:
         """parse：值等于原字节；str() 为 hexundump 三引号格式（含行偏移
         '0000' 与 hex 列）。[文档]"""
 
-        @dataclass
-        class HD(StructMixin):
-            data: Any = field(HexDump(Bytes(8)))
 
         parsed = HD.parse(b"\x00\x00\x01\x02" + b"ABCD")
         assert parsed.data == b"\x00\x00\x01\x02ABCD"
@@ -162,9 +138,6 @@ class TestHexDumpSemantics:
     def test_hexdump_build_roundtrip(self):
         """build/round-trip：字节语义与不包装时一致。[自然]"""
 
-        @dataclass
-        class HD(StructMixin):
-            data: Any = field(HexDump(Bytes(8)))
 
         payload = bytes(range(8))
         assert HD(data=payload).build() == payload
@@ -182,11 +155,6 @@ class TestProbeSemantics:
         （b 字段值正确）。
         """
 
-        @dataclass
-        class PR(StructMixin):
-            a: int = field(Byte)
-            p: Any = rfield(Probe())
-            b: int = field(Byte)
 
         parsed = PR.parse(b"\x01\x02")
         out = capsys.readouterr().out
@@ -241,11 +209,35 @@ class TestProbeSemantics:
     def test_probe_roundtrip_after_parse(self):
         """round-trip：rfield(Probe()) parse → build 字节稳定（探针 no-op）。[自然]"""
 
-        @dataclass
-        class PR(StructMixin):
-            a: int = field(Byte)
-            p: Any = rfield(Probe())
-            b: int = field(Byte)
 
         parsed = PR.parse(b"\x01\x02")
         assert parsed.build() == b"\x01\x02"
+
+
+
+
+# ---------------------------------------------------------------------------
+# 共享 schema（测试夹具治理试点）：同文件内重复定义、体完全一致的 @dataclass
+# 收敛为模块级单份定义（解析/构建语义不变）。
+# ---------------------------------------------------------------------------
+
+@dataclass
+class H(StructMixin):
+    magic: Any = field(Hex(Int32ub))
+
+
+@dataclass
+class HB(StructMixin):
+    data: Any = field(Hex(Bytes(4)))
+
+
+@dataclass
+class HD(StructMixin):
+    data: Any = field(HexDump(Bytes(8)))
+
+
+@dataclass
+class PR(StructMixin):
+    a: int = field(Byte)
+    p: Any = rfield(Probe())
+    b: int = field(Byte)

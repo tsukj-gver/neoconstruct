@@ -36,9 +36,6 @@ class TestOneOfSemantics:
     def test_oneof_parse_valid_value_passes_through(self):
         """parse 合法值：b'\\x02' → 2（值原样转发）。[文档]"""
 
-        @dataclass
-        class O(StructMixin):
-            v: Any = field(OneOf(Byte, [1, 2, 3]))
 
         parsed = O.parse(b"\x02")
         assert parsed.v == 2
@@ -46,9 +43,6 @@ class TestOneOfSemantics:
     def test_oneof_parse_invalid_raises_validation_error(self):
         """parse 非法值：b'\\xff' → ValidationError + "validation" 语义词。[文档]"""
 
-        @dataclass
-        class O(StructMixin):
-            v: Any = field(OneOf(Byte, [1, 2, 3]))
 
         with pytest.raises(ValidationError, match="validation"):
             O.parse(b"\xff")
@@ -56,18 +50,12 @@ class TestOneOfSemantics:
     def test_oneof_build_valid_value_passes(self):
         """build 合法值：v=3 → b'\\x03'。[自然]"""
 
-        @dataclass
-        class O(StructMixin):
-            v: Any = field(OneOf(Byte, [1, 2, 3]))
 
         assert O(v=3).build() == b"\x03"
 
     def test_oneof_build_invalid_raises_validation_error(self):
         """build 非法值：v=9 → ValidationError（parse/build 校验对称）。[自然]"""
 
-        @dataclass
-        class O(StructMixin):
-            v: Any = field(OneOf(Byte, [1, 2, 3]))
 
         with pytest.raises(ValidationError, match="validation"):
             O(v=9).build()
@@ -75,18 +63,12 @@ class TestOneOfSemantics:
     def test_oneof_roundtrip(self):
         """round-trip：合法值 parse → build 字节不变。[自然]"""
 
-        @dataclass
-        class O(StructMixin):
-            v: Any = field(OneOf(Byte, [1, 2, 3]))
 
         assert O.parse(b"\x01").build() == b"\x01"
 
     def test_oneof_field_requires_explicit_value(self):
         """实例化：必填（Instance 值来源 → TypeError）。[基线]"""
 
-        @dataclass
-        class O(StructMixin):
-            v: Any = field(OneOf(Byte, [1, 2, 3]))
 
         with pytest.raises(TypeError):
             O()
@@ -98,9 +80,6 @@ class TestNoneOfSemantics:
     def test_noneof_parse_allowed_value_passes(self):
         """parse 非禁值：b'\\xff' → 255 放行。[文档]"""
 
-        @dataclass
-        class N(StructMixin):
-            v: Any = field(NoneOf(Byte, [1, 2, 3]))
 
         parsed = N.parse(b"\xff")
         assert parsed.v == 255
@@ -108,9 +87,6 @@ class TestNoneOfSemantics:
     def test_noneof_parse_forbidden_raises_validation_error(self):
         """parse 禁值：b'\\x01' → ValidationError。[文档]"""
 
-        @dataclass
-        class N(StructMixin):
-            v: Any = field(NoneOf(Byte, [1, 2, 3]))
 
         with pytest.raises(ValidationError, match="validation"):
             N.parse(b"\x01")
@@ -118,9 +94,6 @@ class TestNoneOfSemantics:
     def test_noneof_build_forbidden_raises_validation_error(self):
         """build 禁值：v=1 → ValidationError（两侧对称）。[自然]"""
 
-        @dataclass
-        class N(StructMixin):
-            v: Any = field(NoneOf(Byte, [1, 2, 3]))
 
         with pytest.raises(ValidationError, match="validation"):
             N(v=1).build()
@@ -128,18 +101,29 @@ class TestNoneOfSemantics:
     def test_noneof_roundtrip(self):
         """round-trip：非禁值 parse → build 字节不变。[自然]"""
 
-        @dataclass
-        class N(StructMixin):
-            v: Any = field(NoneOf(Byte, [1, 2, 3]))
 
         assert N.parse(b"\x7f").build() == b"\x7f"
 
     def test_noneof_field_requires_explicit_value(self):
         """实例化：必填（Instance 值来源 → TypeError）。[基线]"""
 
-        @dataclass
-        class N(StructMixin):
-            v: Any = field(NoneOf(Byte, [1, 2, 3]))
 
         with pytest.raises(TypeError):
             N()
+
+
+
+
+# ---------------------------------------------------------------------------
+# 共享 schema（测试夹具治理试点）：同文件内重复定义、体完全一致的 @dataclass
+# 收敛为模块级单份定义（解析/构建语义不变）。
+# ---------------------------------------------------------------------------
+
+@dataclass
+class O(StructMixin):
+    v: Any = field(OneOf(Byte, [1, 2, 3]))
+
+
+@dataclass
+class N(StructMixin):
+    v: Any = field(NoneOf(Byte, [1, 2, 3]))

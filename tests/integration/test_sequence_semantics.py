@@ -49,9 +49,6 @@ class TestSequenceSemantics:
     def test_sequence_parse_returns_positional_list(self):
         """parse：b'\\x01XYtail' → [1, b'XY', b'tail']（位置序值）。[文档]"""
 
-        @dataclass
-        class S(StructMixin):
-            items: Any = field(Sequence(Byte, Bytes(2), GreedyBytes))
 
         parsed = S.parse(b"\x01XYtail")
         assert parsed.items == [1, b"XY", b"tail"]
@@ -60,18 +57,12 @@ class TestSequenceSemantics:
     def test_sequence_build_from_positional_list(self):
         """build：[1, b'XY', b'tail'] → b'\\x01XYtail'。[文档]"""
 
-        @dataclass
-        class S(StructMixin):
-            items: Any = field(Sequence(Byte, Bytes(2), GreedyBytes))
 
         assert S(items=[1, b"XY", b"tail"]).build() == b"\x01XYtail"
 
     def test_sequence_roundtrip(self):
         """round-trip：parse → build 字节不变。[自然]"""
 
-        @dataclass
-        class S(StructMixin):
-            items: Any = field(Sequence(Byte, Bytes(2), GreedyBytes))
 
         assert S.parse(b"\x01XYtail").build() == b"\x01XYtail"
 
@@ -136,14 +127,7 @@ class TestNamedTupleSemantics:
     def test_namedtuple_over_struct_parse_returns_namedtuple(self):
         """Struct 模式 parse：b'\\x01\\x02' → coord(x=1, y=2)（属性访问）。[文档]"""
 
-        @dataclass
-        class Coord(StructMixin):
-            x: int = field(Int8ub)
-            y: int = field(Int8ub)
 
-        @dataclass
-        class NP(StructMixin):
-            coord: Any = field(NamedTuple("coord", "x y", Coord))
 
         parsed = NP.parse(b"\x01\x02")
         assert parsed.coord.x == 1
@@ -153,14 +137,7 @@ class TestNamedTupleSemantics:
     def test_namedtuple_over_struct_build_roundtrip(self):
         """Struct 模式 build：namedtuple 实例直接可用；round-trip 稳定。[文档]"""
 
-        @dataclass
-        class Coord(StructMixin):
-            x: int = field(Int8ub)
-            y: int = field(Int8ub)
 
-        @dataclass
-        class NP(StructMixin):
-            coord: Any = field(NamedTuple("coord", "x y", Coord))
 
         parsed = NP.parse(b"\x05\x06")
         assert NP(coord=parsed.coord).build() == b"\x05\x06"
@@ -169,9 +146,6 @@ class TestNamedTupleSemantics:
     def test_namedtuple_over_sequence_parse_returns_namedtuple(self):
         """Sequence 模式 parse：按位置解包 → pair(a=10, b=11)。[文档]"""
 
-        @dataclass
-        class NS(StructMixin):
-            pair: Any = field(NamedTuple("pair", "a b", Sequence(Int8ub, Int8ub)))
 
         parsed = NS.parse(b"\x0a\x0b")
         assert parsed.pair.a == 10
@@ -181,9 +155,6 @@ class TestNamedTupleSemantics:
     def test_namedtuple_over_sequence_build_roundtrip(self):
         """Sequence 模式 build/round-trip：namedtuple → list 按位写出。[自然]"""
 
-        @dataclass
-        class NS(StructMixin):
-            pair: Any = field(NamedTuple("pair", "a b", Sequence(Int8ub, Int8ub)))
 
         parsed = NS.parse(b"\x0a\x0b")
         assert NS(pair=parsed.pair).build() == b"\x0a\x0b"
@@ -192,9 +163,6 @@ class TestNamedTupleSemantics:
     def test_namedtuple_build_non_iterable_raises_namedtuple_error(self):
         """Sequence 模式 build 不可迭代：NamedTupleError + "not iterable" 语义词。[自然]"""
 
-        @dataclass
-        class NS(StructMixin):
-            pair: Any = field(NamedTuple("pair", "a b", Sequence(Int8ub, Int8ub)))
 
         with pytest.raises(NamedTupleError, match="not iterable"):
             NS(pair=123).build()
@@ -202,14 +170,35 @@ class TestNamedTupleSemantics:
     def test_namedtuple_field_requires_explicit_value(self):
         """实例化：必填（Instance 值来源 → TypeError）。[基线]"""
 
-        @dataclass
-        class Coord(StructMixin):
-            x: int = field(Int8ub)
-            y: int = field(Int8ub)
 
-        @dataclass
-        class NP(StructMixin):
-            coord: Any = field(NamedTuple("coord", "x y", Coord))
 
         with pytest.raises(TypeError):
             NP()
+
+
+
+
+# ---------------------------------------------------------------------------
+# 共享 schema（测试夹具治理试点）：同文件内重复定义、体完全一致的 @dataclass
+# 收敛为模块级单份定义（解析/构建语义不变）。
+# ---------------------------------------------------------------------------
+
+@dataclass
+class S(StructMixin):
+    items: Any = field(Sequence(Byte, Bytes(2), GreedyBytes))
+
+
+@dataclass
+class Coord(StructMixin):
+    x: int = field(Int8ub)
+    y: int = field(Int8ub)
+
+
+@dataclass
+class NP(StructMixin):
+    coord: Any = field(NamedTuple("coord", "x y", Coord))
+
+
+@dataclass
+class NS(StructMixin):
+    pair: Any = field(NamedTuple("pair", "a b", Sequence(Int8ub, Int8ub)))

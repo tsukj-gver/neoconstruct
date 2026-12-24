@@ -52,9 +52,6 @@ class TestConstValueSemantics:
     def test_const_int_instantiated_value(self):
         """``field(Const(0x05, Int8ub))`` 实例化后 ``.c == 5``。"""
 
-        @dataclass
-        class C2(StructMixin):
-            c: int = field(Const(0x05, Int8ub))
 
         assert C2().c == 0x05
         assert C2().build() == b"\x05"
@@ -72,10 +69,6 @@ class TestConstValueSemantics:
     def test_const_field_consumed_by_expression_build(self):
         """Const x + Bytes(x+1) 的 build：Const 实例化值供表达式消费。"""
 
-        @dataclass
-        class A(StructMixin):
-            x: int = field(Const(1, Byte))
-            y: bytes = field(Bytes(x + 1))
 
         inst = A(y=b"ab")
         assert inst.x == 1
@@ -88,10 +81,6 @@ class TestConstValueSemantics:
         尾部 'b' 不消费（Bytes(2) 定长）；roundtrip 字节 = x + y 的 2 字节。
         """
 
-        @dataclass
-        class A(StructMixin):
-            x: int = field(Const(1, Byte))
-            y: bytes = field(Bytes(x + 1))
 
         parsed = A.parse(b"\x01\x02ab")
         assert parsed.x == 1
@@ -101,9 +90,6 @@ class TestConstValueSemantics:
     def test_const_explicit_wrong_value_still_const_error(self):
         """显式传错值给 Const 字段 → 节点层 ConstError（校验兜底保留）。"""
 
-        @dataclass
-        class C2(StructMixin):
-            c: int = field(Const(0x05, Int8ub))
 
         with pytest.raises(ConstError):
             C2(c=9).build()
@@ -115,9 +101,6 @@ class TestDefaultValueSemantics:
     def test_default_int_constant_instantiated_value(self):
         """``field(Default(Int8ub, 9))`` 实例化后 ``.d == 9``。"""
 
-        @dataclass
-        class D0(StructMixin):
-            d: int = field(Default(Int8ub, 9))
 
         assert D0().d == 9
         # 实例值 9 非 None → Default 用显式值（与 build 缺键用默认值同字节）
@@ -126,9 +109,6 @@ class TestDefaultValueSemantics:
     def test_default_explicit_value_overrides(self):
         """显式传值 → Default 用显式值。"""
 
-        @dataclass
-        class D0(StructMixin):
-            d: int = field(Default(Int8ub, 9))
 
         assert D0(d=5).build() == b"\x05"
 
@@ -320,10 +300,6 @@ class TestWfieldExprLength:
     def test_wfield_expr_len_instantiation_without_value(self):
         """W(x=1) 无参实例化成功（y 隐式 default=None）。"""
 
-        @dataclass
-        class W(StructMixin):
-            x: int = field(Int8ub)
-            y: bytes = wfield(Bytes(x + 1))
 
         inst = W(x=1)
         assert inst.x == 1
@@ -332,21 +308,42 @@ class TestWfieldExprLength:
     def test_wfield_expr_len_build_with_value(self):
         """W(x=1, y=b'ab') build 正常。"""
 
-        @dataclass
-        class W(StructMixin):
-            x: int = field(Int8ub)
-            y: bytes = wfield(Bytes(x + 1))
 
         assert W(x=1, y=b"ab").build() == b"\x01ab"
 
     def test_wfield_expr_len_parse_discards_value(self):
         """parse 后 wo 字段值丢弃。"""
 
-        @dataclass
-        class W(StructMixin):
-            x: int = field(Int8ub)
-            y: bytes = wfield(Bytes(x + 1))
 
         parsed = W.parse(b"\x01ab")
         assert parsed.x == 1
         assert parsed.y is None
+
+
+
+
+# ---------------------------------------------------------------------------
+# 共享 schema（测试夹具治理试点）：同文件内重复定义、体完全一致的 @dataclass
+# 收敛为模块级单份定义（解析/构建语义不变）。
+# ---------------------------------------------------------------------------
+
+@dataclass
+class C2(StructMixin):
+    c: int = field(Const(0x05, Int8ub))
+
+
+@dataclass
+class A(StructMixin):
+    x: int = field(Const(1, Byte))
+    y: bytes = field(Bytes(x + 1))
+
+
+@dataclass
+class D0(StructMixin):
+    d: int = field(Default(Int8ub, 9))
+
+
+@dataclass
+class W(StructMixin):
+    x: int = field(Int8ub)
+    y: bytes = wfield(Bytes(x + 1))
