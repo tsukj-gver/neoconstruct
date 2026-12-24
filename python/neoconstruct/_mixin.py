@@ -38,7 +38,7 @@ from ._normalize import Mismatch, to_bytes
 # Rust 扩展导入
 # ---------------------------------------------------------------------------
 
-# Rust 扩展的 compile_schema（BL-06c：扩展缺失已在 ``neoconstruct/__init__.py`` 的
+# Rust 扩展的 compile_schema（扩展缺失已在 ``neoconstruct/__init__.py`` 的
 # ``_import_native`` 处 fail-fast，这里普通 import；本模块导入时扩展必已可用）。
 from ._neoconstruct_core import compile_schema as _compile_schema
 
@@ -312,7 +312,7 @@ def wfield(subcon, *, default=_MISSING, context=None):
 
 
 class TellDescriptor:
-    #: BL-07c-4：构造器 ID（Rust 注册表 ``readonly.tell`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 ``readonly.tell`` 的派生视图；分派只按此 ID。
     __constructor_id__ = "readonly.tell"
     """记录当前流位置的描述符。无参数。
 
@@ -350,7 +350,7 @@ def Tell():
 
 
 class ComputedDescriptor:
-    #: BL-07c-4：构造器 ID（Rust 注册表 ``readonly.computed`` 的唯一事实源派生视图；分派只看此 ID）。
+    #: 构造器 ID：Rust 注册表 ``readonly.computed`` 的派生视图；分派只按此 ID。
     __constructor_id__ = "readonly.computed"
     """从表达式计算值的描述符。
 
@@ -461,7 +461,8 @@ def _compile_expr_tree(node, field_index_map, referencing_field_name):
 
     递归遍历表达式树，按后序（left → right → op）发射指令：
 
-    - ``_FieldDescriptor`` → ``("getint", field_index)``
+    - ``_FieldDescriptor``（本 Struct 字段）→ ``("getint", field_index)``；
+      已命名但非本 Struct 字段 → ``("getlocal", name)``（包装器局部名引用）
     - ``int`` → ``("const", value)``
     - ``_ExprRef`` 二元运算 → 递归 lhs、递归 rhs，然后 ``("op_name",)``
     - ``_ExprRef`` 一元运算（neg/invert）→ 递归 lhs，然后 ``("op_name",)``
@@ -487,9 +488,18 @@ def _emit_expr_ops(node, field_index_map, ref_name, ops):
         # 字段引用：查 field_index_map（通过对象 identity）
         idx = field_index_map.get(id(node))
         if idx is None:
+            # 局部名表达式：不是本 Struct 字段、但经 ``__set_name__`` 命名的 ``field()``
+            # 引用 → 包装器局部名引用（Renamed/Sequence/Union/FocusedSeq 成员名）。发射
+            # ``("getlocal", name)``；名字在**消费者所在包装器作用域**的可见性由 Rust L5b 按
+            # 按名消费者同一规则校验（宿主字段同名 → 歧义；不可见 → unresolved）。
+            # 未命名（name 为 None）仍按未知字段报错；不引入前向引用。
+            if node.name is not None:
+                ops.append(("getlocal", node.name))
+                return
             raise CompilationError(
                 "字段引用未找到：字段 '{}' 引用了未知字段 '{}'。"
-                "请检查拼写或确保被引用的字段在当前 Struct 中声明。".format(
+                "请检查拼写或确保被引用的字段在当前 Struct 中声明，"
+                "或为该引用命名（命名引用 = 包装器局部名引用）。".format(
                     ref_name, node.name or "<unnamed>"
                 )
             )
@@ -671,7 +681,7 @@ def _merge_expr_param(out, param_name, ops, field_name):
     - 同名同 ops → 去重。
     - 同名不同 ops → **保留首个**，不再报错：BL-08b-1 起收集器同时输出**按站点**的程序
       （``site_programs``：``(consumer_desc, site_id, ops)``，Rust 按消费描述符身份消歧），
-      旧扁平键仅服务尚未迁移的读取点（08c 删除）。AC-EXPR-03。
+      旧扁平键仅服务尚未迁移的读取点。AC-EXPR-03。
 
     :param out: 目标 ``{param_name: [expr_ops]}`` dict（原位合并）。
     :param param_name: 参数名（"key"/"cond"/"func"/"length"/...）。
@@ -747,7 +757,7 @@ def _collect_exprs_from_node(node, field_index_map, field_name, out,
         ops = _compile_expr_param_value(node.terminator, field_index_map, field_name)
         if ops is not None:
             _merge_expr_param(out, "terminator", ops, field_name)
-            # BL-08b-1：按站点输出（消费描述符对象 + site_id + ops），Rust 按描述符身份消歧。
+            # 按站点输出（消费描述符对象 + site_id + ops），Rust 按描述符身份消歧。
             sites.append((node, "terminator", ops))
         repeat_untils.append((node, ops))
     else:
@@ -769,7 +779,7 @@ def _collect_exprs_from_node(node, field_index_map, field_name, out,
                 )
                 if ops is not None:
                     _merge_expr_param(out, param_name, ops, field_name)
-                    # BL-08b-1：按站点输出（``_expr_params`` 键 == BL-07 ExprSiteSpec.site_id）。
+                    # 按站点输出（``_expr_params`` 键 == ExprSiteSpec.site_id）。
                     sites.append((node, param_name, ops))
 
     # 递归槽位子节点（包装器 .subcon / Switch .cases / IfThenElse
@@ -866,7 +876,7 @@ def _compile_expressions(descriptors, field_index_map):
         # RepeatUntil 特殊处理（v0.1.1 起含包装器内任意深度的嵌套 RU）：
         # terminator 表达式需提取 element_field_idx。descriptors/idx/name
         # 沿用宿主字段。
-        # BL-08b-2：每个 RepeatUntil 的 terminator 站点绑定**自身**的 getloop 程序；绑定元数据
+        # 每个 RepeatUntil 的 terminator 站点绑定**自身**的 getloop 程序；绑定元数据
         # （element_field_idx / index_field_indices）由 `set_compiled_expr_params` 存入该描述符自身的
         # `_expr_params`，Rust build_repeat_until 按循环自身读取（同字段多个 RU / Sequence / 嵌套互不串扰；
         # 旧扁平字典的元数据键仅为过渡，不再作为绑定来源）。
@@ -965,7 +975,7 @@ def _finalize_repeat_until(desc, terminator_ops, field_index, field_name,
             )
         )
 
-    # BL-08b-2 §2.4：嵌套 RepeatUntil 不得绑定同一 Element 字段（内层需独立 Element()/Index()）。
+    # 嵌套 RepeatUntil 不得绑定同一 Element 字段（内层需独立 Element()/Index()）。
     if element_field_idx in bound_element_fields:
         raise CompilationError(
             "nested RepeatUntil binds the same Element/Index field: field '{}' (index {}) "
@@ -990,7 +1000,7 @@ def _finalize_repeat_until(desc, terminator_ops, field_index, field_name,
             index_field_indices.append(idx)
         # 其他类型字段（Element/普通字段）：保留原值，不加入 index_field_indices。
 
-    # BL-08b-2 §2.4：terminator 中的 Element/Index 字段引用改写为循环虚拟槽位 op：
+    # terminator 中的 Element/Index 字段引用改写为循环虚拟槽位 op：
     #   ("getint", element_field_idx) → ("getloop", 1)；("getint", index_idx) → ("getloop", 0)
     # 其它字段引用（普通 RW/RO 字段）保持 getint（稳定值）。Rust L5b 在 build_repeat_until
     # 按 LoopScope 绑定把 getloop 改写为 GetInt/GetField（不进运行期程序）。

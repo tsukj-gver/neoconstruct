@@ -317,6 +317,13 @@ fn is_immutable_scalar(v: &Bound<'_, PyAny>) -> bool {
         || v.is_instance_of::<pyo3::types::PyFloat>()
 }
 
+/// 全局 interned `"__dict__"`（所有 StructNode 共用；不作为节点字段，避免节点体积增长）。
+fn dict_attr_name(py: Python<'_>) -> &pyo3::Bound<'_, pyo3::types::PyString> {
+    static NAME: std::sync::OnceLock<Py<PyString>> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| intern_pystring(py, "__dict__"))
+        .bind(py)
+}
+
 /// StructNode 的单个字段：携带模式信息与值来源分类。
 ///
 /// 携带 `mode`（RW/RO/WO，供 parse 存储分支）与 `kind`（[`ValueKind`]，
@@ -333,6 +340,11 @@ pub struct StructField {
     /// build 值来源分类（编译期判定）。
     pub kind: ValueKind,
 }
+
+/// 按字段索引的 locals 表（`StructNode` 持有；`Box` 使节点不因本表变大——节点体积直接影响
+/// `Vec<StructField>` 的逐字段缓存行为）。
+#[derive(Debug)]
+struct LocalsByField(Vec<Option<std::sync::Arc<crate::compile::sites::LocalTable>>>);
 
 /// StructMixin 子类的根节点：按顺序解析/构建一组命名字段。
 ///
@@ -380,7 +392,7 @@ pub struct StructField {
 pub struct StructNode {
     /// 有序字段列表（携带模式信息）。
     fields: Vec<StructField>,
-    /// 用户类的**弱引用**（BL-02：避免 `类 → CompiledSchema → Node → 类` 强环）。
+    /// 用户类的**弱引用**（避免 `类 → CompiledSchema → Node → 类` 强环）。
     ///
     /// 类强持 `CompiledSchema`（`_construct_compiled`），计划节点不再回持强引用。
     /// parse 时 `upgrade` 为 owned 类引用再 `create_class`；类已回收时返回
@@ -393,18 +405,15 @@ pub struct StructNode {
     /// - `false` → `placeholder`（性能优化）
     /// - `true` → `new_root`（恢复 context 使用）
     has_expressions: bool,
-    /// interned `"__dict__"`（getattr fallback 路径复用）。
-    ///
-    /// 主路径改用 `dict_via_generic_getdict`，此字段仅供 GenericGetDict
-    /// 失败时的 fallback getattr 路径使用。
-    /// 由于 `"__dict__"` 是 CPython 内部高频使用的字符串，实际开销接近零
-    /// （命中 interned 池，仅一次指针比较）。
-    dict_attr_name: Py<PyString>,
-    /// 宿主字段名表（BL-04a EnvFrame：与 `Context` 共享的 `Arc` 克隆，供 `CtxView` 按名投影）。
-    /// EnvFrame 宿主字段名表（BL-04a）：`Some` ⇔ `needs_frame`（含表达式或子树内有
+    /// 按字段索引的 locals 表（`GetLocal(i)` 名字；同字段多站点/包装器子节点共享同一 `Arc`；
+    /// 由 StructNode 持有，不扩大热路径 `StructField`）。**空** = 无局部名表达式，parse/build 热路径
+    /// 跳过每字段安装检查（常规 Struct 零成本）。
+    locals_by_field: Option<Box<LocalsByField>>,
+    /// 宿主字段名表（EnvFrame：与 `Context` 共享的 `Arc` 克隆，供 `CtxView` 按名投影）。
+    /// EnvFrame 宿主字段名表：`Some` ⇔ `needs_frame`（含表达式或子树内有
     /// context 消费者）。装 Box 使 `StructNode`（内联在 `Node` 枚举里，每字段一份）不因
     /// 04a 变大——`Node` 体积直接影响 `Vec<StructField>` 的逐字段遍历缓存行为
-    /// （task-135：无 frame 的 Struct 每字段 ≈ +1 ns 回归来源）。分配只发生在
+    /// （无 frame 的 Struct 每字段 ≈ +1 ns 的回归曾由此引入）。分配只发生在
     /// needs_frame 的编译期，不在热路径。
     frame: Option<Box<crate::context::FrameNames>>,
 }
@@ -426,7 +435,7 @@ impl StructNode {
         has_post_init: bool,
         has_expressions: bool,
     ) -> Self {
-        // 节点只保存弱引用（GC 生命周期修复，BL-02）：类 → _construct_compiled →
+        // 节点只保存弱引用（GC 生命周期修复）：类 → _construct_compiled →
         // CompiledSchema → Node → 类的强环在此断开。
         let cls_weak = WeakClass::new_lossy(py, cls.bind(py));
         #[cfg(test)]
@@ -437,6 +446,8 @@ impl StructNode {
             std::mem::forget(cls);
         }
         let needs_frame = has_expressions || fields.iter().any(|f| f.node.has_context_consumer());
+        // locals 表由 compile_schema 经 `with_locals` 附加（默认空）。
+        let locals_by_field = None;
         let frame = needs_frame.then(|| {
             let names: crate::context::FrameNames = fields
                 .iter()
@@ -450,9 +461,23 @@ impl StructNode {
             cls: cls_weak,
             has_post_init,
             has_expressions,
-            dict_attr_name: intern_pystring(py, "__dict__"),
+            locals_by_field,
             frame,
         }
+    }
+
+    /// 附加按字段索引的 locals 表（compile_schema 在 `new` 后调用；全 None 等价于空）。
+    #[must_use]
+    pub fn with_locals(
+        mut self,
+        locals_by_field: Vec<Option<std::sync::Arc<crate::compile::sites::LocalTable>>>,
+    ) -> Self {
+        self.locals_by_field = if locals_by_field.iter().all(Option::is_none) {
+            None
+        } else {
+            Some(Box::new(LocalsByField(locals_by_field)))
+        };
+        self
     }
 
     /// 测试专用构造器：用给定的字段名（非 interned）与默认 mock 类创建 StructNode。
@@ -512,12 +537,12 @@ impl StructNode {
         &self.cls
     }
 
-    /// BL-04a：子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
+    /// 子树内是否有按名/整体读取 context 的消费者（结构与 `has_expressions` 同）。
     pub fn has_context_consumer(&self) -> bool {
         self.frame.is_some()
     }
 
-    /// 是否需要 EnvFrame（BL-04a：含表达式或子树内有 Adapter/Probe 等消费者）。
+    /// 是否需要 EnvFrame（含表达式或子树内有 Adapter/Probe 等消费者）。
     #[inline]
     pub fn needs_frame(&self) -> bool {
         self.frame.is_some()
@@ -532,6 +557,16 @@ impl StructNode {
     /// 返回该 Struct 是否含有表达式字段（决定 context 模式）。
     pub fn has_expressions(&self) -> bool {
         self.has_expressions
+    }
+}
+
+impl InitDefault {
+    /// GC traverse：仅 `Value(Py<PyAny>)` 携带 owning Python 对象；其余为纯 Rust 数据。
+    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        match self {
+            InitDefault::Value(value) => visit.call(value),
+            InitDefault::Required | InitDefault::Optional => Ok(()),
+        }
     }
 }
 
@@ -552,39 +587,21 @@ impl ValueKind {
     pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
         match self {
             ValueKind::Const(value) => visit.call(value),
-            ValueKind::Instance { .. }
-            | ValueKind::Default(_)
-            | ValueKind::Rebuild(_)
-            | ValueKind::Computed(_)
-            | ValueKind::Tell
-            | ValueKind::Void
-            | ValueKind::Control
-            | ValueKind::Conditional
-            | ValueKind::Index => Ok(()),
-        }
-    }
-}
-
-impl InitDefault {
-    /// GC traverse：仅 `Value(Py<PyAny>)` 携带 owning 默认值；其余为纯标记。
-    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
-        match self {
-            InitDefault::Value(value) => visit.call(value),
-            InitDefault::Required | InitDefault::Optional => Ok(()),
+            _ => Ok(()),
         }
     }
 }
 
 impl StructNode {
-    /// GC traverse：访问全部字段（字段名、子节点、ValueKind::Const 值）、弱类引用
-    /// 持有的 weakref 对象、以及 interned `__dict__` 名。
+    /// GC traverse：访问全部字段（字段名、子节点、ValueKind::Const 值）、弱类引用持有的 weakref 对象，
+    /// 以及按字段索引的 locals 表（`"__dict__"` 为全局 interned，不属节点）。
     pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
         let Self {
             fields,
             cls,
             has_post_init: _,
             has_expressions: _,
-            dict_attr_name,
+            locals_by_field,
             frame,
         } = self;
         if let Some(names) = frame {
@@ -597,8 +614,53 @@ impl StructNode {
             field.node.visit_py(visit)?;
             field.kind.visit_py(visit)?;
         }
-        cls.visit_py(visit)?;
-        visit.call(dict_attr_name)
+        for locals in locals_by_field.iter().flat_map(|l| l.0.iter()).flatten() {
+            locals.visit_py(visit)?;
+        }
+        cls.visit_py(visit)
+    }
+}
+
+/// 单个字段的 locals 安装 guard：`enter` 安装给定表（None 亦安装，使无表字段不沿用前一字段的表），
+/// Drop 时清空——任何出口（break/`?`/Err/正常）都不残留。无局部名表的结构（`active == false`）安装与 Drop 均为空操作。
+struct FieldLocalsGuard<'a, 'py> {
+    ctx: &'a mut Context<'py>,
+    active: bool,
+}
+
+impl<'a, 'py> FieldLocalsGuard<'a, 'py> {
+    #[inline]
+    fn enter(
+        ctx: &'a mut Context<'py>,
+        active: bool,
+        locals: Option<std::sync::Arc<crate::compile::sites::LocalTable>>,
+    ) -> Self {
+        if active {
+            ctx.set_field_locals(locals);
+        }
+        Self { ctx, active }
+    }
+}
+
+impl<'a, 'py> std::ops::Deref for FieldLocalsGuard<'a, 'py> {
+    type Target = Context<'py>;
+    fn deref(&self) -> &Context<'py> {
+        self.ctx
+    }
+}
+
+impl<'a, 'py> std::ops::DerefMut for FieldLocalsGuard<'a, 'py> {
+    fn deref_mut(&mut self) -> &mut Context<'py> {
+        self.ctx
+    }
+}
+
+impl Drop for FieldLocalsGuard<'_, '_> {
+    #[inline]
+    fn drop(&mut self) {
+        if self.active {
+            self.ctx.set_field_locals(None);
+        }
     }
 }
 
@@ -695,7 +757,7 @@ impl Construct for StructNode {
                     py,
                     CallSite::AttributeRead,
                     path,
-                    || instance.getattr(self.dict_attr_name.bind(py)),
+                    || instance.getattr(dict_attr_name(py)),
                     |e, p| ConstructError::Generic {
                         message: format!(
                             "failed to get __dict__ from instance: {}. \
@@ -714,13 +776,24 @@ impl Construct for StructNode {
             }
         };
 
-        // 步骤 3：根据 needs_frame 选择填充路径（BL-04a：一个 Struct 一个 EnvFrame，
+        // 步骤 3：根据 needs_frame 选择填充路径（一个 Struct 一个 EnvFrame，
         // 实例 __dict__ 是单向投影 sink；无 frame 的纯原子 Struct 保持零开销直写 dict）。
         if self.frame.is_some() {
             // 有 frame：owned 槽位为唯一权威，set_field_at 同步投影到实例 dict。
             ctx.begin_frame(self.frame_names(), dict_bound.clone());
 
+            let has_locals = self.locals_by_field.is_some();
             for (idx, field) in self.fields.iter().enumerate() {
+                // 进入字段即安装本字段的 locals 表（含 None）；guard 在任何出口（break/`?`/Err/正常）Drop 时清空，
+                // Context 不会带着上一字段的 locals 进入下一字段或返回。
+                let mut _field_locals = FieldLocalsGuard::enter(
+                    ctx,
+                    has_locals,
+                    has_locals
+                        .then(|| self.locals_by_field.as_ref().unwrap().0[idx].clone())
+                        .flatten(),
+                );
+                let ctx: &mut Context<'py> = &mut *_field_locals.ctx;
                 let value = match field.node.parse(py, stream, ctx, path) {
                     Ok(v) => v,
                     // StopField 捕获：StopIf 在 Struct 字段中触发时，
@@ -758,7 +831,18 @@ impl Construct for StructNode {
             // PyDict_SetItem 不触发 __setattr__，天然绕过 frozen dataclass 拦截。
             // 用 _PyDict_SetItem_KnownHash 跳过
             // interned key 的运行期 hash 重算。FieldName::new 已缓存 PyObject_Hash。
-            for field in &self.fields {
+            let has_locals = self.locals_by_field.is_some();
+            for (idx, field) in self.fields.iter().enumerate() {
+                // 进入字段即安装本字段的 locals 表（含 None）；guard 在任何出口（break/`?`/Err/正常）Drop 时清空，
+                // Context 不会带着上一字段的 locals 进入下一字段或返回。
+                let mut _field_locals = FieldLocalsGuard::enter(
+                    ctx,
+                    has_locals,
+                    has_locals
+                        .then(|| self.locals_by_field.as_ref().unwrap().0[idx].clone())
+                        .flatten(),
+                );
+                let ctx: &mut Context<'py> = &mut *_field_locals.ctx;
                 let value = match field.node.parse(py, stream, ctx, path) {
                     Ok(v) => v,
                     // StopField 捕获：停止后续字段。
@@ -816,7 +900,7 @@ impl Construct for StructNode {
         path: &mut Path,
     ) -> Result<(), ConstructError> {
         // 有表达式时：初始化 expr_values_buf（栈分配内联数组，零堆开销），供子节点表达式求值使用。
-        // BL-04a：build 侧同样以 owned 槽位为唯一权威，scratch dict 为投影
+        // build 侧同样以 owned 槽位为唯一权威，scratch dict 为投影
         // （有表达式时 schema 已 new_root；仅 Adapter 等消费者时在此新建独立 frame）。
         if self.frame.is_some() {
             if self.has_expressions {
@@ -826,7 +910,20 @@ impl Construct for StructNode {
                 ctx.begin_frame_sinkless(self.frame_names());
             }
         }
+        let has_locals = self.locals_by_field.is_some();
         for (idx, field) in self.fields.iter().enumerate() {
+            // 值解析（属性读取/表达式求值）与 build 都在本字段 locals 安装之后、同一闭包内进行；
+            // 任何出口（Ok/StopField/Err/`?` 早退）统一清空后再进入下一字段。
+            // 进入字段即安装本字段的 locals 表（含 None）；guard 在任何出口（break/`?`/Err/正常）Drop 时清空，
+            // Context 不会带着上一字段的 locals 进入下一字段或返回。
+            let mut _field_locals = FieldLocalsGuard::enter(
+                ctx,
+                has_locals,
+                has_locals
+                    .then(|| self.locals_by_field.as_ref().unwrap().0[idx].clone())
+                    .flatten(),
+            );
+            let ctx = &mut *_field_locals.ctx;
             // resolve：按值来源分类统一求值（缺省补值/显式值尊重/哑值），
             // 产出 Bound PyObject（就地替换，无 owned Py 中转）。
             let value: Bound<'_, PyAny> = match &field.kind {
@@ -973,6 +1070,144 @@ mod tests {
             mode: FieldMode::Rw,
             kind,
         }
+    }
+
+    /// 字段级 locals 表的安装契约：每个字段安装自己的表（无表字段不得沿用前一字段的表），
+    /// 结构结束/出错后 Context 的字段 locals 清空。
+    #[test]
+    fn field_locals_installed_per_field_and_cleared_after_struct() {
+        use crate::compile::sites::{LocalEntry, LocalTable};
+        use crate::expr::{ExprOp, ExprProgram};
+        use crate::nodes::computed::ComputedNode;
+        with_py(|py| {
+            let table: std::sync::Arc<LocalTable> = std::sync::Arc::new(LocalTable {
+                entries: vec![LocalEntry {
+                    name: pyo3::types::PyString::new_bound(py, "n").unbind(),
+                    ty: crate::constructors::spec::ExprTypeRef::Any,
+                }]
+                .into(),
+            });
+            // 字段 0 有表；字段 1 无表但其程序读 GetLocal(0)——不得误读字段 0 的表。
+            let node = StructNode::new_for_test(
+                py,
+                vec![
+                    ("a".to_string(), u16_node()),
+                    (
+                        "b".to_string(),
+                        Node::Computed(ComputedNode::new(ExprProgram::new(vec![
+                            ExprOp::GetLocal(0),
+                        ]))),
+                    ),
+                ],
+            )
+            .with_locals(vec![Some(table.clone()), None]);
+            let mut stream = ParseStream::new(b"\x00\x01");
+            let mut ctx = Context::new_root(py).expect("ctx");
+            let mut path = Path::new();
+            let err = node
+                .parse(py, &mut stream, &mut ctx, &mut path)
+                .expect_err("field without locals table must not see the previous field's table");
+            assert!(err.to_string().contains("no locals table"), "{}", err);
+            assert!(ctx.field_locals().is_none(), "cleared on error");
+
+            // 成功路径：结构结束后同样清空。
+            let node = StructNode::new_for_test(
+                py,
+                vec![("a".to_string(), u16_node()), ("b".to_string(), u16_node())],
+            )
+            .with_locals(vec![Some(table.clone()), None]);
+            let mut stream = ParseStream::new(b"\x00\x01\x00\x02");
+            let mut ctx = Context::new_root(py).expect("ctx");
+            node.parse(py, &mut stream, &mut ctx, &mut path)
+                .expect("parse");
+            assert!(ctx.field_locals().is_none(), "cleared after struct");
+
+            // LocalTable 的 GC traverse 由 Python 端动态类回收测试覆盖（类 → CompiledSchema → StructNode
+            // → LocalTable 的环必须可遍历，weakref 才会在 gc.collect() 后失效）。
+        });
+    }
+
+    /// 字段 locals 安装 guard 的清空契约：StopField 中断、build 值缺失早退、正常结束三类出口后，
+    /// Context 的字段 locals 都为 None（不会把字段 0 的表带给后续复用）。
+    #[test]
+    fn field_locals_cleared_on_stop_field_build_early_exit_and_success() {
+        use crate::compile::sites::{LocalEntry, LocalTable};
+        with_py(|py| {
+            let table: std::sync::Arc<LocalTable> = std::sync::Arc::new(LocalTable {
+                entries: vec![LocalEntry {
+                    name: pyo3::types::PyString::new_bound(py, "n").unbind(),
+                    ty: crate::constructors::spec::ExprTypeRef::Any,
+                }]
+                .into(),
+            });
+            let locals = vec![Some(table.clone()), None, None];
+
+            // parse：字段 0 有表，字段 1 StopIf(Always) 中断。
+            let node = StructNode::new(
+                py,
+                vec![
+                    rw_field(py, "a", u16_node()),
+                    stop_field(py, "stop", stop_if_always_node()),
+                    rw_field(py, "b", u16_node()),
+                ],
+                mock_cls(py),
+                false,
+                false,
+            )
+            .with_locals(locals.clone());
+            let mut stream = ParseStream::new(b"\x00\x01\x00\x02\x00\x03");
+            let mut ctx = Context::new_root(py).expect("ctx");
+            let mut path = Path::new();
+            node.parse(py, &mut stream, &mut ctx, &mut path)
+                .expect("stop field is not an error");
+            assert!(
+                ctx.field_locals().is_none(),
+                "cleared after StopField break"
+            );
+
+            // build：字段 1 从实例读值缺失 → BuildValueMissing 早退（发生在字段 0 安装表之后）。
+            let node = StructNode::new(
+                py,
+                vec![
+                    rw_field(py, "a", u16_node()),
+                    rw_field(py, "b", u16_node()),
+                    rw_field(py, "c", u16_node()),
+                ],
+                mock_cls(py),
+                false,
+                false,
+            )
+            .with_locals(locals.clone());
+            let obj = py
+                .eval_bound("type('O', (), {'a': 1})()", None, None)
+                .expect("obj");
+            let mut stream = BuildStream::new();
+            let mut ctx = Context::new_root(py).expect("ctx");
+            let err = node
+                .build(py, &obj, &mut stream, &mut ctx, &mut path)
+                .expect_err("missing attribute b");
+            assert!(
+                matches!(err, ConstructError::BuildValueMissing { .. }),
+                "{}",
+                err
+            );
+            assert!(
+                ctx.field_locals().is_none(),
+                "cleared after build early exit: {}",
+                err
+            );
+
+            // build 正常结束。
+            let obj = py
+                .eval_bound("type('O', (), {'a': 1, 'b': 2, 'c': 3})()", None, None)
+                .expect("obj");
+            let mut stream = BuildStream::new();
+            let mut ctx = Context::new_root(py).expect("ctx");
+            node.build(py, &obj, &mut stream, &mut ctx, &mut path)
+                .expect("build");
+            assert_eq!(stream.as_bytes(), &[0, 1, 0, 2, 0, 3]);
+            assert!(ctx.field_locals().is_none(), "cleared after build");
+        });
     }
 
     // ======================================================================

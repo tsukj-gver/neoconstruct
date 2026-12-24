@@ -1,5 +1,5 @@
 //! 层/职责：L5b Schema 编译（同文件含 L5a 的 `compile_schema` 入口与类声明校验）—— 描述符 → Node 执行树。
-//! 单元测试位于同目录 `tests.rs`（`#[cfg(test)] mod tests;`）；BL-08a 站点表见 `sites.rs`。
+//! 单元测试位于同目录 `tests.rs`（`#[cfg(test)] mod tests;`）；站点表见 `sites.rs`。
 //!
 //! ## 一次 FFI 穿越
 //!
@@ -230,12 +230,12 @@ pub fn compile_schema_py(
     // 4. 逐字段构建节点（FieldName 含 interned PyString）
     let expr_programs_slice: &[Option<Py<PyAny>>] = expr_programs.as_deref().unwrap_or(&[]);
     let site_programs_slice: &[Option<Py<PyAny>>] = site_programs.as_deref().unwrap_or(&[]);
-    // BL-08b-1：按站点程序（收集器 `[(consumer_desc, site_id, ops)]`）构建每字段 SiteTable；
-    // 无站点输入时回退 08a 旧扁平适配器（过渡，08c 删除）。安装到 thread_local 供 builder/helper 消费。
-    // BL-08b-1：每字段 SiteTable 在构建该字段之前填入（前序字段根 SiteType 已知 → GetInt→GetField 改写可用）。
+    // 按站点程序（收集器 `[(consumer_desc, site_id, ops)]`）构建每字段 SiteTable；
+    // 无站点输入时回退旧扁平适配器（过渡回退）。安装到 thread_local 供 builder/helper 消费。
+    // 每字段 SiteTable 在构建该字段之前填入（前序字段根 SiteType 已知 → GetInt→GetField 改写可用）。
     let _sites_guard =
         sites::FieldSitesGuard::install((0..field_names.len()).map(|_| None).collect());
-    // BL-04c：宿主字段表 guard（RAII：成功 / `?` 早退 / panic 均弹出）。
+    // 宿主字段表 guard（RAII：成功 / `?` 早退 / panic 均弹出）。
     let _host_guard = HostGuard::push(&field_names, &modes_resolved);
     let field_names_slice: &[String] = field_names.as_slice();
     let mut fields: Vec<StructField> = Vec::with_capacity(field_names.len());
@@ -280,16 +280,18 @@ pub fn compile_schema_py(
             bitwise,
         )
         .map_err(|e| with_field_context(e, name))?;
+        // 成员类型已全部回填：对本字段每个站点程序按站点要求统一重新走查一次。
+        sites::rewalk_field_sites(i).map_err(|e| with_field_context(e, name))?;
         // 值来源分类：全部由 builder 的 NodeMeta 返回（值策略单一源；expr_derived 已按该字段表达式程序回填）。
-        // 07d 起编译路径不再调用 `ValueKind::classify`。例外（Lead 批准）：`SequenceField::new_*` 仍用
-        // `classify` 推导成员值策略（nodes 生产遗留，正式归 BL-09 09b 删除）；nodes 单测亦在用。
+        // 编译路径不再调用 `ValueKind::classify`。例外：`SequenceField::new_*` 仍用
+        // `classify` 推导成员值策略（nodes 单测亦在用）。
         // StructRef（唯一非 builder 路径）按该字段表达式程序回填 expr_derived（与 pilot::finish_meta 同口径）。
         let expr_derived = expr_programs_slice.get(i).is_some_and(|p| p.is_some());
         let kind = match kind {
             ValueKind::Instance { .. } => ValueKind::Instance { expr_derived },
             other => other,
         };
-        // BL-08b-2：记录根 SiteType（Switch 字段键 Int/Object、GetLoop 改写用）。
+        // 记录根 SiteType（Switch 字段键 Int/Object、GetLoop 改写用）。
         sites::push_field_site_type(node.field_root_value_type(py));
         // FieldName::new 创建 interned PyString 缓存。
         // mode 从解析后的 modes_resolved 取。
@@ -315,13 +317,20 @@ pub fn compile_schema_py(
     let has_expressions_from_tree = fields.iter().any(|f| f.node.has_expressions());
     let has_expressions = has_expressions_from_programs || has_expressions_from_tree;
 
-    let struct_root = Node::Struct(StructNode::new(
-        py,
-        fields,
-        cls.clone().unbind(),
-        has_post_init,
-        has_expressions,
-    ));
+    // 按字段索引的 locals 表（GetLocal(i) 名字；StructNode 持有，不扩大热路径 StructField）。
+    let locals_by_field: Vec<Option<std::sync::Arc<sites::LocalTable>>> = (0..field_names.len())
+        .map(sites::field_local_table)
+        .collect();
+    let struct_root = Node::Struct(
+        StructNode::new(
+            py,
+            fields,
+            cls.clone().unbind(),
+            has_post_init,
+            has_expressions,
+        )
+        .with_locals(locals_by_field),
+    );
 
     // 6. bitwise=true 时，根 StructNode 被包入 BitwiseNode
     //    （对应 Python BitStructMixin → Bitwise(Struct(...))）。
@@ -349,7 +358,7 @@ pub fn compile_schema_py(
 ///
 /// `hasattr` 内部抛出异常时返回 [`ConstructError::Generic`]。
 fn check_has_slots(cls: &Bound<'_, PyType>) -> Result<bool, ConstructError> {
-    // BL-03a：沿 MRO 的 tp_dict 查找，不对用户类做 getattr（可能触发 __getattribute__）。
+    // 沿 MRO 的 tp_dict 查找，不对用户类做 getattr（可能触发 __getattribute__）。
     Ok(type_dict_lookup(cls, "__slots__").is_some_and(|v| !v.is_none()))
 }
 
@@ -358,18 +367,21 @@ fn check_has_slots(cls: &Bound<'_, PyType>) -> Result<bool, ConstructError> {
 /// 编译期检测，决定 StructNode.parse 是否在构造实例后调用
 /// `instance.__post_init__()`。
 fn check_has_post_init(cls: &Bound<'_, PyType>) -> bool {
-    // BL-03a：只读类型命名空间（不派发描述符 / 不触发 __getattribute__）。
+    // 只读类型命名空间（不派发描述符 / 不触发 __getattribute__）。
     type_dict_lookup(cls, "__post_init__").is_some()
 }
 
 // ---------------------------------------------------------------------------
-// BL-04c：按名消费者的编译期解析（设计 §4.1）
+// 按名消费者的编译期解析（设计 §4.1）
 // ---------------------------------------------------------------------------
 
 thread_local! {
     /// 编译期包装器局部名作用域栈（Sequence/Union/FocusedSeq 进入时 push，退出 pop）。
     /// 编译在 GIL 下单线程执行；用 thread_local 避免给 ~40 个 build_* 透传新参数。
-    static LOCALS_STACK: std::cell::RefCell<Vec<Vec<String>>> = const { std::cell::RefCell::new(Vec::new()) };
+    static LOCALS_STACK: std::cell::RefCell<Vec<Vec<LocalScopeName>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// 每层包装器作用域当前正在编译的成员序（与 LOCALS_STACK 同层同步 push/pop；usize::MAX = 尚未进入成员）。
+    static MEMBER_INDEX_STACK: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
     /// 宿主字段名 → (idx, is_wo)，`compile_schema` 入口设置。
     /// 宿主字段表栈（每层 compile 一个条目；RAII `HostGuard` push/pop，成功/Err/panic 均恢复）。
     static HOST_STACK: std::cell::RefCell<Vec<Vec<(String, bool)>>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -406,12 +418,71 @@ fn current_host_fields() -> Option<Vec<(String, bool)>> {
     HOST_STACK.with(|s| s.borrow().last().cloned())
 }
 
+/// 包装器局部作用域中的一个名字：成员序（前向引用判定：消费者只能引用成员序更小的名字）与
+/// 该成员编译完成后记录的根值类型（供表达式 `GetLocal` 做类型走查；未记录前为 None）。
+#[derive(Debug)]
+pub(crate) struct LocalScopeName {
+    pub name: String,
+    pub member_index: usize,
+    pub ty: std::cell::Cell<Option<crate::constructors::spec::ExprTypeRef>>,
+}
+
+impl LocalScopeName {
+    pub(crate) fn named(name: impl Into<String>, member_index: usize) -> Self {
+        Self {
+            name: name.into(),
+            member_index,
+            ty: std::cell::Cell::new(None),
+        }
+    }
+}
+
+/// 设置当前（最内层）成员序的 guard（Drop 恢复；无包装器作用域时为空操作）。
+pub(crate) struct MemberIndexGuard(Option<usize>);
+
+pub(crate) fn enter_member(idx: usize) -> MemberIndexGuard {
+    MemberIndexGuard(MEMBER_INDEX_STACK.with(|s| {
+        let mut stack = s.borrow_mut();
+        if stack.is_empty() {
+            None
+        } else {
+            Some(std::mem::replace(stack.last_mut().unwrap(), idx))
+        }
+    }))
+}
+
+impl Drop for MemberIndexGuard {
+    fn drop(&mut self) {
+        if let Some(prev) = self.0 {
+            MEMBER_INDEX_STACK.with(|s| {
+                if let Some(top) = s.borrow_mut().last_mut() {
+                    *top = prev;
+                }
+            });
+        }
+    }
+}
+
+/// 记录刚编译完成的成员的根值类型（顶层作用域内同名条目）。
+pub(crate) fn record_member_type(name: &str, ty: crate::constructors::spec::ExprTypeRef) {
+    LOCALS_STACK.with(|s| {
+        if let Some(top) = s.borrow().last() {
+            for e in top.iter() {
+                if e.name == name {
+                    e.ty.set(Some(ty));
+                }
+            }
+        }
+    });
+}
+
 /// 进入包装器局部作用域（RAII guard，Drop pop）。
 struct LocalsGuard;
 
 impl LocalsGuard {
-    fn push(names: Vec<String>) -> Self {
+    fn push(names: Vec<LocalScopeName>) -> Self {
         LOCALS_STACK.with(|s| s.borrow_mut().push(names));
+        MEMBER_INDEX_STACK.with(|s| s.borrow_mut().push(usize::MAX));
         LocalsGuard
     }
 }
@@ -421,17 +492,20 @@ impl Drop for LocalsGuard {
         LOCALS_STACK.with(|s| {
             s.borrow_mut().pop();
         });
+        MEMBER_INDEX_STACK.with(|s| {
+            s.borrow_mut().pop();
+        });
     }
 }
-/// 收集包装器局部名（BL-04c locals）：`Renamed(name, subcon)`（`struct.renamed`）成员的 name，
+/// 收集包装器局部名（wrapper-local）：`Renamed(name, subcon)`（`struct.renamed`）成员的 name，
 /// 以及**已注册构造器**（内部描述符，按 `__constructor_id__` 判定）自带的 `name` 属性。
 ///
-/// BL-07d：不再按类型名 `"Renamed"` / `__module__` 元数据判定。`getattr("name")` 只对
+/// 不再按类型名 `"Renamed"` / `__module__` 元数据判定。`getattr("name")` 只对
 /// `struct.renamed` 或 MRO 中**未定义 `__getattr__`** 的已注册构造器执行（避免触发用户子类的
 /// `__getattr__` 副作用）；仅接受精确 str（C 级 to_cow）。
-fn collect_local_names(subcons: &Bound<'_, pyo3::types::PyList>) -> Vec<String> {
+fn collect_local_names(subcons: &Bound<'_, pyo3::types::PyList>) -> Vec<LocalScopeName> {
     let mut names = Vec::new();
-    for sub in subcons.iter() {
+    for (member_index, sub) in subcons.iter().enumerate() {
         let ty = sub.get_type();
         let id = crate::constructors::id_of_type(&ty);
         let is_renamed = id.as_deref() == Some(STRUCT_RENAMED_ID);
@@ -445,7 +519,10 @@ fn collect_local_names(subcons: &Bound<'_, pyo3::types::PyList>) -> Vec<String> 
         }
         if let Ok(name_obj) = sub.getattr("name") {
             if let Ok(s) = name_obj.downcast::<pyo3::types::PyString>() {
-                names.push(s.to_cow().map(|c| c.to_string()).unwrap_or_default());
+                names.push(LocalScopeName::named(
+                    s.to_cow().map(|c| c.to_string()).unwrap_or_default(),
+                    member_index,
+                ));
             }
         }
     }
@@ -485,8 +562,8 @@ fn compile_child_meta_from_compiler(
     )
 }
 
-/// BL-07b：`ConstructorId` 分派——类型 MRO 读 `__constructor_id__` → `lookup_with(overlay)` →
-/// builder。仅已迁移族（注册表条目）命中；其余族返回 `None` 继续走旧路径。
+/// `ConstructorId` 分派——类型 MRO 读 `__constructor_id__` → `lookup_with(overlay)` →
+/// builder。注册表未登记的族返回 `None` 继续走旧路径。
 /// 返回 `(node, Some(meta.value))`；`expr_derived` 由编译器按站点程序回填（设计 §2.2）。
 fn build_node_by_constructor_id(
     py: Python<'_>,
@@ -540,7 +617,7 @@ fn build_node_by_constructor_id(
     Ok(Some((built.node, built.meta.value)))
 }
 
-/// 带值策略的节点构建：已迁移族直接用 builder 返回的 `ValueKind`（值策略单一源），
+/// 带值策略的节点构建：注册表族直接用 builder 返回的 `ValueKind`（值策略单一源），
 /// 非 builder 路径（StructRef 窄例外）由调用方按字段表达式程序回填 `expr_derived`。
 fn build_node_with_meta(
     py: Python<'_>,
@@ -558,9 +635,9 @@ fn build_node_with_meta(
     build_node_struct_ref_or_unknown(py, desc, field_index)
 }
 
-/// 唯一的非 ConstructorId 路径（07d 收口）：StructMixin **类引用**窄例外 → `Node::StructRef`；
+/// 唯一的非 ConstructorId 路径：StructMixin **类引用**窄例外 → `Node::StructRef`；
 /// 其余一律 CompilationError（未知描述符）。旧类名臂 / extract / Adapter duck typing 均已删除
-///（无 `__constructor_id__` 的 `_decode`/`_encode` 对象不再被接受——BL-07d 兼容变化，见 tests）。
+///（无 `__constructor_id__` 的 `_decode`/`_encode` 对象不被接受，见 tests）。
 /// StructRef 的值策略为 `Instance{expr_derived}`（由调用方按字段表达式程序回填）。
 fn build_node_struct_ref_or_unknown(
     py: Python<'_>,
@@ -817,11 +894,11 @@ pub(crate) fn build_padded_string_node(
             });
         }
         BytesLength::Const(n as usize)
-    } else if let Some(program) = sites::current_site_program(desc, "length") {
-        // BL-08b-1：按站点程序（消费描述符身份 + site_id）直取。
+    } else if let Some(program) = sites::current_site_program(desc, "length")? {
+        // 按站点程序（消费描述符身份 + site_id）直取。
         BytesLength::Expr(program)
     } else {
-        // 旧路径（08c 删除）：从 expr_programs[field_index]["length"] 取 ExprOp 列表。
+        // 旧扁平回退：从 expr_programs[field_index]["length"] 取 ExprOp 列表。
         let field_exprs = expr_programs
             .get(field_index)
             .and_then(Option::as_ref)
@@ -1130,8 +1207,8 @@ fn classify_condfunc(
             StopIfCondition::Never
         });
     }
-    // BL-08b-1：按站点程序直取（消费描述符身份 + site_id）。
-    if let Some(prog) = sites::current_site_program(desc, param_name) {
+    // 按站点程序直取（消费描述符身份 + site_id）。
+    if let Some(prog) = sites::current_site_program(desc, param_name)? {
         return Ok(StopIfCondition::Expr(prog));
     }
 
@@ -1246,7 +1323,7 @@ fn ty_of(m: &Bound<'_, pyo3::types::PyModule>, name: &str) -> PyResult<Py<PyType
     Ok(m.getattr(name)?.downcast_into::<PyType>()?.unbind()) // boundary-allow(R-a): 包内模块属性（非用户对象）按名取类型对象，调用方为 _FieldDescriptor/_ExprRef 身份比较（同 structmixin_bases）
 }
 
-/// BL-08b-2：keyfunc 是否为字段引用——**真实类型身份**比较（`neoconstruct._mixin._FieldDescriptor` /
+/// keyfunc 是否为字段引用——**真实类型身份**比较（`neoconstruct._mixin._FieldDescriptor` /
 /// `_ExprRef` 类型对象经 GILOnceCell 惰性导入缓存；不按名字/模块字符串、不读实例属性、不猜字段存在性）。
 pub(crate) fn is_field_ref_like(obj: &Bound<'_, PyAny>) -> bool {
     use pyo3::sync::GILOnceCell;
@@ -1269,7 +1346,7 @@ pub(crate) fn is_field_ref_like(obj: &Bound<'_, PyAny>) -> bool {
     ty.is(pair.0.bind(py)) || ty.is(pair.1.bind(py))
 }
 
-/// BL-08b-2 §2.5：字段键程序 → `IntExpr`（Int/Bool 字段）或 `Object`（Bytes/Object 字段：单 `GetInt(idx)`
+/// 字段键程序 → `IntExpr`（Int/Bool 字段）或 `Object`（Bytes/Object 字段：单 `GetInt(idx)`
 /// 改写为 `GetField(idx)`，对象读取）。算术组合（如 `typ + 1`）只能产生 Int；对象字段参与算术由 L5b 拒绝。
 pub(crate) fn field_key_switch_key(prog: ExprProgram) -> SwitchKey {
     if prog.has_object_ops() {
@@ -1315,11 +1392,11 @@ pub(crate) fn build_switch_node(
     } else if let Ok(k) = compile_int(&key_obj) {
         SwitchKey::ConstInt(k)
     } else if is_field_ref_like(&key_obj) {
-        // BL-08b-2 §2.5：字段键（_FieldDescriptor/_ExprRef 按**类型**识别，不按字段存在性猜）。
-        let prog = if let Some(prog) = sites::current_site_program(desc, "key") {
+        // 字段键（_FieldDescriptor/_ExprRef 按**类型**识别，不按字段存在性猜）。
+        let prog = if let Some(prog) = sites::current_site_program(desc, "key")? {
             prog
         } else {
-            // 旧路径（08c 删除）：从 expr_programs[field_index] 取 "key"
+            // 旧扁平回退：从 expr_programs[field_index] 取 "key"
             let field_exprs = expr_programs.get(field_index).and_then(Option::as_ref);
             let field_exprs_dict = field_exprs
                 .ok_or_else(|| ConstructError::Compilation {
@@ -1365,7 +1442,7 @@ pub(crate) fn build_switch_node(
             ),
         });
     } else {
-        // BL-08b-2 §2.5：精确 str/bytes、Enum 成员、其它非 callable 常量 → ConstObj（对象身份保留）。
+        // 精确 str/bytes、Enum 成员、其它非 callable 常量 → ConstObj（对象身份保留）。
         SwitchKey::ConstObj(key_obj.clone().unbind())
     };
 
@@ -1484,12 +1561,14 @@ pub(crate) fn build_focused_seq_node(
 
     let mut fields: Vec<FocusedSeqField> = Vec::new();
     let mut focus_idx: Option<usize> = None;
-    // BL-04c：focus 名与 Renamed 成员名均为包装器局部名。
-    let mut focus_locals = vec![focus_name.clone()];
-    focus_locals.extend(collect_local_names(subcons_list));
+    // focus 名与 Renamed 成员名均为包装器局部名。
+    let mut focus_locals = collect_local_names(subcons_list);
+    if !focus_locals.iter().any(|e| e.name == focus_name) {
+        focus_locals.push(LocalScopeName::named(focus_name.clone(), 0));
+    }
     let _locals_guard = LocalsGuard::push(focus_locals);
-
-    for sub_desc_bound in subcons_list.iter() {
+    for (member_index, sub_desc_bound) in subcons_list.iter().enumerate() {
+        let _member_guard = enter_member(member_index);
         // Renamed 包装：含 name + subcon；匿名 subcon：无 name。
         let name_opt: Option<String> = if sub_desc_bound.hasattr("name").unwrap_or(false) {
             let name_obj =
@@ -1533,6 +1612,9 @@ pub(crate) fn build_focused_seq_node(
             false,
         )?;
 
+        if let Some(n) = &name_opt {
+            record_member_type(n, node.site_type(py));
+        }
         // 检查 focus_name 匹配
         if let Some(ref n) = name_opt {
             if n == &focus_name && focus_idx.is_none() {
@@ -1607,8 +1689,8 @@ pub(crate) fn build_rebuild_node(
         false,
     )?;
 
-    // BL-08b-1：按站点程序直取（消费描述符身份 + site_id）。
-    if let Some(func) = sites::current_site_program(desc, "func") {
+    // 按站点程序直取（消费描述符身份 + site_id）。
+    if let Some(func) = sites::current_site_program(desc, "func")? {
         return Ok(RebuildNode::new(inner_node, func));
     }
     // 2. 从 expr_programs[field_index]["func"] 取 ExprOp 列表。
@@ -1693,7 +1775,7 @@ pub(crate) fn build_adapter_callback_node(
     // 2. 取 _decode / _encode bound method（含 self）。
     //    AdapterDescriptor 应是用户 Adapter 子类的实例（或包装），其 _decode/_encode
     //    是 bound method（Python descriptor 协议自动绑定 self）。
-    // BL-03a：Adapter 是 A 类显式回调；取 bound method 经 L7 ① call_user（AttributeRead）：
+    // Adapter 是 A 类显式回调；取 bound method 经 L7 ① call_user（AttributeRead）：
     // 用户 __getattribute__ 抛出的异常按 Host / Control / User 分类传播，不吞。
     let decode = call_user_with(
         py,
@@ -1771,15 +1853,14 @@ pub(crate) fn build_seek_or_pointer_offset(
             ),
         })?;
 
-    // 尝试 extract 为 i64（常量路径）。失败表示是表达式。
+    // 尝试 extract 为 i64（常量路径）。失败表示是表达式：优先取站点程序（其编译期校验错误
+    // 必须传播，不得被 guard 吞掉后退回旧路径）。
+    let site_program = sites::current_site_program(desc, param_name)?;
     match compile_int(&value_obj) {
         Ok(n) => Ok((Some(n), None)),
-        Err(_) if sites::current_site_program(desc, param_name).is_some() => {
-            // BL-08b-1：按站点程序直取（消费描述符身份 + site_id）。
-            Ok((None, sites::current_site_program(desc, param_name)))
-        }
+        Err(_) if site_program.is_some() => Ok((None, site_program)),
         Err(_) => {
-            // 旧路径（08c 删除）：从 expr_programs[field_index][param_name] 取
+            // 旧扁平回退：从 expr_programs[field_index][param_name] 取
             let field_exprs = expr_programs
                 .get(field_index)
                 .and_then(Option::as_ref)
@@ -1918,10 +1999,33 @@ fn resolve_context_name(
         s.borrow()
             .iter()
             .enumerate()
-            .filter(|(_, names)| names.iter().any(|n| n == name))
+            .filter(|(_, names)| names.iter().any(|n| n.name == name))
             .map(|(level, _)| level)
             .collect()
     });
+    // 同层只可引用前序成员：名字所在成员序 ≥ 当前编译中的消费者成员序 → 前向引用。
+    // 同层只可引用前序成员：名字**声明层**的成员序 ≥ 该层当前正在编译的消费者成员序 → 前向引用。
+    // 按层比较（嵌套包装器各有自己的成员序），外层已声明成员对内层可见。
+    let forward = LOCALS_STACK.with(|s| {
+        let stack = s.borrow();
+        let consumer = MEMBER_INDEX_STACK.with(|m| m.borrow().clone());
+        stack
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(level, names)| {
+                let n = names.iter().find(|n| n.name == name)?;
+                let c = consumer.get(level).copied()?;
+                Some((n.member_index, c))
+            })
+            .filter(|(declared, c)| *declared >= *c)
+    });
+    if let Some((m, c)) = forward {
+        return Err(compile_err(format!(
+            "forward local reference '{}': wrapper member index {} is not declared before the consumer (member index {})",
+            name, m, c
+        )));
+    }
     if host.is_some() && !local_hits.is_empty() {
         return Err(compile_err(format!(
             "ambiguous context reference '{}': struct field and wrapper-local name",
@@ -1961,6 +2065,36 @@ fn resolve_context_name(
     )))
 }
 
+/// 表达式 `GetLocal(name)` 的可见性校验——与按名消费者 `resolve_context_name` 同规则
+/// （宿主字段与局部名同名 → 歧义；不可见 → unresolved；解析到宿主字段也拒绝：Python 收集器只对
+/// 非宿主字段的命名引用发射 getlocal，到这里说明作用域不一致）。
+pub(crate) fn resolve_local_name(
+    name: &str,
+    consumer_index: usize,
+) -> Result<crate::constructors::spec::ExprTypeRef, ConstructError> {
+    Python::with_gil(|py| -> Result<_, ConstructError> {
+        match resolve_context_name(py, name, consumer_index)? {
+            crate::expr::ResolvedRef::Local(_) => {
+                let ty = LOCALS_STACK.with(|s| {
+                    s.borrow()
+                        .iter()
+                        .rev()
+                        .flat_map(|names| names.iter())
+                        .find(|n| n.name == name)
+                        .and_then(|n| n.ty.get())
+                });
+                Ok(ty.unwrap_or(crate::constructors::spec::ExprTypeRef::Any))
+            }
+            crate::expr::ResolvedRef::Frame(_) => Err(ConstructError::Compilation {
+                message: format!(
+                    "local-name reference '{}' resolves to a struct field; use the field reference directly",
+                    name
+                ),
+            }),
+        }
+    })
+}
+
 /// 真实 `StructMixin` / `BitStructMixin` 类型对象（惰性导入 `neoconstruct._mixin`，GILOnceCell 缓存）。
 ///
 /// `compile_schema` 只在 Python 包已加载后被调用（`#[pymodule]` 入口），故导入不会形成循环；
@@ -1988,7 +2122,7 @@ fn structmixin_bases(py: Python<'_>) -> Option<(Bound<'_, PyType>, Bound<'_, PyT
     Some((s.bind(py).clone(), b.bind(py).clone()))
 }
 
-/// 【07d 窄例外·保留】StructMixin **类引用**识别：PyType 的 MRO 中含真实 `StructMixin` /
+/// StructMixin **类引用**识别（窄例外）：PyType 的 MRO 中含真实 `StructMixin` /
 /// `BitStructMixin` 类型对象（**类型身份比较**，不按类名/`__module__`/`_construct_compiled` 属性——
 /// 那些 spoof 一个 `__name__`/`__module__` 即可伪造）。
 fn is_structmixin_subclass(cls: &Bound<'_, PyType>) -> bool {
@@ -2104,11 +2238,11 @@ pub(crate) fn build_default_node(
         false,
     )?;
 
-    // BL-08b-1：按站点程序直取（消费描述符身份 + site_id）。
-    if let Some(value_program) = sites::current_site_program(desc, "value") {
+    // 按站点程序直取（消费描述符身份 + site_id）。
+    if let Some(value_program) = sites::current_site_program(desc, "value")? {
         return Ok(DefaultNode::new(inner_node, value_program));
     }
-    // 2. 旧路径（08c 删除）：从 expr_programs[field_index]["value"] 取 ExprOp 列表。
+    // 2. 旧扁平回退：从 expr_programs[field_index]["value"] 取 ExprOp 列表。
     //    Python 层在 _extract_and_compile_exprs 时已把 int 常量也编译为单条 Const ExprProgram。
     let field_exprs = expr_programs
         .get(field_index)
@@ -2158,11 +2292,11 @@ pub(crate) fn build_check_node(
     field_index: usize,
     expr_programs: &[Option<Py<PyAny>>],
 ) -> Result<CheckNode, ConstructError> {
-    // BL-08b-1：按站点程序直取（消费描述符身份 + site_id）。
-    if let Some(func) = sites::current_site_program(desc, "func") {
+    // 按站点程序直取（消费描述符身份 + site_id）。
+    if let Some(func) = sites::current_site_program(desc, "func")? {
         return Ok(CheckNode::new(func));
     }
-    // 旧路径（08c 删除）：从 expr_programs[field_index]["func"] 取（与 ComputedDescriptor 同模式）。
+    // 旧扁平回退：从 expr_programs[field_index]["func"] 取（与 ComputedDescriptor 同模式）。
     let field_exprs = expr_programs
         .get(field_index)
         .and_then(Option::as_ref)
@@ -2295,6 +2429,7 @@ pub(crate) fn build_aligned_node(
                 e, field_index
             ),
         })?;
+    let modulus_site = sites::current_site_program(desc, "modulus")?;
     let modulus_program: ExprProgram = match compile_int(&modulus_obj) {
         Ok(n) => {
             // modulus < 2 编译期拒绝（PaddingError 等价）。
@@ -2309,12 +2444,10 @@ pub(crate) fn build_aligned_node(
             // 常量包装为 Const ExprProgram（运行期 eval ~5ns）。
             ExprProgram::new(vec![ExprOp::Const(n)])
         }
-        Err(_) if sites::current_site_program(desc, "modulus").is_some() => {
-            // BL-08b-1：按站点程序直取（消费描述符身份 + site_id）。
-            sites::current_site_program(desc, "modulus").unwrap()
-        }
+        // 表达式：站点程序优先（编译期校验错误经 `?` 传播，不被 guard 吞掉）。
+        Err(_) if modulus_site.is_some() => modulus_site.unwrap(),
         Err(_) => {
-            // 旧路径（08c 删除）：从 expr_programs[field_index]["modulus"] 取
+            // 旧扁平回退：从 expr_programs[field_index]["modulus"] 取
             let field_exprs = expr_programs
                 .get(field_index)
                 .and_then(Option::as_ref)
@@ -2579,14 +2712,14 @@ pub(crate) fn build_checksum_node(
     let end_is_some = end_attr.as_ref().map(|v| !v.is_none()).unwrap_or(false);
     let has_stream_range = start_is_some && end_is_some;
     let bytes_source: BytesSource = if has_stream_range {
-        // BL-08b-1：按站点程序直取（消费描述符身份 + site_id）。
+        // 按站点程序直取（消费描述符身份 + site_id）。
         if let (Some(start), Some(end)) = (
-            sites::current_site_program(desc, "start"),
-            sites::current_site_program(desc, "end"),
+            sites::current_site_program(desc, "start")?,
+            sites::current_site_program(desc, "end")?,
         ) {
             BytesSource::StreamRange { start, end }
         } else {
-            // 旧路径（08c 删除）：从 expr_programs 取 start/end
+            // 旧扁平回退：从 expr_programs 取 start/end
             let field_exprs = expr_programs
                 .get(field_index)
                 .and_then(Option::as_ref)
@@ -2958,9 +3091,10 @@ pub(crate) fn build_union_node(
     let mut name_to_index: std::collections::HashMap<String, usize> =
         std::collections::HashMap::new();
     let mut has_expressions = false;
-    // BL-04c：成员名为包装器局部名，进入作用域（候选/分支内按名消费者可见）。
+    // 成员名为包装器局部名，进入作用域（候选/分支内按名消费者可见）。
     let _locals_guard = LocalsGuard::push(collect_local_names(subcons_list));
     for (idx, sub_desc) in subcons_list.iter().enumerate() {
+        let _member_guard = enter_member(idx);
         // 检测 Renamed 包装（type name == "Renamed"，有 name + subcon 属性）。
         let (name_opt, inner_desc) = if sub_desc
             .get_type()
@@ -2995,6 +3129,9 @@ pub(crate) fn build_union_node(
             field_names,
             false,
         )?;
+        if let Some(name) = &name_opt {
+            record_member_type(name.rust_name(), node.site_type(py));
+        }
         if node.has_expressions() {
             has_expressions = true;
         }
@@ -3064,9 +3201,10 @@ pub(crate) fn build_sequence_node(
 
     let mut fields: Vec<SequenceField> = Vec::with_capacity(subcons_list.len());
     let mut has_expressions = false;
-    // BL-04c：成员名为包装器局部名（Renamed）。
+    // 成员名为包装器局部名（Renamed）。
     let _locals_guard = LocalsGuard::push(collect_local_names(subcons_list));
-    for sub_desc in subcons_list.iter() {
+    for (member_index, sub_desc) in subcons_list.iter().enumerate() {
+        let _member_guard = enter_member(member_index);
         let (name_opt, inner_desc, kind) = if sub_desc
             .get_type()
             .name()
@@ -3099,6 +3237,9 @@ pub(crate) fn build_sequence_node(
             field_names,
             false,
         )?;
+        if let Some(name) = &name_opt {
+            record_member_type(name.rust_name(), node.site_type(py));
+        }
         if node.has_expressions() {
             has_expressions = true;
         }
@@ -3327,11 +3468,11 @@ fn compile_int_or_expr_program(
         })?;
     if let Ok(v) = compile_int(&val_obj) {
         Ok(ExprProgram::new(vec![ExprOp::Const(v)]))
-    } else if let Some(prog) = sites::current_site_program(desc, attr) {
-        // BL-08b-1：按站点程序直取（消费描述符身份 + site_id）。
+    } else if let Some(prog) = sites::current_site_program(desc, attr)? {
+        // 按站点程序直取（消费描述符身份 + site_id）。
         Ok(prog)
     } else {
-        // 旧路径（08c 删除）：从 expr_programs[field_index][attr] 取
+        // 旧扁平回退：从 expr_programs[field_index][attr] 取
         let field_exprs = expr_programs
             .get(field_index)
             .and_then(Option::as_ref)
@@ -3353,11 +3494,11 @@ fn compile_expr_program_from_desc(
     field_index: usize,
     expr_programs: &[Option<Py<PyAny>>],
 ) -> Result<ExprProgram, ConstructError> {
-    // BL-08b-1：按站点程序直取（消费描述符身份 + site_id；ProcessXor 的 pad 站点 site_id="pad"）。
-    if let Some(prog) = sites::current_site_program(desc, key) {
+    // 按站点程序直取（消费描述符身份 + site_id；ProcessXor 的 pad 站点 site_id="pad"）。
+    if let Some(prog) = sites::current_site_program(desc, key)? {
         return Ok(prog);
     }
-    // 旧路径（08c 删除）。
+    // 旧扁平回退。
     let field_exprs = expr_programs
         .get(field_index)
         .and_then(Option::as_ref)
@@ -3478,7 +3619,7 @@ mod host_scope_tests {
                 Ok(crate::expr::ResolvedRef::Frame(0))
             ));
             // 内层 locals 与 host 独立：内层 push 的 locals 不影响 host 表。
-            let _lg = LocalsGuard::push(vec!["l".to_string()]);
+            let _lg = LocalsGuard::push(vec![LocalScopeName::named("l", 0)]);
             assert!(matches!(
                 resolve_context_name(py, "l", 0),
                 Ok(crate::expr::ResolvedRef::Local(_))

@@ -8,7 +8,7 @@ import pytest
 
 from typing import Any
 
-from neoconstruct import Byte, Bytes, CompilationError, Element, Index, Int16ub, Int32ub, RepeatUntil, StructMixin, Switch, field, rfield
+from neoconstruct import Aligned, Array, Byte, Bytes, CompilationError, Default, Element, If, Index, Int8ub, Int16ub, Int32ub, Peek, Pointer, Probe, Renamed, RepeatUntil, Seek, Sequence, StructMixin, Switch, field, rfield
 
 
 def _right_nested(k):
@@ -60,7 +60,7 @@ def test_legacy_same_param_static_plus_expr_still_compiles():
 
 
 # ---------------------------------------------------------------------------
-# BL-08b-1：收集器按站点输出（site_programs）；同名双站点；六类 wrapper 共享站点（AC-EXPR-03/15）
+# 收集器按站点输出（site_programs）；同名双站点；六类 wrapper 共享站点（AC-EXPR-03/15）
 # ---------------------------------------------------------------------------
 
 
@@ -127,7 +127,7 @@ def test_six_wrappers_share_field_sites_for_inner_expr():
 
 
 # ---------------------------------------------------------------------------
-# BL-08b-1 复审修复：Aligned 站点 / 站点表栈式重入 / 同实例复用
+# Aligned 站点 / 站点表栈式重入 / 同实例复用
 # ---------------------------------------------------------------------------
 
 
@@ -201,7 +201,7 @@ def test_same_bytes_instance_reused_in_two_sites():
 
 
 # ---------------------------------------------------------------------------
-# BL-08b-2：Switch 对象键 / ConstObj / 对象栈运行期（GetField/ToBool/GetLocal eval）
+# Switch 对象键 / ConstObj / 对象栈运行期（GetField/ToBool/GetLocal eval）
 # 兼容变化登记：Switch case key 保留原始对象身份（Enum 成员不再折叠为 .value）；非精确键比较经 L7。
 # ---------------------------------------------------------------------------
 
@@ -346,7 +346,7 @@ def test_switch_constobj_class_is_gc_reclaimable():
 
 
 # ---------------------------------------------------------------------------
-# BL-08b-2：GetLoop 编译期改写（§2.4）——公开语法 Element()/Index() 不变；terminator 由 Python 发射
+# GetLoop 编译期改写——公开语法 Element()/Index() 不变；terminator 由 Python 发射
 # `("getloop", 1|0)`，Rust L5b 按 LoopScope 绑定改写为 GetInt/GetField（不进运行期程序）。
 # ---------------------------------------------------------------------------
 
@@ -418,7 +418,7 @@ def test_nested_repeat_until_double_binding_rejected_and_sequential_loops_work()
 
 
 # ---------------------------------------------------------------------------
-# BL-08b-2 复审修复：py_eq 不折叠 / 同字段多 RU 自身绑定 / RawCopy·Hex 字段值类型 Object
+# py_eq 不折叠 / 同字段多 RepeatUntil 自身绑定 / RawCopy·Hex 字段值类型 Object
 # ---------------------------------------------------------------------------
 
 
@@ -539,3 +539,255 @@ def test_switch_bool_key_miss_goes_to_default():
         v: object = field(Switch(True, {False: Int16ub}, default=Int32ub))
 
     assert P.parse(b"\x00\x00\x00\x05").v == 5  # 1 != False → default
+
+
+# ---------------------------------------------------------------------------
+# 局部名表达式（GetLocal owner/emit/值语义）
+# 公开语义：**已命名**（经 __set_name__）但不是本 Struct 字段的 `field()` 引用 = 包装器局部名引用
+# （Renamed/Sequence/Union/FocusedSeq 成员名），Python 发射 ("getlocal", name)，Rust L5b 把名字归一化为
+# 字段级 LocalTable 下标，并在消费者所在作用域按按名消费者（resolve_context_name）同一规则校验可见性与前向；
+# 运行期 GetLocal(i) 经 ctx locals 栈读值（与 Probe.into/Checksum.bytesfunc 同一路径）。
+# ---------------------------------------------------------------------------
+
+
+class _Refs:
+    """局部名引用的命名空间（非 Struct）：field() 经 __set_name__ 获得名字。"""
+
+    n: "int" = field(Int8ub)
+    m: "int" = field(Int8ub)
+    tag: "int" = field(Int8ub)
+    b: "bytes" = field(Bytes(2))
+    o: "object" = field(Peek(Int8ub))
+    x: "int" = field(Int8ub)
+
+
+def test_getlocal_emitted_for_named_non_field_reference():
+    from neoconstruct._mixin import _compile_expressions
+
+    @__import__("dataclasses").dataclass
+    class P(StructMixin):
+        s: object = field(Sequence(Renamed("n", Int8ub), Bytes(_Refs.n)))
+
+    idx = {id(d): i for i, (_, d) in enumerate(P._cached_descriptors)}
+    _flat, sites = _compile_expressions(P._cached_descriptors, idx)
+    (consumer, site_id, ops), = sites[0]
+    assert ops == [("getlocal", "n")]
+
+
+def test_local_name_expression_reads_value_in_sequence():
+    @__import__("dataclasses").dataclass
+    class P(StructMixin):
+        s: object = field(Sequence(Renamed("n", Int8ub), Bytes(_Refs.n)))
+
+    p = P.parse(b"\x03abc")
+    assert list(p.s) == [3, b"abc"]
+    assert p.build() == b"\x03abc"
+
+    @__import__("dataclasses").dataclass
+    class S(StructMixin):
+        s: object = field(Sequence(Renamed("tag", Int8ub), Renamed("v", Switch(_Refs.tag, {7: Byte, 9: Int16ub}))))
+
+    assert list(S.parse(bytes([9, 0, 5])).s) == [9, 5]
+    assert list(S.parse(bytes([7, 5])).s) == [7, 5]
+    assert S.parse(bytes([9, 0, 5])).build() == bytes([9, 0, 5])
+
+
+def test_local_name_visibility_rules_match_probe_into():
+    # 宿主字段与局部名同名 → 歧义（编译期）。
+    with pytest.raises(CompilationError, match="ambiguous context reference 'n'"):
+
+        @__import__("dataclasses").dataclass
+        class Amb(StructMixin):
+            n: int = field(Int8ub)
+            s: object = field(Sequence(Renamed("n", Int8ub), Bytes(_Refs.n)))
+
+    # 名字不在任何可见包装器作用域 → unresolved（编译期）。
+    with pytest.raises(CompilationError, match="unresolved context reference 'x'"):
+
+        @__import__("dataclasses").dataclass
+        class Un(StructMixin):
+            s: object = field(Sequence(Renamed("q", Int8ub), Bytes(_Refs.x)))
+
+    # 未命名引用仍为未知字段（不隐式当作局部名）。
+    with pytest.raises(CompilationError, match="字段引用未找到"):
+
+        @__import__("dataclasses").dataclass
+        class NoName(StructMixin):
+            s: object = field(Sequence(Renamed("q", Int8ub), Bytes(field(Int8ub))))
+
+
+def test_forward_local_reference_rejected_at_class_definition():
+    # 同层只可引用前序成员：成员序 >= 消费者 → 类定义期拒绝（parse 不再是首个失败点）。
+    with pytest.raises(CompilationError, match="forward local reference 'm'"):
+
+        @__import__("dataclasses").dataclass
+        class F(StructMixin):
+            s: object = field(Sequence(Bytes(_Refs.m), Renamed("m", Int8ub)))
+
+    # 嵌套两层：内层 Sequence 有自己的作用域，内层前向同样拒绝。
+    with pytest.raises(CompilationError, match="forward local reference 'm'"):
+
+        @__import__("dataclasses").dataclass
+        class N(StructMixin):
+            s: object = field(Sequence(Renamed("a", Int8ub), Sequence(Bytes(_Refs.m), Renamed("m", Int8ub))))
+
+    # 外层前序成员对内层可见（嵌套作用域链）。
+    @__import__("dataclasses").dataclass
+    class Ok(StructMixin):
+        s: object = field(Sequence(Renamed("n", Int8ub), Sequence(Renamed("m", Int8ub), Bytes(_Refs.n * 0 + _Refs.m))))
+
+    assert list(Ok.parse(bytes([1, 2]) + b"ab").s) == [1, [2, b"ab"]]
+
+
+def test_probe_into_follows_the_same_forward_rule():
+    # 按名消费者（Probe.into）与表达式局部名同规则：前向 → 编译期拒绝；前序 → 正常。
+    with pytest.raises(CompilationError, match="forward local reference 'm'"):
+
+        @__import__("dataclasses").dataclass
+        class F(StructMixin):
+            s: object = field(Sequence(Probe(into="m"), Renamed("m", Int8ub)))
+
+    @__import__("dataclasses").dataclass
+    class Ok(StructMixin):
+        s: object = field(Sequence(Renamed("m", Int8ub), Probe(into="m")))
+
+    assert list(Ok.parse(bytes([3, 5])).s)[0] == 3
+
+
+def test_local_name_type_comes_from_member_root_node():
+    # 局部值类型 = 成员根类型：Bytes 局部用于 Int 站点 / 参与算术 → 类定义期拒绝。
+    with pytest.raises(CompilationError, match="site expects Int but program yields Bytes"):
+
+        @__import__("dataclasses").dataclass
+        class B(StructMixin):
+            s: object = field(Sequence(Renamed("b", Bytes(2)), Bytes(_Refs.b)))
+
+    with pytest.raises(CompilationError, match="object value cannot participate in arithmetic: Bytes"):
+
+        @__import__("dataclasses").dataclass
+        class A(StructMixin):
+            s: object = field(Sequence(Renamed("b", Bytes(2)), Bytes(_Refs.b + 1)))
+
+    # Int 局部：算术通过并读真实值；Bytes 局部：Any 站点（Switch 键）按值匹配。
+    @__import__("dataclasses").dataclass
+    class I(StructMixin):
+        s: object = field(Sequence(Renamed("n", Int8ub), Bytes(_Refs.n * 2 + 1)))
+
+    assert list(I.parse(b"\x02abcde").s) == [2, b"abcde"]
+
+    @__import__("dataclasses").dataclass
+    class K(StructMixin):
+        s: object = field(Sequence(Renamed("b", Bytes(2)), Renamed("v", Switch(_Refs.b, {b"xy": Byte, b"zz": Int16ub}))))
+
+    assert list(K.parse(b"xy\x05").s) == [b"xy", 5]
+    assert list(K.parse(b"zz\x00\x06").s) == [b"zz", 6]
+
+
+def test_nested_struct_is_isolated_from_outer_local_names():
+    # 内层 Struct 的表达式环境独立：其定义期就解析自己的引用，外层包装器局部名 'n' 不可见 → unresolved。
+    with pytest.raises(CompilationError, match="unresolved context reference 'n'"):
+
+        @__import__("dataclasses").dataclass
+        class Inner(StructMixin):
+            v: bytes = field(Bytes(_Refs.n))
+
+
+def test_aligned_and_seek_propagate_local_name_compile_errors():
+    # 站点程序的编译期错误必须原样传播，不得被"是否有站点程序"的 guard 吞掉后退回旧路径。
+    with pytest.raises(CompilationError, match="unresolved context reference 'x'"):
+
+        @__import__("dataclasses").dataclass
+        class A(StructMixin):
+            a: object = field(Sequence(Renamed("n", Int8ub), Aligned(_Refs.x, Byte)))
+
+    with pytest.raises(CompilationError, match="unresolved context reference 'x'"):
+
+        @__import__("dataclasses").dataclass
+        class S(StructMixin):
+            a: object = field(Sequence(Renamed("n", Int8ub), Seek(_Refs.x)))
+
+
+def test_bytes_local_rejected_at_every_int_site_and_in_arithmetic():
+    """Bytes 局部用于任何 Int 站点或参与算术都在类定义期拒绝（与宿主 bytes 字段同口径）。"""
+    from neoconstruct import Array, ProcessRotateLeft
+
+    def rejects(consumer_factory):
+        with pytest.raises(CompilationError) as info:
+
+            @__import__("dataclasses").dataclass
+            class L(StructMixin):
+                s: object = field(Sequence(Renamed("tag", Bytes(1)), consumer_factory()))
+
+        msg = str(info.value)
+        assert "site expects Int but program yields Bytes" in msg or "cannot participate in arithmetic" in msg, msg
+
+    rejects(lambda: Array(_Refs.tag, Int8ub))
+    rejects(lambda: Seek(_Refs.tag, 1))
+    rejects(lambda: Pointer(_Refs.tag, Bytes(1)))
+    rejects(lambda: Aligned(_Refs.tag, Int8ub))
+    rejects(lambda: ProcessRotateLeft(_Refs.tag, 1, Int8ub))
+    # ProcessXor.padfunc 站点按 Any 类型（接受 bytes 静态 pad），bytes 局部与宿主 bytes 字段同口径：编译通过、运行期 ExprType。
+    rejects(lambda: If(_Refs.tag + 1, Byte))
+    rejects(lambda: Default(Int8ub, _Refs.tag + 1))
+    rejects(lambda: Switch(_Refs.tag * 2, {1: Byte}))
+
+    # 合法：Int 局部算术读真实值；Object 根成员（Peek）在 Any 站点（Switch 键）按值匹配。
+    @__import__("dataclasses").dataclass
+    class I(StructMixin):
+        s: object = field(Sequence(Renamed("n", Int8ub), Bytes(_Refs.n * 2 + 1)))
+
+    assert list(I.parse(b"\x02abcde").s) == [2, b"abcde"]
+
+    @__import__("dataclasses").dataclass
+    class K(StructMixin):
+        s: object = field(Sequence(Renamed("o", Peek(Int8ub)), Renamed("v", Switch(_Refs.o, {1: Byte, 2: Int16ub}))))
+
+    # Peek 成员不消费流：o 读到首字节 1，Switch 选 Byte 分支再读同一字节。
+    assert list(K.parse(bytes([1, 5])).s) == [1, 1]
+
+
+def test_nested_wrapper_member_index_is_per_scope():
+    # 外层前序成员对内层可见（内层成员序 0 不得与外层成员序 1 比较）。
+    @__import__("dataclasses").dataclass
+    class P(StructMixin):
+        s: object = field(Sequence(Renamed("pad", Int8ub), Renamed("n", Int8ub), Sequence(Bytes(_Refs.n))))
+
+    assert list(P.parse(bytes([0, 2]) + b"ab").s) == [0, 2, [b"ab"]]
+
+    # 内层同层前向仍拒绝。
+    with pytest.raises(CompilationError, match="forward local reference 'n'"):
+
+        @__import__("dataclasses").dataclass
+        class F(StructMixin):
+            s: object = field(Sequence(Sequence(Bytes(_Refs.n)), Renamed("n", Int8ub)))
+
+
+def test_repeat_until_terminator_accepts_int_local_and_rejects_bytes_local():
+    @__import__("dataclasses").dataclass
+    class R(StructMixin):
+        e: int = rfield(Element())
+        s: object = field(Sequence(Renamed("n", Int8ub), RepeatUntil(e > _Refs.n, Byte)))
+
+    assert list(R.parse(bytes([2, 1, 3, 4])).s) == [2, [1, 3]]
+
+    with pytest.raises(CompilationError, match="object value cannot participate in arithmetic: Bytes"):
+
+        @__import__("dataclasses").dataclass
+        class B(StructMixin):
+            e: int = rfield(Element())
+            s: object = field(Sequence(Renamed("tag", Bytes(1)), RepeatUntil(e > _Refs.tag, Byte)))
+
+
+def test_local_name_class_is_gc_reclaimable():
+    import gc
+    import weakref
+
+    ns = dict(StructMixin=StructMixin, field=field, Int8ub=Int8ub, Bytes=Bytes, Sequence=Sequence,
+              Renamed=Renamed, Any=object, dataclass=__import__("dataclasses").dataclass, _Refs=_Refs)
+    exec("@dataclass\nclass G(StructMixin):\n    s: Any = field(Sequence(Renamed('n', Int8ub), Bytes(_Refs.n)))", ns)
+    G = ns["G"]
+    ref = weakref.ref(G)
+    assert list(G.parse(b"\x02ab").s) == [2, b"ab"]
+    del G, ns
+    gc.collect()
+    assert ref() is None

@@ -34,9 +34,9 @@ fn make_dummy_class<'py>(py: Python<'py>, _name: &str) -> Bound<'py, PyType> {
         .expect("is PyType")
 }
 
-// 测试用 StructMixin 基类桩：BL-07d 起 StructRef 按**真实类型对象身份**（MRO 含 `neoconstruct._mixin`
+// 测试用 StructMixin 基类桩：StructRef 按**真实类型对象身份**（MRO 含 `neoconstruct._mixin`
 // 的 StructMixin/BitStructMixin）识别；cargo 单测无法导入 Python 包，故把同一基类对象注入 `structmixin_bases`。
-// 测试注入的 StructMixin/BitStructMixin 类型身份（07d：StructRef 按真实类型对象身份比较；
+// 测试注入的 StructMixin/BitStructMixin 类型身份（StructRef 按真实类型对象身份比较；
 // cargo 单测无法导入 Python 包，故用同一基类对象注入 `structmixin_bases`）。
 thread_local! {
     static TEST_STRUCT_BASES: std::cell::RefCell<Option<(Py<PyType>, Py<PyType>)>> = const {
@@ -3369,7 +3369,7 @@ fn compile_greedy_range_end_to_end_discard_returns_empty_list() {
 }
 
 // ---------------------------------------------------------------------------
-// BL-07b：ConstructorId 分派 / overlay 接线 / 子构造器 bitwise 旧语义
+// ConstructorId 分派 / overlay 接线 / 子构造器 bitwise 语义
 // ---------------------------------------------------------------------------
 
 fn build_pass_for_test(
@@ -3501,7 +3501,7 @@ fn constructor_id_dispatch_overlay_overrides_and_adds() {
 #[test]
 fn array_child_compilation_keeps_legacy_bitwise_false() {
     // 旧 build_array_node 递归 bitwise=false：Bitwise(Array(2, Padding(1))) 内的 Padding 走字节域
-    // PaddingNode（而非 BitPaddingNode）——与 43ac8f6 行为一致（有意保持；位域语义留 07c 评审）。
+    // PaddingNode（而非 BitPaddingNode）（有意保持的既有行为）。
     with_py(|py| {
         let byte = Py::new(
             py,
@@ -3553,7 +3553,7 @@ fn array_child_compilation_keeps_legacy_bitwise_false() {
 
 #[test]
 fn pilot_error_texts_match_legacy_branches() {
-    // BL-07b：三族由 builder 构造，错误文本按旧分支逐字保留（类别 Compilation；路径由
+    // 三族由 builder 构造，错误文本与旧分支逐字一致（类别 Compilation；路径由
     // with_field_context 统一加 "field 'v': " 前缀）。
     with_py(|py| {
         let prog = |code: &str| -> Option<Py<PyAny>> {
@@ -3673,12 +3673,12 @@ fn pilot_error_texts_match_legacy_branches() {
 }
 
 // ---------------------------------------------------------------------------
-// BL-07d：删除收口——duck typing / 类名臂不再接受；StructRef 仅按 MRO 识别
+// duck typing / 类名臂不被接受；StructRef 仅按 MRO 识别
 // ---------------------------------------------------------------------------
 
 #[test]
 fn d07_duck_typed_adapter_without_id_is_rejected() {
-    // 兼容变化（BL-07d）：无 __constructor_id__ 的 _decode/_encode 对象不再被当作 Adapter。
+    // 兼容变化：无 __constructor_id__ 的 _decode/_encode 对象不被当作 Adapter。
     with_py(|py| {
         let cls = make_dummy_class(py, "Duck");
         let duck = py
@@ -3745,7 +3745,11 @@ fn d07_collect_local_names_ignores_unrelated_renamed_and_module_names() {
                 None,
             )
             .unwrap();
-        let names = collect_local_names(subcons.downcast::<pyo3::types::PyList>().unwrap());
+        let names: Vec<String> =
+            collect_local_names(subcons.downcast::<pyo3::types::PyList>().unwrap())
+                .into_iter()
+                .map(|n| n.name)
+                .collect();
         assert!(names.is_empty(), "{:?}", names);
     });
 }
@@ -3784,7 +3788,7 @@ fn d07_spoofed_structmixin_name_and_module_is_rejected() {
 }
 
 // ---------------------------------------------------------------------------
-// BL-08a：SiteTable / 旧 {param: ops} 适配器 / L5b 加载校验
+// SiteTable / 旧 {param: ops} 适配器 / L5b 加载校验
 // ---------------------------------------------------------------------------
 
 fn ops<'py>(py: Python<'py>, code: &str) -> Bound<'py, PyAny> {
@@ -4023,7 +4027,7 @@ fn a08_adapter_rejects_same_param_multiple_sites_single_program() {
             ],
         );
         let _ = ops(py, "[('const', 1)]");
-        // 两站点同参数：按游标各自 take（08b 收集器按站点发两份程序；08a 旧适配器只允许一份 → 歧义）。
+        // 两站点同参数：按游标各自 take（按站点收集器发两份程序；旧适配器只允许一份 → 歧义）。
         assert!(matches!(
             t.take_site(
                 crate::constructors::ConstructorId("struct.sequence"),
@@ -4091,7 +4095,7 @@ fn a08_site_type_float_const_enum_control_nodes() {
             py.get_type_bound::<pyo3::types::PyInt>().unbind(),
         );
         assert_eq!(Node::Enum(e_bool).site_type(py), T::Object);
-        // 控制节点（v5.1）：Object；Seek 无 inner：Object。
+        // 控制节点：Object；Seek 无 inner：Object。
         assert_eq!(
             Node::Check(crate::nodes::check_node::CheckNode::new(
                 crate::expr::ExprProgram::new(vec![crate::expr::ExprOp::Const(1)])
@@ -4236,7 +4240,10 @@ fn a08b_build_site_table_from_per_site_programs_disambiguates_same_param() {
         let e = build_site_table(py, 1, 1, &seq, Some(&bad), None, &[false]).unwrap_err();
         assert!(e.to_string().contains("unknown site program"), "{}", e);
         // 无当前字段时 current_site_program 为 None。
-        assert!(current_site_program(b1.bind(py), "length").is_none());
+        assert!(current_site_program(b1.bind(py), "length")
+            .ok()
+            .flatten()
+            .is_none());
     });
 }
 

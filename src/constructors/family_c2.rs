@@ -1,9 +1,9 @@
-//! 层/职责：L4b 族 builder——BL-07c-2 迁移 `arrays` 其余族与 `streams` 族。
+//! 层/职责：L4b 族 builder——`arrays` 其余族与 `streams` 族。
 //!
-//! 分派：`id_of_type → lookup → builder`。参数读取/校验/错误文本与被删除的旧 `build_*_node`
-//! 逐字一致（函数体由旧 helper 原样迁入；递归子槽位改经 `Compiler.compile_child(.., false)`，
-//! 与旧 `build_node_from_descriptor(.., false)` 同语义）。`RepeatUntil` 的 `loop_slots`
-//! 仅在 spec 声明/`init_check` 校验（BL-08 消费）；循环行为、程序格式、op 均不变。
+//! 分派：`id_of_type → lookup → builder`。参数读取/校验/错误文本与旧 `build_*_node`
+//! 分支逐字一致（递归子槽位经 `Compiler.compile_child(.., false)`，与旧
+//! `build_node_from_descriptor(.., false)` 同语义）。`RepeatUntil` 的 `loop_slots`
+//! 仅在 spec 声明/`init_check` 校验（循环语义消费）；循环行为、程序格式、op 均不变。
 
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -102,7 +102,7 @@ pub fn build_element(
 ///
 /// 终止表达式/Element 字段索引/Index 字段索引仍由 Python 侧 `set_compiled_expr_params` 预编译并
 /// 经 `expr_programs[field_index]` 的既有键（`terminator` / `element_field_idx` /
-/// `index_field_indices`）传入——BL-08 前不改程序格式；`loop_slots = [Index, Element]` 仅声明。
+/// `index_field_indices`）传入——程序格式不变；`loop_slots = [Index, Element]` 仅声明。
 pub fn build_repeat_until(
     c: &mut Compiler<'_>,
     i: &DescriptorInput<'_, '_>,
@@ -130,7 +130,7 @@ pub fn build_repeat_until(
             .map_err(|_| ConstructError::Compilation {
                 message: "RepeatUntil expression program must be a dict".to_string(),
             })?;
-    // BL-08b-2：绑定元数据（terminator/element_field_idx/index_field_indices）按**该 RepeatUntil 自身**的
+    // 绑定元数据（terminator/element_field_idx/index_field_indices）按**该 RepeatUntil 自身**的
     // `_expr_params` 读取（Python `set_compiled_expr_params` 注入），不读字段级扁平字典——同字段多个 RU /
     // Sequence / 嵌套时扁平字典只保留最后一个循环的绑定。测试桩无自身元数据时回退扁平字典。
     let own_params = i
@@ -156,8 +156,8 @@ pub fn build_repeat_until(
                 field_index
             ),
         })?;
-    // BL-08b-1：终止表达式优先按站点程序（消费描述符身份 + site_id）直取；元数据键仍由旧扁平字典提供（08c 删除）。
-    let terminator = crate::compile::sites::current_site_program(i.desc, "terminator")
+    // 终止表达式优先按站点程序（消费描述符身份 + site_id）直取；元数据键仍由旧扁平字典提供。
+    let terminator = crate::compile::sites::current_site_program(i.desc, "terminator")?
         .unwrap_or_else(|| {
             ExprProgram::new(
                 parse_expr_ops_from_py(&ops_obj).expect("terminator ops parsed by site table"),
@@ -228,7 +228,7 @@ pub fn build_repeat_until(
             })?;
     let element_field_name = crate::instance::intern_pystring(py, element_field_name_str);
 
-    // BL-08b-2 §2.4：GetLoop 编译期改写（LoopScope 绑定 = 本循环的 Element/Index 字段）。
+    // GetLoop 编译期改写（LoopScope 绑定 = 本循环的 Element/Index 字段）。
     //   GetLoop(0)（Index）→ GetInt(绑定的 Index 字段)；GetLoop(1)（Element）→ inner 根值类型为
     //   Int/Bool/Any 时 GetInt(element_field_idx)（可算术），否则 GetField(element_field_idx)（对象读取，
     //   仅作终值或经 ToBool；对象参与算术在下方类型走查拒绝）。改写后程序不含 GetLoop（VM 无循环感知）。
@@ -306,8 +306,8 @@ pub fn build_stop_if(
             meta: control(),
         });
     }
-    if let Some(prog) = crate::compile::sites::current_site_program(i.desc, "cond") {
-        // BL-08b-1：按站点程序直取（消费描述符身份 + site_id）。
+    if let Some(prog) = crate::compile::sites::current_site_program(i.desc, "cond")? {
+        // 按站点程序直取（消费描述符身份 + site_id）。
         return Ok(BuiltNode {
             node: Node::StopIf(StopIfNode::new(StopIfCondition::Expr(prog))),
             meta: control(),

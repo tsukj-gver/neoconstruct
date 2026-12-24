@@ -101,16 +101,16 @@ pub enum ExprOp {
     /// 栈顶弹出 b、a，压入 `(a >= b) as i64`。
     Ge,
 
-    // --- BL-08 新编码（无 Py 载荷；08a 仅编译期加载/类型走查，运行期支持随 08b 落地）---
+    // --- 读取/对象类 op（无 Py 载荷）---
     /// 读取节点级 locals 表第 i 项（名字经 L5b `resolve_context_name` 校验）。类型由 `locals[i].ty` 决定。
-    /// 运行期需 `locals: Option<&LocalTable>`（08b-1 接入求值签名）；08a 遇到即返回防御性错误。
+    /// 运行期需 `locals: Option<&LocalTable>`；缺失时返回防御性错误。
     GetLocal(u32),
-    /// 读取宿主帧第 idx 字段的**对象值**（类型 Object）。08b-2 接入 `eval_expr_any` 栈式化。
+    /// 读取宿主帧第 idx 字段的**对象值**（类型 Object）。经 `eval_expr_any` 栈式求值。
     GetField(usize),
     /// 循环虚拟槽位读取（0 = Index → L5b 改写为 `GetInt(index_idx)`，Int；1 = Element → 按元素根类型改写为
-    /// `GetInt`（Int 元素）或 `GetField`（对象元素））。**不进入运行期程序**（08b-2 改写）；08a 防御性错误。
+    /// `GetInt`（Int 元素）或 `GetField`（对象元素））。**不进入运行期程序**（编译期改写）；加载时防御性错误。
     GetLoop(u8),
-    /// 一元：弹出任意类型，经 Python `bool()` 得 Bool（运行期经 L7 `call_user`，08b-2）。
+    /// 一元：弹出任意类型，经 Python `bool()` 得 Bool（运行期经 L7 `call_user`）。
     ToBool,
 }
 
@@ -168,10 +168,9 @@ impl OpParseError {
     }
 }
 
-/// BL-08a 解析入口合并（一张 `match` 表）：`(op_name, optional_arg)` 元组 → [`ExprOp`]。
+/// 解析入口（一张 `match` 表）：`(op_name, optional_arg)` 元组 → [`ExprOp`]。
 ///
-/// 注意：`ExprOp::name()` 与本函数仍是两张互为镜像的手写表（08a 以**全 op 名称往返测试**保证一致）；
-/// 完整单源（名称表由枚举派生/单一 match 同时产出）留 BL-09 09a。
+/// 注意：`ExprOp::name()` 与本函数是互为镜像的手写表（以全 op 名称往返测试保证一致性）。
 ///
 /// 容器/元组形态错误由调用方报告；本函数只负责**名称表**与参数类型：
 /// - `("getint", idx)` / `("getfield", idx)` → usize；
@@ -244,9 +243,18 @@ pub fn parse_op(
 pub struct ExprProgram {
     /// 指令序列（后序遍历产生）。
     ops: Vec<ExprOp>,
-    /// 最大栈深度（编译期计算，用于 `Vec::with_capacity` 预分配）。
+    /// 最大栈深度（编译期计算，用于 `Vec::with_capacity` 预分配）。低 [`MAX_STACK_BITS`] 位为栈深度
+    /// （VM 栈上限 32 槽），最高位为 `object_ops` 标志（含 GetLocal/GetField/GetLoop/ToBool，构造期一次扫描
+    /// 固化）：单字段、单机器字，求值入口各只读一次；程序内联在多个节点中，体积不变。
     max_stack: usize,
 }
+
+/// `max_stack` 低位的位宽（栈深度 ≤ 32 槽，31 位足够）。
+const MAX_STACK_BITS: u32 = 31;
+/// 栈深度掩码。
+const MAX_STACK_MASK: usize = (1usize << MAX_STACK_BITS) - 1;
+/// `object_ops` 标志位。
+const OBJECT_OPS_BIT: usize = 1usize << (usize::BITS - 1);
 
 impl ExprProgram {
     /// 从 `ExprOp` 列表构建，自动计算 `max_stack`。
@@ -258,8 +266,22 @@ impl ExprProgram {
     /// ExprProgram::new(vec![ExprOp::GetInt(0), ExprOp::Const(1), ExprOp::Add])
     /// ```
     pub fn new(ops: Vec<ExprOp>) -> Self {
-        let max_stack = compute_max_stack(&ops);
-        Self { ops, max_stack }
+        let depth = compute_max_stack(&ops);
+        debug_assert!(
+            depth <= MAX_STACK_MASK,
+            "expression max_stack {} exceeds the packed depth bits",
+            depth
+        );
+        let object_ops = ops.iter().any(|op| {
+            matches!(
+                op,
+                ExprOp::GetLocal(_) | ExprOp::GetField(_) | ExprOp::GetLoop(_) | ExprOp::ToBool
+            )
+        });
+        Self {
+            ops,
+            max_stack: depth | if object_ops { OBJECT_OPS_BIT } else { 0 },
+        }
     }
 
     /// 空表达式程序（常用于无表达式的兼容路径）。
@@ -286,7 +308,7 @@ impl ExprProgram {
     ///
     /// 由 [`compute_max_stack`] 在构造时计算，用于 `Vec::with_capacity` 预分配。
     pub fn max_stack(&self) -> usize {
-        self.max_stack
+        self.max_stack & MAX_STACK_MASK
     }
 
     /// 终止表达式快速求值（性能优化）。
@@ -408,7 +430,7 @@ fn compute_max_stack(ops: &[ExprOp]) -> usize {
             }
             // 一元运算：弹 1 压 1，净不变
             ExprOp::Neg | ExprOp::Not | ExprOp::ToBool => {}
-            // BL-08 读取类 op：压 1
+            // 读取类 op：压 1
             ExprOp::GetLocal(_) | ExprOp::GetField(_) | ExprOp::GetLoop(_) => {
                 depth += 1;
                 if depth > max {
@@ -426,6 +448,22 @@ fn compute_max_stack(ops: &[ExprOp]) -> usize {
 /// 32 个槽位覆盖任何合理的构造表达式。若 `max_stack` 超过此值，
 /// [`eval_expr_int`] 返回错误（防御性，理论上编译期不会产生如此深的表达式）。
 pub const VM_STACK_SLOTS: usize = 32;
+
+/// 含对象 op（GetLocal/GetField/ToBool）的 Int 站点程序：走通用对象栈（读 ctx 字段级 locals），结果须为
+/// 精确 int，否则 ExprType（与 GetInt 取到非整数字段同口径）。独立非内联，纯 i64 程序不经过此处。
+#[inline(never)]
+fn eval_expr_int_object_stack(
+    program: &ExprProgram,
+    ctx: &Context<'_>,
+    py: Python<'_>,
+) -> Result<i64, ConstructError> {
+    let v = eval_expr_any_generic(program, ctx, py, None)?;
+    crate::value_gate::exact_int(v.bind(py)).ok_or_else(|| ConstructError::ExprType {
+        field: "<expression>".to_string(),
+        expected: "integer (i64)".to_string(),
+        path: String::new(),
+    })
+}
 
 /// 在 Rust 内部栈式求值表达式，零 FFI（[`ExprOp::GetInt`] 除外，需从 PyDict 取值）。
 ///
@@ -464,6 +502,10 @@ pub fn eval_expr_int(
             message: "eval_expr_int: empty expression program".to_string(),
             path: String::new(),
         });
+    }
+
+    if program.has_object_ops() {
+        return eval_expr_int_object_stack(program, ctx, py);
     }
 
     // 防御性检查：max_stack 超过栈缓冲区大小则返回错误。
@@ -660,12 +702,12 @@ pub fn eval_expr_int(
             ExprOp::Le => cmp_fixed(&mut stack_buf, &mut stack_len, |a, b| a <= b)?,
             ExprOp::Gt => cmp_fixed(&mut stack_buf, &mut stack_len, |a, b| a > b)?,
             ExprOp::Ge => cmp_fixed(&mut stack_buf, &mut stack_len, |a, b| a >= b)?,
-            // i64 VM 不处理对象 op：含 GetLocal/GetField/ToBool 的程序经 eval_expr_any_with_locals
-            // （对象栈）；GetLoop 在 L5b 改写、不进入运行期程序。到达此处即为程序性错误（防御）。
+            // i64 VM 不处理对象 op：含 GetLocal/GetField/ToBool 的程序在入口改走对象栈；GetLoop 在编译期
+            // 改写、不进入运行期程序。到达此处即为程序性错误（防御）。
             ExprOp::GetLocal(_) | ExprOp::GetField(_) | ExprOp::GetLoop(_) | ExprOp::ToBool => {
                 return Err(ConstructError::Generic {
                     message: format!(
-                        "expression op '{}' cannot run on the i64 VM (object ops go through eval_expr_any_with_locals; GetLoop is compile-only)",
+                        "expression op '{}' cannot run on the i64 VM (object ops go through the object stack; GetLoop is compile-only)",
                         op.name()
                     ),
                     path: String::new(),
@@ -773,7 +815,7 @@ pub fn eval_expr_any(
     eval_expr_any_with_locals(program, ctx, py, None)
 }
 
-/// BL-08b-2：通用对象栈求值（含 `GetField`/`GetLocal`/`ToBool` 的程序必经此路径；纯 i64 程序
+/// 通用对象栈求值（含 `GetField`/`GetLocal`/`ToBool` 的程序必经此路径；纯 i64 程序
 /// 仍走 [`eval_expr_int`] 快速路径以保持性能）。
 ///
 /// - `GetInt(idx)` / `GetField(idx)`：从 ctx 读字段**对象**；`GetLocal(i)`：读节点级 locals 表
@@ -811,7 +853,7 @@ fn eval_expr_any_generic(
     program: &ExprProgram,
     ctx: &Context<'_>,
     py: Python<'_>,
-    _locals: Option<&crate::compile::sites::LocalTable>,
+    locals: Option<&crate::compile::sites::LocalTable>,
 ) -> Result<Py<PyAny>, ConstructError> {
     if program.is_empty() {
         return Err(ConstructError::ExprContext {
@@ -831,15 +873,35 @@ fn eval_expr_any_generic(
             ExprOp::GetInt(idx) => stack.push(ctx.get_field_at(*idx, py)?.unbind()),
             ExprOp::GetField(idx) => stack.push(ctx.get_field_at(*idx, py)?.unbind()),
             ExprOp::GetLocal(i) => {
-                // BL-08b-2：局部名表达式（GetLocal 节点级 owner / Python 发射）延后到 08b-3；L5b 已在
-                // 无 locals 表时拒绝。到达运行期即为程序性错误（Invariant）——LocalTable 只存名字，不是值。
-                return Err(ConstructError::Generic {
-                    message: format!(
-                        "GetLocal({}) is not supported until BL-08b-3 (local-name expressions; no node-level locals owner)",
-                        i
-                    ),
-                    path: String::new(),
-                });
+                // 真正读取局部值——`entries[i].name` → `ctx.get_resolved(ResolvedRef::Local(name))`
+                // （沿包装器 locals 栈自顶向下取首个命中，与 Probe.into/Checksum.bytesfunc 同一路径）。
+                let table: Option<&crate::compile::sites::LocalTable> =
+                    locals.or_else(|| ctx.field_locals().map(|a| a.as_ref()));
+                let entry =
+                    table
+                        .and_then(|t| t.get(*i))
+                        .ok_or_else(|| ConstructError::Generic {
+                            message: format!(
+                                "GetLocal({}) index out of range or no locals table",
+                                i
+                            ),
+                            path: String::new(),
+                        })?;
+                let name = entry.name.clone_ref(py);
+                match ctx.get_resolved(&crate::expr::ResolvedRef::Local(name), py) {
+                    Some(v) => stack.push(v.unbind()),
+                    None => {
+                        return Err(ConstructError::ExprFieldMissing {
+                            field: entry
+                                .name
+                                .bind(py)
+                                .to_cow()
+                                .map(|c| c.to_string())
+                                .unwrap_or_default(),
+                            path: String::new(),
+                        })
+                    }
+                }
             }
             ExprOp::Const(v) => stack.push(v.into_py(py).into_any()),
             ExprOp::ToBool => {
@@ -960,12 +1022,7 @@ impl ExprProgram {
     /// 是否含对象读取类 op（GetLocal/GetField/GetLoop/ToBool）：含则不能走 i64 快速 VM，
     /// 须经 [`eval_expr_any_with_locals`] 的对象栈求值。
     pub fn has_object_ops(&self) -> bool {
-        self.ops.iter().any(|op| {
-            matches!(
-                op,
-                ExprOp::GetLocal(_) | ExprOp::GetField(_) | ExprOp::GetLoop(_) | ExprOp::ToBool
-            )
-        })
+        self.max_stack & OBJECT_OPS_BIT != 0
     }
 }
 
@@ -2101,7 +2158,7 @@ mod tests {
     }
 }
 
-/// 按名消费者的编译期解析结果（BL-04c §4.1/§4.3）。
+/// 按名消费者的编译期解析结果（编译期解析规则）。
 ///
 /// - `Frame(idx)`：宿主 Struct 字段槽位（与 `GetInt(idx)` 同源）；
 /// - `Local(name)`：包装器局部命名成员（运行期沿 locals 栈自顶向下取首个命中）。
@@ -2114,7 +2171,7 @@ pub enum ResolvedRef {
     Local(Py<PyString>),
 }
 
-/// BL-08a：单一 op 名称表 / 新编码往返 / 未知 op / VM 防御。
+/// 单一 op 名称表 / 编码往返 / 未知 op / VM 防御。
 #[cfg(test)]
 mod bl08_op_table_tests {
     use super::*;
@@ -2289,38 +2346,99 @@ mod bl08_op_table_tests {
             2
         );
         assert_eq!(ExprProgram::new(vec![ExprOp::GetLoop(0)]).max_stack(), 1);
-        // BL-08b-2：GetField 真实执行（对象栈，读 ctx 字段对象）；未改写的 GetLoop / 无 locals 表的
-        // GetLocal → 运行期防御性 Generic（L5b 不应放入运行期程序）。
+        // GetField 真实执行（对象栈，读 ctx 字段对象）；未改写的 GetLoop → 运行期防御性 Generic。
         Python::with_gil(|py| {
-            let ctx = Context::placeholder(py);
+            let mut ctx = Context::new_root(py).expect("ctx");
             let prog = ExprProgram::new(vec![ExprOp::GetLoop(0)]);
             let e = eval_expr_any_with_locals(&prog, &ctx, py, None).unwrap_err();
             assert!(
                 matches!(e, ConstructError::Generic { .. })
                     && e.to_string().contains("rewritten at compile time")
             );
+            // GetLocal 真正读取局部值——locals 表条目名 → ctx locals 栈（与按名消费者同路径）。
             let prog = ExprProgram::new(vec![ExprOp::GetLocal(0)]);
+            // 无 locals 表（None / 字段未安装）→ Invariant Generic。
             let e = eval_expr_any_with_locals(&prog, &ctx, py, None).unwrap_err();
-            assert!(
-                e.to_string().contains("not supported until BL-08b-3"),
-                "{}",
-                e
-            );
-            // BL-08b-2：即便给出 LocalTable（仅名字），运行期也不得把名字当值——明确 unsupported（08b-3）。
+            assert!(e.to_string().contains("no locals table"), "{}", e);
             let table = crate::compile::sites::LocalTable {
-                names: vec![pyo3::types::PyString::new_bound(py, "x").unbind()].into_boxed_slice(),
+                entries: vec![crate::compile::sites::LocalEntry {
+                    name: pyo3::types::PyString::new_bound(py, "x").unbind(),
+                    ty: crate::constructors::spec::ExprTypeRef::Any,
+                }]
+                .into(),
             };
+            // 表存在但 locals 栈中无该名字 → ExprFieldMissing（缺失不静默）。
             let e = eval_expr_any_with_locals(&prog, &ctx, py, Some(&table)).unwrap_err();
             assert!(
-                e.to_string().contains("not supported until BL-08b-3"),
+                matches!(e, ConstructError::ExprFieldMissing { .. }),
                 "{}",
                 e
             );
-            // ToBool：对象 truthiness 经 L7。
-            // ToBool 与对象算术防御用 GetField 路径验证（GetLocal 见上）。
-            let prog = ExprProgram::new(vec![ExprOp::Const(1), ExprOp::ToBool]);
-            let v = eval_expr_any_with_locals(&prog, &ctx, py, None).unwrap();
-            assert!(v.bind(py).extract::<bool>().unwrap());
+            // 推入局部作用域 {x: 7}（guard 存活期间求值）→ 读到 7；算术（精确 int）与 ToBool 可用；
+            // 经 Context 字段级 locals（StructNode 安装）读取与显式传表等价。
+            let mut scope = ctx.push_locals(py).unwrap();
+            scope
+                .set_local(
+                    &PyString::new_bound(py, "x"),
+                    &7i64.into_py(py).into_bound(py),
+                )
+                .unwrap();
+            let ctx: &Context<'_> = &scope;
+            let v = eval_expr_any_with_locals(&prog, ctx, py, Some(&table)).unwrap();
+            assert_eq!(v.bind(py).extract::<i64>().unwrap(), 7);
+            let add = ExprProgram::new(vec![ExprOp::GetLocal(0), ExprOp::Const(1), ExprOp::Add]);
+            assert_eq!(
+                eval_expr_any_with_locals(&add, ctx, py, Some(&table))
+                    .unwrap()
+                    .bind(py)
+                    .extract::<i64>()
+                    .unwrap(),
+                8
+            );
+            let tb = ExprProgram::new(vec![ExprOp::GetLocal(0), ExprOp::ToBool]);
+            assert!(eval_expr_any_with_locals(&tb, ctx, py, Some(&table))
+                .unwrap()
+                .bind(py)
+                .extract::<bool>()
+                .unwrap());
+            scope.set_field_locals(Some(std::sync::Arc::new(table)));
+            let v = eval_expr_any_with_locals(&prog, &scope, py, None).unwrap();
+            assert_eq!(v.bind(py).extract::<i64>().unwrap(), 7);
+            // Int 站点入口 eval_expr_int 对含 GetLocal 的程序走对象栈并要求精确 int。
+            assert_eq!(eval_expr_int(&add, &scope, py).unwrap(), 8);
+            let b = ExprProgram::new(vec![ExprOp::GetLocal(0), ExprOp::ToBool]);
+            assert!(eval_expr_bool(&b, &scope, py).unwrap());
+            scope.set_field_locals(None);
+            drop(scope);
         });
+    }
+}
+
+/// `ExprProgram` 布局与打包位契约：单机器字承载栈深度（低位）与 object_ops（最高位）。
+#[cfg(test)]
+mod expr_program_layout_tests {
+    use super::*;
+
+    #[test]
+    fn program_is_vec_plus_one_word() {
+        assert_eq!(
+            std::mem::size_of::<ExprProgram>(),
+            std::mem::size_of::<Vec<ExprOp>>() + std::mem::size_of::<usize>()
+        );
+        assert_eq!(std::mem::size_of::<crate::nodes::Node>(), 96);
+    }
+
+    #[test]
+    fn depth_and_flag_are_packed_independently() {
+        let pure = ExprProgram::new(vec![ExprOp::GetInt(0), ExprOp::Const(1), ExprOp::Add]);
+        assert_eq!(pure.max_stack(), 2);
+        assert!(!pure.has_object_ops());
+        let obj = ExprProgram::new(vec![ExprOp::GetLocal(0), ExprOp::Const(1), ExprOp::Add]);
+        assert_eq!(obj.max_stack(), 2);
+        assert!(obj.has_object_ops());
+        let deep = ExprProgram::new(vec![ExprOp::Const(1); 32]);
+        assert_eq!(deep.max_stack(), 32);
+        assert!(deep.max_stack() <= VM_STACK_SLOTS);
+        assert!(ExprProgram::empty().max_stack() == 0 && !ExprProgram::empty().has_object_ops());
     }
 }

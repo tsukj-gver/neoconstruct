@@ -31,7 +31,7 @@ use pyo3::sync::GILOnceCell;
 use pyo3::types::{PyDict, PyString, PyType};
 use std::sync::Arc;
 
-/// 当前 frame 的宿主字段名表（BL-04a EnvFrame：与 `StructNode` 共享的 `Arc` 克隆）。
+/// 当前 frame 的宿主字段名表（EnvFrame：与 `StructNode` 共享的 `Arc` 克隆）。
 pub type FrameNames = Arc<[Py<PyString>]>;
 /// 内联 expr_values 缓冲区的槽位数（快路径）。
 ///
@@ -150,24 +150,28 @@ pub struct Context<'py> {
     /// 继承父的 `_index`，使 Index 字段在子 Struct 中可读。
     _index: Option<usize>,
 
-    /// 当前 frame 的宿主字段名表（BL-04a：与 `StructNode` 共享的 `Arc` 克隆）。
+    /// 当前 frame 的宿主字段名表（与 `StructNode` 共享的 `Arc` 克隆）。
     ///
     /// 仅用于 `view()` 构造只读快照 `CtxView`（按名可见宿主槽位）；`None` 表示无 frame。
     names: Option<FrameNames>,
 
-    /// 包装器局部命名成员栈（BL-04a INV-CTX-6：Sequence/Union/FocusedSeq 不建子帧，
+    /// 包装器局部命名成员栈（INV-CTX-6：Sequence/Union/FocusedSeq 不建子帧，
     /// 通过 [`Context::push_locals`] 在同一 frame 上压入一层局部 dict；guard Drop 弹出）。
     ///
     /// 局部名永不占槽位；`get_field` 先查 locals（内层优先）再查 sink。以 owned
     /// `Py<PyDict>` 持有（build 入口的 `py` 与 `&mut Context<'py>` 生命周期不可统一）。
     locals: Vec<LocalScopeEntry>,
 
-    /// 活跃事务的撤销日志（BL-04b §3.1：`run_transaction` 入口 take/install）。
+    /// 活跃事务的撤销日志（`run_transaction` 入口 take/install）。
     /// `None` = 无事务；所有 mutation 以 `if let Some(log) = &mut self.undo` 记录。
     undo: Option<UndoLog>,
 
     /// 下一个局部作用域 id（单调递增；`LocalScopeEntry.id < scope_floor` 判定事务前已存在）。
     next_scope_id: ScopeId,
+    /// 当前正在执行的字段的 locals 表（与 StructNode 共享 Arc；parse/build 每字段
+    /// 进入时设置、退出清空）。`GetLocal(i)` 经 `expr::eval_expr_*` 读取：`entries[i].name` →
+    /// `get_resolved(ResolvedRef::Local(name))`。None 表示当前字段无局部名表达式。
+    field_locals: Option<std::sync::Arc<crate::compile::sites::LocalTable>>,
 }
 
 // Context 持有 owned `Py<PyAny>` 槽位与 `Bound<PyDict>`；所有引用计数操作在 GIL
@@ -192,6 +196,7 @@ impl<'py> Context<'py> {
             _index: None,
             names: None,
             locals: Vec::new(),
+            field_locals: None,
             undo: None,
             next_scope_id: 1,
         })
@@ -216,6 +221,7 @@ impl<'py> Context<'py> {
             _index: None,
             names: None,
             locals: Vec::new(),
+            field_locals: None,
             undo: None,
             next_scope_id: 1,
         }
@@ -240,6 +246,7 @@ impl<'py> Context<'py> {
             _index: parent._index,
             names: None,
             locals: Vec::new(),
+            field_locals: None,
             undo: None,
             next_scope_id: 1,
         })
@@ -305,13 +312,14 @@ impl<'py> Context<'py> {
             _index: parent._index,
             names: None,
             locals: Vec::new(),
+            field_locals: None,
             undo: None,
             next_scope_id: 1,
         }
     }
 
     // ------------------------------------------------------------------
-    // BL-04a：EnvFrame（owned 槽位唯一权威）+ 单向投影 + 包装器局部作用域
+    // EnvFrame（owned 槽位唯一权威）+ 单向投影 + 包装器局部作用域
     // ------------------------------------------------------------------
 
     /// 开始一个 frame：owned 槽位（`names.len()` 个）为唯一权威，`sink` 为单向投影
@@ -417,6 +425,7 @@ impl<'py> Context<'py> {
             _index: parent._index,
             names: None,
             locals: Vec::new(),
+            field_locals: None,
             undo: None,
             next_scope_id: 1,
         }
@@ -584,7 +593,7 @@ impl<'py> Context<'py> {
         value: &Bound<'_, PyAny>,
         py: Python<'_>,
     ) -> PyResult<()> {
-        // BL-04a：owned 槽位是唯一权威——先写槽位（无 frame 的 placeholder 上
+        // owned 槽位是唯一权威——先写槽位（无 frame 的 placeholder 上
         // expr_values_len == 0 → no-op），再单向投影到 sink（若有）。
         // 继承表达式环境的子 context（旧语义兼容）：槽位是外层快照，本层只写 dict。
         if !self.inherit_expr {
@@ -632,7 +641,7 @@ impl<'py> Context<'py> {
         hash: ffi::Py_hash_t,
         py: Python<'_>,
     ) -> PyResult<()> {
-        // BL-04a：槽位唯一权威先写，再单向投影（KnownHash 跳过 hash 重算）。
+        // 槽位唯一权威先写，再单向投影（KnownHash 跳过 hash 重算）。
         if !self.inherit_expr {
             self.record_slot_for_undo(idx);
             self.write_expr_slot_bound(idx, value);
@@ -759,7 +768,7 @@ impl<'py> Context<'py> {
     ///
     /// 占位 context（`fields = None`）始终返回 `Ok(None)`。
     pub fn get_field(&self, name: &str) -> PyResult<Option<Bound<'_, PyAny>>> {
-        // BL-04a：先查包装器局部命名成员（内层优先），再查投影 sink。
+        // 先查包装器局部命名成员（内层优先），再查投影 sink。
         if !self.locals.is_empty() || (self.fields.is_none() && self.names.is_some()) {
             // SAFETY: get_field 仅在持 GIL 的节点 parse/build 路径调用（同 tp_traverse 约定）。
             let py = unsafe { Python::assume_gil_acquired() };
@@ -791,7 +800,7 @@ impl<'py> Context<'py> {
         }
     }
 
-    /// 按编译期解析结果读取（BL-04c §4.3）：`Frame(idx)` 读 owned 槽位；`Local(name)`
+    /// 按编译期解析结果读取：`Frame(idx)` 读 owned 槽位；`Local(name)`
     /// 沿 locals 栈自顶向下取首个命中。不存在返回 `None`（防御路径，正常不可达）。
     pub fn get_resolved<'a>(
         &'a self,
@@ -811,6 +820,19 @@ impl<'py> Context<'py> {
                 None
             }
         }
+    }
+
+    /// 设置当前字段的 locals 表（StructNode 每字段进入时调用；退出置 None）。
+    pub fn set_field_locals(
+        &mut self,
+        locals: Option<std::sync::Arc<crate::compile::sites::LocalTable>>,
+    ) {
+        self.field_locals = locals;
+    }
+
+    /// 当前字段的 locals 表。
+    pub fn field_locals(&self) -> Option<&std::sync::Arc<crate::compile::sites::LocalTable>> {
+        self.field_locals.as_ref()
     }
 
     /// 返回父 context 的引用（若有）。
@@ -1017,7 +1039,7 @@ impl<'py> Context<'py> {
 }
 
 // ---------------------------------------------------------------------------
-// BL-04b：事务与撤销日志（设计 §3）
+// 事务与撤销日志
 // ---------------------------------------------------------------------------
 
 /// 事务提交策略（设计 §3.1）。
@@ -1680,7 +1702,7 @@ mod tests {
 
     #[test]
     fn set_field_at_on_sinkless_frame_writes_slot_only() {
-        // BL-04a：owned 槽位是唯一权威——无投影 sink（fields=None）的 frame 上
+        // owned 槽位是唯一权威——无投影 sink（fields=None）的 frame 上
         // set_field_at 只写槽位，表达式可读到；不创建 dict。
         with_python(|py| {
             let mut ctx = Context::placeholder(py);
@@ -2347,7 +2369,7 @@ mod tests {
 }
 
 // ---------------------------------------------------------------------------
-// BL-04b：UndoLog / run_transaction（设计 §3.2 覆盖表；T7b/T7c/T9b/T9c/T10/T10b/T24）
+// UndoLog / run_transaction（覆盖表）
 // ---------------------------------------------------------------------------
 #[cfg(test)]
 mod transaction_tests {
@@ -2438,7 +2460,7 @@ mod transaction_tests {
             ctx.set_field_at(0, &k0, val(py, 1).bind(py), py)
                 .map_err(crate::error::invariant)
                 .unwrap();
-            // 外层事务 → 内层 commit → 外层后续失败 → 回滚到最早旧值（T9b）。
+            // 外层事务 → 内层 commit → 外层失败 → 回滚到最早旧值。
             let tx = ctx.run_transaction(py, TxPolicy::CommitOnOk, |ctx| {
                 ctx.set_field_at(0, &k0, val(py, 2).bind(py), py)
                     .map_err(crate::error::invariant)?;
@@ -2548,7 +2570,7 @@ mod transaction_tests {
         with_python(|py| {
             let a = PyString::new_bound(py, "a").unbind();
             let b = PyString::new_bound(py, "b").unbind();
-            // T7b：事务前已存在且活跃的 S0（直接压栈，避免 guard 借用冲突）。
+            // 事务前已存在且活跃的 S0（直接压栈，避免 guard 借用冲突）。
             let mut ctx = frame(py, 1);
             ctx.locals.push(LocalScopeEntry {
                 id: 7,

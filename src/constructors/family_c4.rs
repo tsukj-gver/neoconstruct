@@ -1,4 +1,4 @@
-//! 层/职责：L4b 族 builder——BL-07c-4 迁移剩余族：conditional（IfThenElse/Switch/Select/FocusedSeq）、
+//! 层/职责：L4b 族 builder——剩余族：conditional（IfThenElse/Switch/Select/FocusedSeq）、
 //! adapter、lookup/struct（Enum/FlagsEnum/Mapping/OneOf/NoneOf/Union/Sequence/NamedTuple）、
 //! readonly/expr（Tell/Computed/Const/Default/Check/Terminated/Probe/Checksum）。
 //!
@@ -100,8 +100,8 @@ pub fn build_computed(
 ) -> Result<BuiltNode, ConstructError> {
     let py = c.py;
     let field_index = c.field_index;
-    if let Some(program) = crate::compile::sites::current_site_program(i.desc, "func") {
-        // BL-08b-1：按站点程序直取（消费描述符身份 + site_id）。
+    if let Some(program) = crate::compile::sites::current_site_program(i.desc, "func")? {
+        // 按站点程序直取（消费描述符身份 + site_id）。
         let node = Node::Computed(crate::nodes::computed::ComputedNode::new(program));
         let value = match &node {
             Node::Computed(cm) => ValueKind::Computed(Arc::new(cm.expr().clone())),

@@ -1,10 +1,10 @@
-//! 层/职责：L4b 试点族 builder（BL-07b）——`primitive.format_field` / `primitive.bytes` /
+//! 层/职责：L4b 族 builder——`primitive.format_field` / `primitive.bytes` /
 //! `arrays.array` 由 `ConstructorSpec` 驱动构造节点；分派 = `id_of_type → lookup → builder`。
 //!
 //! 等价性：参数读取、常量/站点判定、错误类别与被删除的旧分支（`compile/mod.rs` 旧
 //! `extract` / `"ArrayDescriptor"` 臂）一致；错误文本按旧分支逐字保留（含旧分支的
 //! 不一致之处：Bytes 的 dict/get 错误不带 field index、Array 的缺属性错误带
-//! "ArrayDescriptor" 前缀）。Array 子构造器递归沿用旧语义 `bitwise=false`。其它族走旧路径（07c）。
+//! "ArrayDescriptor" 前缀）。Array 子构造器递归沿用既有语义 `bitwise=false`。
 
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyInt};
@@ -91,8 +91,8 @@ fn site_program(
     site_id: &str,
     msgs: &SiteMessages,
 ) -> Result<ExprProgram, ConstructError> {
-    // BL-08b-1：按站点程序直取（消费描述符身份 + site_id）；无则走旧扁平路径（08c 删除）。
-    if let Some(prog) = crate::compile::sites::current_site_program(desc, site_id) {
+    // 按站点程序直取（消费描述符身份 + site_id）；无则走旧扁平回退。
+    if let Some(prog) = crate::compile::sites::current_site_program(desc, site_id)? {
         return Ok(prog);
     }
     let py = c.py;
