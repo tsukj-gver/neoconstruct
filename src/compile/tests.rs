@@ -1696,7 +1696,7 @@ fn compile_bytes_expr_end_to_end_round_trip() {
 fn make_tell_descriptor(py: Python<'_>) -> Py<PyAny> {
     // type("TellDescriptor", (object,), {"_expr_params": {}})()
     py.eval_bound(
-        "type('TellDescriptor', (), {'_expr_params': {}})()",
+        "type('TellDescriptor', (), {'_expr_params': {}, '__constructor_id__': 'readonly.tell'})()",
         None,
         None,
     )
@@ -1713,6 +1713,7 @@ fn make_computed_descriptor(py: Python<'_>) -> Py<PyAny> {
     let globals = PyDict::new_bound(py);
     let code = concat!(
         "class ComputedDescriptor:\n",
+        "    __constructor_id__ = \'readonly.computed\'\n",
         "    def __init__(self, expr):\n",
         "        self.expr = expr\n",
         "    @property\n",

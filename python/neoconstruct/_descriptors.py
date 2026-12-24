@@ -2394,6 +2394,8 @@ def Prefixed(lengthfield, subcon, includelength=False):
 
 
 class ConstDescriptor:
+    #: BL-07c-4：构造器 ID（Rust 注册表 ``readonly.const`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "readonly.const"
     """``Const(value, subcon=None)`` 描述符。
 
     常量字段：parse 校验子解析结果 == value；build 用 value（忽略 obj）。
@@ -2477,6 +2479,8 @@ def Const(value, subcon=None):
 
 
 class DefaultDescriptor:
+    #: BL-07c-4：构造器 ID（Rust 注册表 ``readonly.default`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "readonly.default"
     """``Default(subcon, value)`` 描述符。
 
     默认值字段：build 时 obj 为 None 则用 value 表达式求值；parse 转发 inner。
@@ -2557,6 +2561,8 @@ def Default(subcon, value):
 
 
 class CheckDescriptor:
+    #: BL-07c-4：构造器 ID（Rust 注册表 ``readonly.check`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "readonly.check"
     """``Check(func)`` 描述符。
 
     断言检查：parse/build 求值表达式，非真抛 ``CheckError``。sizeof 恒为 0。
@@ -2631,6 +2637,8 @@ def Check(func):
 
 
 class TerminatedDescriptor:
+    #: BL-07c-4：构造器 ID（Rust 注册表 ``readonly.terminated`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "readonly.terminated"
     """``Terminated`` 描述符（singleton）。
 
     EOF 断言：parse 时若 stream 未到 EOF 抛 ``TerminatedError``。
@@ -2654,6 +2662,8 @@ Terminated = TerminatedDescriptor()
 
 
 class ProbeDescriptor:
+    #: BL-07c-4：构造器 ID（Rust 注册表 ``readonly.probe`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "readonly.probe"
     """``Probe(into=None, lookahead=None)`` 描述符。
 
     调试探针：parse/build/sizeof 时打印 path + 可选 stream peek + 可选 context dump。
@@ -2969,6 +2979,8 @@ def HexDump(subcon):
 
 
 class ChecksumDescriptor:
+    #: BL-07c-4：构造器 ID（Rust 注册表 ``readonly.checksum`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "readonly.checksum"
     """``Checksum(checksumfield, hashfunc, bytesfunc=None, start=None, end=None)`` 描述符。
 
     校验和节点：parse 校验 hash，build 计算 hash。
@@ -3294,6 +3306,8 @@ __all__ = list(__all__) + ["EnumInteger", "EnumIntegerString"]
 
 
 class EnumDescriptor:
+    #: BL-07c-4：构造器 ID（Rust 注册表 ``lookup.enum`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "lookup.enum"
     """``Enum(subcon, *merge, **mapping)`` 描述符。
 
     枚举映射：subcon 整数 ↔ label 字符串（int-convertible）。对应 Python construct
@@ -3373,6 +3387,8 @@ def Enum(subcon, *merge, **mapping):
 
 
 class FlagsEnumDescriptor:
+    #: BL-07c-4：构造器 ID（Rust 注册表 ``lookup.flags_enum`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "lookup.flags_enum"
     """``FlagsEnum(subcon, *merge, **flags)`` 描述符。
 
     标志位枚举：subcon 整数 → dict（每 flag 一 bool）。对应 Python construct
@@ -3429,6 +3445,8 @@ def FlagsEnum(subcon, *merge, **flags):
 
 
 class MappingDescriptor:
+    #: BL-07c-4：构造器 ID（Rust 注册表 ``lookup.mapping`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "lookup.mapping"
     """``Mapping(subcon, mapping)`` 描述符。
 
     通用对象映射：subcon 对象 ↔ 任意对象（key/value 任意 hashable）。对应 Python
@@ -3490,6 +3508,8 @@ def Mapping(subcon, mapping):
 
 
 class OneOfDescriptor:
+    #: BL-07c-4：构造器 ID（Rust 注册表 ``lookup.one_of`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "lookup.one_of"
     """``OneOf(subcon, valids)`` 描述符。
 
     单值校验：parse/build 校验 inner 结果 ∈ valids。对应 Python construct
@@ -3535,6 +3555,8 @@ def OneOf(subcon, valids):
 
 
 class NoneOfDescriptor:
+    #: BL-07c-4：构造器 ID（Rust 注册表 ``lookup.none_of`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "lookup.none_of"
     """``NoneOf(subcon, invalids)`` 描述符。
 
     排除值校验：parse/build 校验 inner 结果 ∉ invalids。对应 Python construct
@@ -3613,6 +3635,8 @@ class Renamed:
 
 
 class UnionDescriptor:
+    #: BL-07c-4：构造器 ID（Rust 注册表 ``struct.union`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "struct.union"
     """``Union(parsefrom, *subcons, **subconskw)`` 描述符。
 
     联合体：多视角 parse（每 subcon 独立 parse 后回退到 fallback）。对应 Python
@@ -3670,6 +3694,8 @@ def Union(parsefrom, *subcons, **subconskw):
 
 
 class SequenceDescriptor:
+    #: BL-07c-4：构造器 ID（Rust 注册表 ``struct.sequence`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "struct.sequence"
     """``Sequence(*subcons, **subconskw)`` 描述符。
 
     位置序字段序列：parse 产出 list（按 subcons 顺序）。对应 Python construct
@@ -3853,6 +3879,8 @@ def ProcessRotateLeft(amount, group, subcon):
 
 
 class NamedTupleDescriptor:
+    #: BL-07c-4：构造器 ID（Rust 注册表 ``struct.named_tuple`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "struct.named_tuple"
     """``NamedTuple(tuplename, tuplefields, subcon)`` 描述符。
 
     NamedTuple 包装：把 inner（Struct/Sequence/Array/GreedyRange）结果转为

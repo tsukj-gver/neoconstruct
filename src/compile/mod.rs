@@ -45,7 +45,6 @@ use crate::nodes::bitwise::BitwiseNode;
 use crate::nodes::bytes::BytesLength;
 use crate::nodes::check_node::CheckNode;
 use crate::nodes::checksum::{BuiltinHash, BytesSource, ChecksumNode, HashFunc};
-use crate::nodes::computed::ComputedNode;
 use crate::nodes::const_node::ConstNode;
 use crate::nodes::default_node::DefaultNode;
 use crate::nodes::enum_node::EnumNode;
@@ -63,7 +62,6 @@ use crate::nodes::probe::ProbeNode;
 use crate::nodes::process_rotate_left::ProcessRotateLeftNode;
 use crate::nodes::process_xor::{ProcessXorNode, XorPad};
 use crate::nodes::rebuild::RebuildNode;
-use crate::nodes::select::SelectNode;
 use crate::nodes::sequence::{SequenceField, SequenceNode};
 use crate::nodes::stop_if::StopIfCondition;
 use crate::nodes::strings::encoding::Encoding;
@@ -75,8 +73,6 @@ use crate::nodes::struct_node::{
 };
 use crate::nodes::struct_ref::StructRefNode;
 use crate::nodes::switch::{SwitchCase, SwitchKey, SwitchNode};
-use crate::nodes::tell::TellNode;
-use crate::nodes::terminated::TerminatedNode;
 use crate::nodes::union::{ParseFrom, UnionNode, UnionSubcon};
 use crate::nodes::{Construct, Node};
 use crate::schema::CompiledSchema;
@@ -424,6 +420,7 @@ fn resolve_context_name(
         name
     )))
 }
+// 【07d 删除项·过渡】`"Renamed"` / `__module__` 元数据判定仅过渡到 07d（BL-07c-4 决定），07d 删除。
 
 /// 预扫描 subcons 中命名成员的局部名（push 到作用域后再递归编译）。
 ///
@@ -595,7 +592,8 @@ fn build_node_legacy(
     //（由 ConstructorId "primitive.greedy_bytes" / "primitive.bytes_integer" 分派）。
 
     // 4. StructMixin 子类引用 → Node::StructRef
-    //    识别条件：desc 是类型（PyType）且拥有 `_construct_compiled` 属性。
+    //    【07d 窄例外·保留】这是 StructMixin **类引用**，不是描述符实例/ConstructorSpec（无 __constructor_id__），
+    //    不进入注册表；识别条件保持 `is_structmixin_subclass`（hasattr `_construct_compiled`）。
     //    对方可能尚未编译（延迟桩），此时仍构建 StructRef（存类引用），
     //    运行时通过 resolve_schema 动态解析。
     if let Ok(cls_type) = desc.downcast::<PyType>() {
@@ -605,317 +603,19 @@ fn build_node_legacy(
         }
     }
 
-    // 5. 纯 Python 描述符（按类型名识别）。
-    //    这些描述符定义在 Python 侧（_descriptors.py / _conditional.py / _mixin.py），
-    //    不需要 Rust pyclass，通过 duck typing（type name）识别。
-    let type_name = desc
-        .get_type()
-        .name()
-        .map_err(|e| ConstructError::Compilation {
-            message: format!("failed to get descriptor type name: {}", e),
-        })?;
-    // 直接 match to_str() 返回的 &str，避免一次性 String 分配。
-    // type_name（Bound<PyString>）在 match 期间保持存活，供 &str 借用。
-    match type_name
-        .to_str()
-        .map_err(|e| ConstructError::Compilation {
-            message: format!("descriptor type name is not valid UTF-8: {}", e),
-        })? {
-        // TellDescriptor（无参数）→ TellNode。
-        // TellDescriptor._expr_params 返回 {}（无表达式参数），expr_programs 对应位置为 None。
-        "TellDescriptor" => return Ok(Node::Tell(TellNode::new())),
-        // ComputedDescriptor（带表达式）→ ComputedNode { expr: program }。
-        // ComputedDescriptor._expr_params 返回 {"func": <expr>}，编译期生成 "func" 键的 ExprOp 列表。
-        "ComputedDescriptor" => {
-            // 从 expr_programs 取该字段的 "func" 参数
-            let field_exprs = expr_programs.get(field_index).and_then(Option::as_ref);
-            // expr_programs 中可能为 None：ComputedDescriptor 应总是有 "func" 表达式。
-            // 但若用户传入了不可编译常量（bytes/str 等；int 常量会编译为 Const），
-            // 此时 expr_programs 对应位置为 None。理论上 Computed 总需要表达式，
-            // 但为防御性，若为 None 视为编译错误。
-            let field_exprs_dict =
-                match field_exprs {
-                    Some(d) => d.bind(py).downcast::<PyDict>().map_err(|_| {
-                        ConstructError::Compilation {
-                            message: "ComputedDescriptor expression program must be a dict"
-                                .to_string(),
-                        }
-                    })?,
-                    None => {
-                        return Err(ConstructError::Compilation {
-                            message: format!(
-                                "ComputedDescriptor requires an expression program ('func'), \
-                             but no expression was provided for field index {}. \
-                             Use Computed(expr) with a FieldRef/ExprRef expression.",
-                                field_index
-                            ),
-                        });
-                    }
-                };
-            let ops_list = field_exprs_dict
-                .get_item("func")
-                .map_err(|e| ConstructError::Compilation {
-                    message: format!("failed to get 'func' from ComputedDescriptor: {}", e),
-                })?
-                .ok_or_else(|| ConstructError::Compilation {
-                    message: format!(
-                        "ComputedDescriptor expression program is missing 'func' key (field index {})",
-                        field_index
-                    ),
-                })?;
-            let ops = parse_expr_ops_from_py(&ops_list)?;
-            let program = ExprProgram::new(ops);
-            return Ok(Node::Computed(ComputedNode::new(program)));
-        }
-        // BL-07c-3：Subconstruct/Peek/RawCopy/Rebuild/Pass 类名臂已删除（由 ConstructorId "wrappers.*" 分派）。
-        // AdapterDescriptor → AdapterCallbackNode（用户面 Adapter 嵌入 Struct 钩子）。
-        // subcon 在 Rust 内执行，_decode/_encode 通过 Py<PyAny> 引用回调。
-        //
-        // 识别方式（双重）：
-        // 1. type name == "AdapterDescriptor"（直接匹配，用户用 AdapterDescriptor 基类）
-        // 2. duck typing：desc 同时拥有可调用的 _decode 和 _encode 方法
-        //    （识别任意用户 Adapter 子类，无需用户重设 __class__.__name__）。
-        // 双重识别保证：直接用 AdapterDescriptor 基类的用户和继承 Adapter 的用户都能工作。
-        "AdapterDescriptor" => {
-            return Ok(Node::AdapterCallback(build_adapter_callback_node(
-                py,
-                desc,
-                field_index,
-                expr_programs,
-                field_names,
-            )?));
-        }
-        // === Conditional ===
-        // IfThenElseDescriptor → IfThenElseNode（双分支条件）。
-        // condfunc 编译期分类（与 StopIfDescriptor 同模式）：
-        //   - Python bool → StopIfCondition::Always / Never
-        //   - FieldRef/ExprRef → StopIfCondition::Expr（从 expr_programs[field_index]["cond"] 取）
-        // thensubcon / elsesubcon 递归编译（沿用 field_index，与 BitwiseDescriptor 同模式）。
-        "IfThenElseDescriptor" => {
-            return Ok(Node::IfThenElse(build_if_then_else_node(
-                py,
-                desc,
-                field_index,
-                expr_programs,
-                field_names,
-            )?));
-        }
-        // SwitchDescriptor → SwitchNode（多分支条件）。
-        // keyfunc 编译期分类（ConstInt / IntExpr / FieldRef / 复杂表达式拒绝）。
-        // cases 是 Python dict，编译期展开为 Vec<SwitchCase>。
-        // default 递归编译（None → Pass，对齐 Python L4032）。
-        "SwitchDescriptor" => {
-            return Ok(Node::Switch(build_switch_node(
-                py,
-                desc,
-                field_index,
-                expr_programs,
-                field_names,
-            )?));
-        }
-        // SelectDescriptor → SelectNode（多分支尝试）。
-        // subcons 是 Python list，递归编译每个元素（与 PrefixedArray subcons 同模式）。
-        "SelectDescriptor" => {
-            let subcons_obj = desc
-                .getattr("subcons")
-                .map_err(|e| ConstructError::Compilation {
-                    message: format!(
-                        "SelectDescriptor missing 'subcons' attribute: {} (field index {})",
-                        e, field_index
-                    ),
-                })?;
-            let subcons_list =
-                subcons_obj
-                    .downcast::<PyList>()
-                    .map_err(|_| ConstructError::Compilation {
-                        message: format!(
-                            "SelectDescriptor 'subcons' must be a list (field index {})",
-                            field_index
-                        ),
-                    })?;
-            let mut nodes = Vec::with_capacity(subcons_list.len());
-            for sub_desc in subcons_list.iter() {
-                let sub_node = build_node_from_descriptor(
-                    py,
-                    &sub_desc,
-                    field_index,
-                    expr_programs,
-                    field_names,
-                    false,
-                )?;
-                nodes.push(sub_node);
-            }
-            return Ok(Node::Select(SelectNode::new(nodes)));
-        }
-        // FocusedSeqDescriptor → FocusedSeqNode（聚焦字段序列）。
-        // parsebuildfrom 在编译期解析为 focus_idx。
-        // subcons 是 Python list（Renamed 包装或匿名 subcon）。
-        "FocusedSeqDescriptor" => {
-            return Ok(Node::FocusedSeq(build_focused_seq_node(
-                py,
-                desc,
-                field_index,
-                expr_programs,
-                field_names,
-            )?));
-        }
-        // === Streams ===
-        // SeekDescriptor → SeekNode（流定位）。
-        // at 可为 int 常量或 FieldRef/ExprRef 表达式（与 StopIf condfunc 同模式）。
-        // whence 是 int 0/1/2，编译期翻译为 Whence enum。
-        // BL-07c-2：Seek/Pointer/Prefixed 类名臂已删除（由 ConstructorId "streams.*" 分派）。
-        // === Const / Default / Check ===
-        // ConstDescriptor → ConstNode（常量校验 + 值匹配）。
-        // value 是任意 Python 对象；subcon 由 Python 层在缺省时推断为 Bytes(len)。
-        // 递归编译 subcon（沿用 field_index，与 Subconstruct 同模式）。
-        "ConstDescriptor" => {
-            return Ok(Node::Const(build_const_node(
-                py,
-                desc,
-                field_index,
-                expr_programs,
-                field_names,
-            )?));
-        }
-        // DefaultDescriptor → DefaultNode（默认值填充）。
-        // value 在 Python 层若为 FieldRef/ExprRef/int 则编译为 ExprProgram
-        // （从 expr_programs[field_index]["value"] 取，与 Rebuild func 同模式）。
-        // 递归编译 subcon。
-        "DefaultDescriptor" => {
-            return Ok(Node::Default(build_default_node(
-                py,
-                desc,
-                field_index,
-                expr_programs,
-                field_names,
-            )?));
-        }
-        // CheckDescriptor → CheckNode（断言，func 是 ExprProgram）。
-        // 约定作为 RO 字段使用（rfield 包装）；func 从 expr_programs 取。
-        "CheckDescriptor" => {
-            return Ok(Node::Check(build_check_node(
-                py,
-                desc,
-                field_index,
-                expr_programs,
-            )?));
-        }
-        // === Terminated / Probe ===
-        // TerminatedDescriptor → TerminatedNode（singleton，无参数）。
-        // 对应 Python construct `Terminated`（core.py L4727）。
-        // _expr_params 协议返回空 dict，expr_programs 对应位置为 None。
-        "TerminatedDescriptor" => return Ok(Node::Terminated(TerminatedNode::new())),
-        // ProbeDescriptor → ProbeNode（调试探针）。
-        // into 是可选字段名引用（FieldName）；lookahead 是可选编译期 usize 常量。
-        // 注入宿主字段名作 path_label（探针输出定位到字段，lazy path 下
-        // 叶节点 path 恒为 "root"，不注入则所有探针都打 "root"）。
-        "ProbeDescriptor" => {
-            return Ok(Node::Probe(
-                build_probe_node(py, desc, field_index)?
-                    .with_path_label(field_names.get(field_index).cloned()),
-            ));
-        }
-        // BL-07c-3：Aligned/Hex/HexDump 类名臂已删除（由 ConstructorId "wrappers.*" 分派）。
-        "ChecksumDescriptor" => {
-            return Ok(Node::Checksum(build_checksum_node(
-                py,
-                desc,
-                field_index,
-                expr_programs,
-                field_names,
-            )?));
-        }
-        // === Enum / Mapping / Union / Sequence / Process 系列 / NamedTuple ===
-        // EnumDescriptor → EnumNode（Rust Node）。
-        // decmapping/encmapping 在 Python 描述符中已构造，编译期直接物化 Py<PyDict>。
-        // EnumInteger 类从 neoconstruct._internals 加载（fallback 路径用）。
-        "EnumDescriptor" => {
-            return Ok(Node::Enum(build_enum_node(
-                py,
-                desc,
-                field_index,
-                field_names,
-            )?));
-        }
-        // FlagsEnumDescriptor → FlagsEnumNode。
-        // flags 编译期物化为 Vec<(Py<PyString>, i64)>；encmapping 物化为 Py<PyDict>。
-        "FlagsEnumDescriptor" => {
-            return Ok(Node::FlagsEnum(build_flags_enum_node(
-                py,
-                desc,
-                field_index,
-                field_names,
-            )?));
-        }
-        // MappingDescriptor → MappingNode（TypeError 捕获在 Node 内实现）。
-        "MappingDescriptor" => {
-            return Ok(Node::Mapping(build_mapping_node(
-                py,
-                desc,
-                field_index,
-                field_names,
-            )?));
-        }
-        // OneOfDescriptor → OneOfNode。valids 编译期转 frozenset 物化。
-        "OneOfDescriptor" => {
-            return Ok(Node::OneOf(build_one_of_node(
-                py,
-                desc,
-                field_index,
-                field_names,
-            )?));
-        }
-        // NoneOfDescriptor → NoneOfNode。
-        "NoneOfDescriptor" => {
-            return Ok(Node::NoneOf(build_none_of_node(
-                py,
-                desc,
-                field_index,
-                field_names,
-            )?));
-        }
-        // UnionDescriptor → UnionNode（含 ParseFrom 编译 + name→index 解析）。
-        "UnionDescriptor" => {
-            return Ok(Node::Union(build_union_node(
-                py,
-                desc,
-                field_index,
-                expr_programs,
-                field_names,
-            )?));
-        }
-        // SequenceDescriptor → SequenceNode（PyList sink + context nesting）。
-        "SequenceDescriptor" => {
-            return Ok(Node::Sequence(build_sequence_node(
-                py,
-                desc,
-                field_index,
-                expr_programs,
-                field_names,
-            )?));
-        }
-        // BL-07c-3：ProcessXor/ProcessRotateLeft 类名臂已删除（由 ConstructorId "wrappers.*" 分派）。
-        "NamedTupleDescriptor" => {
-            return Ok(Node::NamedTuple(build_named_tuple_node(
-                py,
-                desc,
-                field_index,
-                field_names,
-            )?));
-        }
-        _ => {
-            // Adapter duck typing 分支：识别用户继承的 Adapter 子类
-            // （type name 非 "AdapterDescriptor"）。通过 hasattr 检查 _decode/_encode。
-            if is_adapter_like(desc) {
-                return Ok(Node::AdapterCallback(build_adapter_callback_node(
-                    py,
-                    desc,
-                    field_index,
-                    expr_programs,
-                    field_names,
-                )?));
-            }
-        }
+    // 5. 【07d 删除项·过渡】BL-07c-4：全部按类型名识别的 match 臂已迁移到 ConstructorId 分派（见 build_node_with_meta），
+    //    此处只剩 Adapter duck typing：识别**未声明 `__constructor_id__`** 的用户对象（同时具备可调用
+    //    `_decode` / `_encode`）。AdapterDescriptor 子类携带 ID，不会到达此处。
+    //    Lead 决定（task-242）：此 duck fallback **仅过渡到 07d**，07d 必须删除并登记兼容变化。
+    //    BL-07a 起的其它 duck 判定（`"Renamed"` / `__module__`）见 collect_local_names（07d 处理）。
+    if is_adapter_like(desc) {
+        return Ok(Node::AdapterCallback(build_adapter_callback_node(
+            py,
+            desc,
+            field_index,
+            expr_programs,
+            field_names,
+        )?));
     }
 
     // 6. 全部失败 → Compilation error
@@ -1484,7 +1184,7 @@ fn classify_condfunc(
 }
 
 /// 从 `IfThenElseDescriptor` 构建 `IfThenElseNode`。
-fn build_if_then_else_node(
+pub(crate) fn build_if_then_else_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
@@ -1546,7 +1246,7 @@ fn build_if_then_else_node(
 }
 
 /// 从 `SwitchDescriptor` 构建 `SwitchNode`。
-fn build_switch_node(
+pub(crate) fn build_switch_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
@@ -1679,7 +1379,7 @@ fn build_switch_node(
 }
 
 /// 从 `FocusedSeqDescriptor` 构建 `FocusedSeqNode`。
-fn build_focused_seq_node(
+pub(crate) fn build_focused_seq_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
@@ -1902,7 +1602,7 @@ pub(crate) fn build_rebuild_node(
 ///
 /// AdapterCallbackNode 在执行树内，2 次 FFI（parse 入口 + _decode 回调）。
 /// 用户主动继承 Adapter = 显式接受该折衷。
-fn build_adapter_callback_node(
+pub(crate) fn build_adapter_callback_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
@@ -2231,7 +1931,7 @@ fn with_field_context(err: ConstructError, field_name: &str) -> ConstructError {
 ///
 /// ConstDescriptor 字段：subcon（描述符）+ value（任意 Python 对象）。
 /// Python 层在缺省 subcon 时已自动推断为 Bytes(len(value))（针对 bytes value）。
-fn build_const_node(
+pub(crate) fn build_const_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
@@ -2275,7 +1975,7 @@ fn build_const_node(
 ///
 /// DefaultDescriptor 字段：subcon（描述符）+ value（FieldRef/ExprRef/int）。
 /// value 编译为 ExprProgram（从 expr_programs[field_index]["value"] 取，与 Rebuild 同模式）。
-fn build_default_node(
+pub(crate) fn build_default_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
@@ -2344,7 +2044,7 @@ fn build_default_node(
 ///
 /// CheckDescriptor 字段：func（FieldRef/ExprRef/int）。
 /// func 编译为 ExprProgram（从 expr_programs[field_index]["func"] 取）。
-fn build_check_node(
+pub(crate) fn build_check_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
@@ -2395,7 +2095,7 @@ fn build_check_node(
 /// ProbeDescriptor 字段：into（None 或字段名字符串）+ lookahead（None 或 usize）。
 ///
 /// into 用 `FieldName`（而非 ExprProgram）承载，详见 probe.rs 模块级注释。
-fn build_probe_node(
+pub(crate) fn build_probe_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
@@ -2658,7 +2358,7 @@ pub(crate) fn build_hexdump_node(
 /// - hashfunc.type() == "neoconstruct._hashalgo.HashAlgo" → BuiltinHash（按 .name 取值）
 /// - hashfunc.is_callable() → PythonCallable
 /// - 否则 CompilationError
-fn build_checksum_node(
+pub(crate) fn build_checksum_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
@@ -2847,7 +2547,7 @@ fn build_checksum_node(
 ///
 /// `EnumDescriptor` 字段：`subcon` + `decmapping`（dict int→EnumIntegerString）
 /// 与 `encmapping`（dict str→int）。`EnumInteger` 类从 `neoconstruct._internals` 加载。
-fn build_enum_node(
+pub(crate) fn build_enum_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
@@ -2908,7 +2608,7 @@ fn build_enum_node(
 }
 
 /// 从 `FlagsEnumDescriptor` 构建 `FlagsEnumNode`。
-fn build_flags_enum_node(
+pub(crate) fn build_flags_enum_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
@@ -2961,7 +2661,7 @@ fn build_flags_enum_node(
 }
 
 /// 从 `MappingDescriptor` 构建 `MappingNode`（TypeError 捕获在 Node 内实现）。
-fn build_mapping_node(
+pub(crate) fn build_mapping_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
@@ -3000,7 +2700,7 @@ fn build_mapping_node(
 
 /// 从 `OneOfDescriptor` 构建 `OneOfNode`。
 /// valids 编译期转 frozenset 物化（list/set 输入统一）。
-fn build_one_of_node(
+pub(crate) fn build_one_of_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
@@ -3039,7 +2739,7 @@ fn build_one_of_node(
 }
 
 /// 从 `NoneOfDescriptor` 构建 `NoneOfNode`。
-fn build_none_of_node(
+pub(crate) fn build_none_of_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
@@ -3082,7 +2782,7 @@ fn build_none_of_node(
 /// 从 `UnionDescriptor` 构建 `UnionNode`。
 /// parsefrom 编译期分类：None / int Index / str Name（编译期 name→index 解析）/
 /// 表达式 Expr（编译为 ExprProgram）。
-fn build_union_node(
+pub(crate) fn build_union_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
@@ -3188,7 +2888,7 @@ fn build_union_node(
 }
 
 /// 从 `SequenceDescriptor` 构建 `SequenceNode`（RO 字段不从 list 取值）。
-fn build_sequence_node(
+pub(crate) fn build_sequence_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,
@@ -3338,7 +3038,7 @@ pub(crate) fn build_process_rotate_left_node(
 }
 
 /// 从 `NamedTupleDescriptor` 构建 `NamedTupleNode`。
-fn build_named_tuple_node(
+pub(crate) fn build_named_tuple_node(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     field_index: usize,

@@ -809,8 +809,541 @@ const SUBCONSTRUCT: ConstructorEntry = only_subcon(
     super::family_c3::build_subconstruct,
 );
 
+// ---------------------------------------------------------------------------
+// BL-07c-4：adapter / conditional / lookup / struct / readonly
+// ---------------------------------------------------------------------------
+
+/// `adapter.callback`：subcon 子槽位；`_decode` / `_encode` 为类方法（非参数）。
+const ADAPTER: ConstructorEntry = entry(
+    "adapter.callback",
+    Family::Adapter,
+    &[ParamSpec {
+        name: "subcon",
+        kind: ParamKind::Child,
+        required: true,
+    }],
+    &[],
+    &[ChildSlotSpec {
+        attr: "subcon",
+        shape: ChildShape::Single,
+    }],
+    super::family_c4::build_adapter,
+);
+
+/// `conditional.focused_seq`：parsebuildfrom（int 静态）+ subcons（列表子槽位）。
+const FOCUSED_SEQ: ConstructorEntry = entry(
+    "conditional.focused_seq",
+    Family::Conditional,
+    &[
+        ParamSpec {
+            name: "parsebuildfrom",
+            kind: ParamKind::Static,
+            required: true,
+        },
+        ParamSpec {
+            name: "subcons",
+            kind: ParamKind::Child,
+            required: true,
+        },
+    ],
+    &[],
+    &[ChildSlotSpec {
+        attr: "subcons",
+        shape: ChildShape::List,
+    }],
+    super::family_c4::build_focused_seq,
+);
+
+/// `conditional.if_then_else`：condfunc（bool 静态；否则站点 `cond`，非 bool int 也编程序）+ 两分支子槽位。
+const IF_THEN_ELSE: ConstructorEntry = entry(
+    "conditional.if_then_else",
+    Family::Conditional,
+    &[
+        ParamSpec {
+            name: "condfunc",
+            kind: ParamKind::StaticOrExprSite {
+                int_literal_is_expr: true,
+            },
+            required: true,
+        },
+        ParamSpec {
+            name: "thensubcon",
+            kind: ParamKind::Child,
+            required: true,
+        },
+        ParamSpec {
+            name: "elsesubcon",
+            kind: ParamKind::Child,
+            required: true,
+        },
+    ],
+    &[ExprSiteSpec {
+        site_id: "cond",
+        param: "condfunc",
+        expected_type: ExprTypeRef::Bool,
+    }],
+    &[
+        ChildSlotSpec {
+            attr: "thensubcon",
+            shape: ChildShape::Single,
+        },
+        ChildSlotSpec {
+            attr: "elsesubcon",
+            shape: ChildShape::Single,
+        },
+    ],
+    super::family_c4::build_if_then_else,
+);
+
+/// `conditional.select`：subcons（列表子槽位）。
+const SELECT: ConstructorEntry = entry(
+    "conditional.select",
+    Family::Conditional,
+    &[ParamSpec {
+        name: "subcons",
+        kind: ParamKind::Child,
+        required: true,
+    }],
+    &[],
+    &[ChildSlotSpec {
+        attr: "subcons",
+        shape: ChildShape::List,
+    }],
+    super::family_c4::build_select,
+);
+
+/// `conditional.switch`：keyfunc（bool/int 静态；FieldRef/ExprRef → 站点 `key`）+ cases（`{key: subcon}`
+/// 子槽位对列表）与 default（子槽位；Python 缺省 `None` → 旧 `build_switch_node` 落 Pass，故 required=false）。
+const SWITCH: ConstructorEntry = entry(
+    "conditional.switch",
+    Family::Conditional,
+    &[
+        ParamSpec {
+            name: "keyfunc",
+            kind: ParamKind::StaticOrExprSite {
+                int_literal_is_expr: false,
+            },
+            required: true,
+        },
+        ParamSpec {
+            name: "cases",
+            kind: ParamKind::Child,
+            required: true,
+        },
+        ParamSpec {
+            name: "default",
+            kind: ParamKind::Child,
+            required: false,
+        },
+    ],
+    &[ExprSiteSpec {
+        site_id: "key",
+        param: "keyfunc",
+        expected_type: ExprTypeRef::Int,
+    }],
+    &[
+        ChildSlotSpec {
+            attr: "cases",
+            shape: ChildShape::ListOfPairs,
+        },
+        ChildSlotSpec {
+            attr: "default",
+            shape: ChildShape::Single,
+        }, // None → Pass（旧 build_switch_node）
+    ],
+    super::family_c4::build_switch,
+);
+
+/// `lookup.enum` / `lookup.flags_enum` / `lookup.mapping`：subcon + decmapping / encmapping（+ flags）。
+/// FlagsEnum 的 `encmapping` 由 `flags` 派生（`dict(flags)`，非构造参数）→ required=false。
+const ENUM: ConstructorEntry = entry(
+    "lookup.enum",
+    Family::Lookup,
+    &[
+        ParamSpec {
+            name: "subcon",
+            kind: ParamKind::Child,
+            required: true,
+        },
+        ParamSpec {
+            name: "decmapping",
+            kind: ParamKind::Static,
+            required: true,
+        },
+        ParamSpec {
+            name: "encmapping",
+            kind: ParamKind::Static,
+            required: false,
+        },
+    ],
+    &[],
+    &[ChildSlotSpec {
+        attr: "subcon",
+        shape: ChildShape::Single,
+    }],
+    super::family_c4::build_enum,
+);
+
+const FLAGS_ENUM: ConstructorEntry = entry(
+    "lookup.flags_enum",
+    Family::Lookup,
+    &[
+        ParamSpec {
+            name: "subcon",
+            kind: ParamKind::Child,
+            required: true,
+        },
+        ParamSpec {
+            name: "flags",
+            kind: ParamKind::Static,
+            required: true,
+        },
+        ParamSpec {
+            name: "encmapping",
+            kind: ParamKind::Static,
+            required: false,
+        },
+    ],
+    &[],
+    &[ChildSlotSpec {
+        attr: "subcon",
+        shape: ChildShape::Single,
+    }],
+    super::family_c4::build_flags_enum,
+);
+
+const MAPPING: ConstructorEntry = entry(
+    "lookup.mapping",
+    Family::Lookup,
+    &[
+        ParamSpec {
+            name: "subcon",
+            kind: ParamKind::Child,
+            required: true,
+        },
+        ParamSpec {
+            name: "decmapping",
+            kind: ParamKind::Static,
+            required: true,
+        },
+        ParamSpec {
+            name: "encmapping",
+            kind: ParamKind::Static,
+            required: true,
+        },
+    ],
+    &[],
+    &[ChildSlotSpec {
+        attr: "subcon",
+        shape: ChildShape::Single,
+    }],
+    super::family_c4::build_mapping,
+);
+
+/// `lookup.none_of` / `lookup.one_of`：subcon + invalids / valids（静态）。
+const NONE_OF: ConstructorEntry = entry(
+    "lookup.none_of",
+    Family::Lookup,
+    &[
+        ParamSpec {
+            name: "subcon",
+            kind: ParamKind::Child,
+            required: true,
+        },
+        ParamSpec {
+            name: "invalids",
+            kind: ParamKind::Static,
+            required: true,
+        },
+    ],
+    &[],
+    &[ChildSlotSpec {
+        attr: "subcon",
+        shape: ChildShape::Single,
+    }],
+    super::family_c4::build_none_of,
+);
+
+const ONE_OF: ConstructorEntry = entry(
+    "lookup.one_of",
+    Family::Lookup,
+    &[
+        ParamSpec {
+            name: "subcon",
+            kind: ParamKind::Child,
+            required: true,
+        },
+        ParamSpec {
+            name: "valids",
+            kind: ParamKind::Static,
+            required: true,
+        },
+    ],
+    &[],
+    &[ChildSlotSpec {
+        attr: "subcon",
+        shape: ChildShape::Single,
+    }],
+    super::family_c4::build_one_of,
+);
+
+/// `struct.named_tuple`：tuplename / tuplefields（静态）+ subcon。
+const NAMED_TUPLE: ConstructorEntry = entry(
+    "struct.named_tuple",
+    Family::Struct,
+    &[
+        ParamSpec {
+            name: "tuplename",
+            kind: ParamKind::Static,
+            required: true,
+        },
+        ParamSpec {
+            name: "tuplefields",
+            kind: ParamKind::Static,
+            required: true,
+        },
+        ParamSpec {
+            name: "subcon",
+            kind: ParamKind::Child,
+            required: true,
+        },
+    ],
+    &[],
+    &[ChildSlotSpec {
+        attr: "subcon",
+        shape: ChildShape::Single,
+    }],
+    super::family_c4::build_named_tuple,
+);
+
+/// `struct.sequence` / `struct.union`：subcons（列表子槽位；union 另有 parsefrom int 静态）。
+const SEQUENCE: ConstructorEntry = entry(
+    "struct.sequence",
+    Family::Struct,
+    &[ParamSpec {
+        name: "subcons",
+        kind: ParamKind::Child,
+        required: true,
+    }],
+    &[],
+    &[ChildSlotSpec {
+        attr: "subcons",
+        shape: ChildShape::List,
+    }],
+    super::family_c4::build_sequence,
+);
+
+const UNION: ConstructorEntry = entry(
+    "struct.union",
+    Family::Struct,
+    &[
+        ParamSpec {
+            name: "parsefrom",
+            kind: ParamKind::Static,
+            required: false,
+        },
+        ParamSpec {
+            name: "subcons",
+            kind: ParamKind::Child,
+            required: true,
+        },
+    ],
+    &[],
+    &[ChildSlotSpec {
+        attr: "subcons",
+        shape: ChildShape::List,
+    }],
+    super::family_c4::build_union,
+);
+
+/// `readonly.check`：func 站点（程序键 `func`；int 常量也编 Const 程序）。
+const CHECK: ConstructorEntry = entry(
+    "readonly.check",
+    Family::ReadOnly,
+    &[ParamSpec {
+        name: "func",
+        kind: ParamKind::StaticOrExprSite {
+            int_literal_is_expr: true,
+        },
+        required: true,
+    }],
+    &[ExprSiteSpec {
+        site_id: "func",
+        param: "func",
+        expected_type: ExprTypeRef::Any,
+    }],
+    &[],
+    super::family_c4::build_check,
+);
+
+/// `readonly.checksum`：checksumfield 子槽位 + hashfunc（静态必填）/ bytesfunc（静态可选；ContextBytes 模式）
+/// 以及 start / end（静态可选；
+/// 两者皆给时 Python 侧产出 `start`/`end` 程序）。值策略 `Control`。
+const CHECKSUM: ConstructorEntry = entry(
+    "readonly.checksum",
+    Family::ReadOnly,
+    &[
+        ParamSpec {
+            name: "checksumfield",
+            kind: ParamKind::Child,
+            required: true,
+        },
+        ParamSpec {
+            name: "hashfunc",
+            kind: ParamKind::Static,
+            required: true,
+        },
+        ParamSpec {
+            name: "bytesfunc",
+            kind: ParamKind::Static,
+            required: false,
+        },
+        ParamSpec {
+            name: "start",
+            kind: ParamKind::StaticOrExprSite {
+                int_literal_is_expr: true,
+            },
+            required: false,
+        },
+        ParamSpec {
+            name: "end",
+            kind: ParamKind::StaticOrExprSite {
+                int_literal_is_expr: true,
+            },
+            required: false,
+        },
+    ],
+    &[
+        ExprSiteSpec {
+            site_id: "start",
+            param: "start",
+            expected_type: ExprTypeRef::Int,
+        },
+        ExprSiteSpec {
+            site_id: "end",
+            param: "end",
+            expected_type: ExprTypeRef::Int,
+        },
+    ],
+    &[ChildSlotSpec {
+        attr: "checksumfield",
+        shape: ChildShape::Single,
+    }],
+    super::family_c4::build_checksum,
+);
+
+/// `readonly.computed`：expr 站点（程序键 `func`；int 常量也编 Const 程序）。
+const COMPUTED: ConstructorEntry = entry(
+    "readonly.computed",
+    Family::ReadOnly,
+    &[ParamSpec {
+        name: "expr",
+        kind: ParamKind::StaticOrExprSite {
+            int_literal_is_expr: true,
+        },
+        required: true,
+    }],
+    &[ExprSiteSpec {
+        site_id: "func",
+        param: "expr",
+        expected_type: ExprTypeRef::Any,
+    }],
+    &[],
+    super::family_c4::build_computed,
+);
+
+/// `readonly.const`：value（任意对象，静态）+ subcon 子槽位（Python 签名 `Const(value, subcon=None)`：
+/// 缺省时 Python 侧按 bytes 长度自动推断 `Bytes(len)`，实例总带属性 → required=false）。
+const CONST: ConstructorEntry = entry(
+    "readonly.const",
+    Family::ReadOnly,
+    &[
+        ParamSpec {
+            name: "value",
+            kind: ParamKind::Static,
+            required: true,
+        },
+        ParamSpec {
+            name: "subcon",
+            kind: ParamKind::Child,
+            required: false,
+        },
+    ],
+    &[],
+    &[ChildSlotSpec {
+        attr: "subcon",
+        shape: ChildShape::Single,
+    }],
+    super::family_c4::build_const,
+);
+
+/// `readonly.default`：subcon + value 站点（程序键 `value`；int 常量也编 Const 程序）。
+const DEFAULT: ConstructorEntry = entry(
+    "readonly.default",
+    Family::ReadOnly,
+    &[
+        ParamSpec {
+            name: "subcon",
+            kind: ParamKind::Child,
+            required: true,
+        },
+        ParamSpec {
+            name: "value",
+            kind: ParamKind::StaticOrExprSite {
+                int_literal_is_expr: true,
+            },
+            required: true,
+        },
+    ],
+    &[ExprSiteSpec {
+        site_id: "value",
+        param: "value",
+        expected_type: ExprTypeRef::Any,
+    }],
+    &[ChildSlotSpec {
+        attr: "subcon",
+        shape: ChildShape::Single,
+    }],
+    super::family_c4::build_default,
+);
+
+/// `readonly.probe`：into（字段名或 None）/ lookahead（静态）；Python 签名 `Probe(into=None, lookahead=None)` → 均可选。
+const PROBE: ConstructorEntry = entry(
+    "readonly.probe",
+    Family::ReadOnly,
+    &[
+        ParamSpec {
+            name: "into",
+            kind: ParamKind::Static,
+            required: false,
+        },
+        ParamSpec {
+            name: "lookahead",
+            kind: ParamKind::Static,
+            required: false,
+        },
+    ],
+    &[],
+    &[],
+    super::family_c4::build_probe,
+);
+
+/// `readonly.tell` / `readonly.terminated`：无参数。
+const TELL: ConstructorEntry = no_params(
+    "readonly.tell",
+    Family::ReadOnly,
+    super::family_c4::build_tell,
+);
+
+const TERMINATED: ConstructorEntry = no_params(
+    "readonly.terminated",
+    Family::ReadOnly,
+    super::family_c4::build_terminated,
+);
+
 /// 全量注册表（**必须**按 `ConstructorId.as_str()` 字典序排列，`lookup` 依赖此不变量）。
 pub static REGISTRY: &[ConstructorEntry] = &[
+    ADAPTER,
     ARRAY,
     ELEMENT,
     GREEDY_RANGE,
@@ -818,6 +1351,15 @@ pub static REGISTRY: &[ConstructorEntry] = &[
     PREFIXED_ARRAY,
     REPEAT_UNTIL,
     STOP_IF,
+    FOCUSED_SEQ,
+    IF_THEN_ELSE,
+    SELECT,
+    SWITCH,
+    ENUM,
+    FLAGS_ENUM,
+    MAPPING,
+    NONE_OF,
+    ONE_OF,
     BITS_INTEGER,
     BYTES,
     BYTES_INTEGER,
@@ -825,6 +1367,14 @@ pub static REGISTRY: &[ConstructorEntry] = &[
     GREEDY_BYTES,
     VARINT,
     ZIGZAG,
+    CHECK,
+    CHECKSUM,
+    COMPUTED,
+    CONST,
+    DEFAULT,
+    PROBE,
+    TELL,
+    TERMINATED,
     POINTER,
     PREFIXED,
     SEEK,
@@ -834,6 +1384,9 @@ pub static REGISTRY: &[ConstructorEntry] = &[
     NULL_TERMINATED,
     PADDED_STRING,
     PASCAL_STRING,
+    NAMED_TUPLE,
+    SEQUENCE,
+    UNION,
     ALIGNED,
     BITS_SWAPPED,
     BITWISE,
@@ -1272,13 +1825,13 @@ mod tests {
         );
         // 生产 lookup/all 不受影响。
         assert!(lookup("wrappers.custom").is_none());
-        assert_eq!(all().len(), 38);
+        assert_eq!(all().len(), 59);
         // lookup_with / all_with 看见 overlay；同 ID 覆盖以 overlay 为准。
         assert!(lookup_with(Some(&overlay), "wrappers.custom").is_some());
         assert!(lookup_with(Some(&overlay), "primitive.bytes").is_some());
         assert!(lookup_with(None, "wrappers.custom").is_none());
         let all_o = all_with(Some(&overlay));
-        assert_eq!(all_o.len(), 39);
+        assert_eq!(all_o.len(), 60);
         check_entries(all_o).expect("overlay entries consistent");
         overlay.insert(
             "primitive.bytes",

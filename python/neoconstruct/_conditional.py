@@ -29,6 +29,8 @@ from ._normalize import Mismatch, enum_value, to_mapping
 
 
 class IfThenElseDescriptor:
+    #: BL-07c-4：构造器 ID（Rust 注册表 ``conditional.if_then_else`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "conditional.if_then_else"
     """``IfThenElse(condfunc, thensubcon, elsesubcon)`` 描述符。
 
     双分支条件：求值 condfunc，根据结果选择 then/else 子树委托。
@@ -125,6 +127,8 @@ def If(condfunc, subcon):
 
 
 class SwitchDescriptor:
+    #: BL-07c-4：构造器 ID（Rust 注册表 ``conditional.switch`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "conditional.switch"
     """``Switch(keyfunc, cases, default=Pass)`` 描述符。
 
     多分支条件：求值 keyfunc，根据结果在 cases dict 中匹配。
@@ -253,6 +257,8 @@ def Switch(keyfunc, cases, default=None):
 
 
 class SelectDescriptor:
+    #: BL-07c-4：构造器 ID（Rust 注册表 ``conditional.select`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "conditional.select"
     """``Select(*subcons)`` 描述符。
 
     多分支尝试：遍历 subcons，首个成功者胜出。ExplicitError 不被吞掉，直接传播。
@@ -305,6 +311,8 @@ def Select(*subcons):
 
 
 class FocusedSeqDescriptor:
+    #: BL-07c-4：构造器 ID（Rust 注册表 ``conditional.focused_seq`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "conditional.focused_seq"
     """``FocusedSeq(parsebuildfrom, *subcons)`` 描述符。
 
     聚焦字段序列：parse 返回聚焦字段的值（不是用户类实例），

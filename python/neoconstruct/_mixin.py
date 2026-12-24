@@ -312,6 +312,8 @@ def wfield(subcon, *, default=_MISSING, context=None):
 
 
 class TellDescriptor:
+    #: BL-07c-4：构造器 ID（Rust 注册表 ``readonly.tell`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "readonly.tell"
     """记录当前流位置的描述符。无参数。
 
     使用方式：``rfield(Tell())``。
@@ -348,6 +350,8 @@ def Tell():
 
 
 class ComputedDescriptor:
+    #: BL-07c-4：构造器 ID（Rust 注册表 ``readonly.computed`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "readonly.computed"
     """从表达式计算值的描述符。
 
     使用方式：``rfield(Computed(end - start))``。

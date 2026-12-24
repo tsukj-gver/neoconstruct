@@ -56,19 +56,46 @@ SHADOW_NAME_TO_ID = {
     "HexDumpDescriptor": "wrappers.hex_dump",  # 07c-3
     "ProcessXorDescriptor": "wrappers.process_xor",  # 07c-3
     "ProcessRotateLeftDescriptor": "wrappers.process_rotate_left",  # 07c-3
+    "IfThenElseDescriptor": "conditional.if_then_else",  # 07c-4
+    "SwitchDescriptor": "conditional.switch",  # 07c-4
+    "SelectDescriptor": "conditional.select",  # 07c-4
+    "FocusedSeqDescriptor": "conditional.focused_seq",  # 07c-4
+    "AdapterDescriptor": "adapter.callback",  # 07c-4
+    "EnumDescriptor": "lookup.enum",  # 07c-4
+    "FlagsEnumDescriptor": "lookup.flags_enum",  # 07c-4
+    "MappingDescriptor": "lookup.mapping",  # 07c-4
+    "OneOfDescriptor": "lookup.one_of",  # 07c-4
+    "NoneOfDescriptor": "lookup.none_of",  # 07c-4
+    "UnionDescriptor": "struct.union",  # 07c-4
+    "SequenceDescriptor": "struct.sequence",  # 07c-4
+    "NamedTupleDescriptor": "struct.named_tuple",  # 07c-4
+    "ConstDescriptor": "readonly.const",  # 07c-4
+    "DefaultDescriptor": "readonly.default",  # 07c-4
+    "CheckDescriptor": "readonly.check",  # 07c-4
+    "TerminatedDescriptor": "readonly.terminated",  # 07c-4
+    "ProbeDescriptor": "readonly.probe",  # 07c-4
+    "ChecksumDescriptor": "readonly.checksum",  # 07c-4
+    "TellDescriptor": "readonly.tell",  # 07c-4（_mixin）
+    "ComputedDescriptor": "readonly.computed",  # 07c-4（_mixin）
 }
 
 # BL-07a 已声明 ID 的公开描述符类（按名排序）。
 DECLARED = [
-    "ArrayDescriptor", "BitsIntegerDescriptor", "BytesDescriptor", "BytesIntegerDescriptor",
-    "CStringDescriptor", "ElementDescriptor", "FormatFieldDescriptor", "GreedyBytesDescriptor",
-    "GreedyRangeDescriptor", "GreedyStringDescriptor", "IndexDescriptor", "NullStrippedDescriptor",
-    "NullTerminatedDescriptor", "PaddedStringDescriptor", "PascalStringDescriptor", "PointerDescriptor",
-    "PrefixedArrayDescriptor", "PrefixedDescriptor", "RepeatUntilDescriptor", "SeekDescriptor",
-    "StopIfDescriptor", "VarIntDescriptor", "ZigZagDescriptor", "AlignedDescriptor", "BitwiseDescriptor",
-    "BitsSwappedDescriptor", "ByteSwappedDescriptor", "BytewiseDescriptor", "HexDescriptor", "HexDumpDescriptor",
-    "PaddingDescriptor", "PassDescriptor", "PeekDescriptor", "ProcessRotateLeftDescriptor", "ProcessXorDescriptor",
-    "RawCopyDescriptor", "RebuildDescriptor", "SubconstructDescriptor",
+    "AdapterDescriptor", "AlignedDescriptor", "ArrayDescriptor", "BitsIntegerDescriptor",
+    "BitsSwappedDescriptor", "BitwiseDescriptor", "ByteSwappedDescriptor", "BytesDescriptor",
+    "BytesIntegerDescriptor", "BytewiseDescriptor", "CStringDescriptor", "CheckDescriptor",
+    "ChecksumDescriptor", "ConstDescriptor", "DefaultDescriptor", "ElementDescriptor",
+    "EnumDescriptor", "FlagsEnumDescriptor", "FocusedSeqDescriptor", "FormatFieldDescriptor",
+    "GreedyBytesDescriptor", "GreedyRangeDescriptor", "GreedyStringDescriptor", "HexDescriptor",
+    "HexDumpDescriptor", "IfThenElseDescriptor", "IndexDescriptor", "MappingDescriptor",
+    "NamedTupleDescriptor", "NoneOfDescriptor", "NullStrippedDescriptor", "NullTerminatedDescriptor",
+    "OneOfDescriptor", "PaddedStringDescriptor", "PaddingDescriptor", "PascalStringDescriptor",
+    "PassDescriptor", "PeekDescriptor", "PointerDescriptor", "PrefixedArrayDescriptor",
+    "PrefixedDescriptor", "ProbeDescriptor", "ProcessRotateLeftDescriptor", "ProcessXorDescriptor",
+    "RawCopyDescriptor", "RebuildDescriptor", "RepeatUntilDescriptor", "SeekDescriptor",
+    "SelectDescriptor", "SequenceDescriptor", "StopIfDescriptor", "SubconstructDescriptor",
+    "SwitchDescriptor", "TerminatedDescriptor", "UnionDescriptor", "VarIntDescriptor",
+    "ZigZagDescriptor",
 ]
 
 
@@ -84,17 +111,7 @@ def _public_descriptor_classes():
 def test_constructor_ids_sorted_unique_and_match_registry():
     ids = C.constructor_ids()
     assert list(ids) == sorted(ids) and len(set(ids)) == len(ids)
-    assert set(ids) == set(SHADOW_NAME_TO_ID.values()) | {
-        "primitive.bits_integer", "primitive.bytes_integer", "primitive.greedy_bytes", "primitive.varint",
-        "primitive.zigzag", "strings.cstring", "strings.greedy_string", "strings.null_stripped",
-        "strings.null_terminated", "strings.padded_string", "strings.pascal_string",
-        "arrays.element", "arrays.greedy_range", "arrays.index", "arrays.prefixed_array", "arrays.repeat_until",
-        "arrays.stop_if", "streams.pointer", "streams.prefixed", "streams.seek",
-        "wrappers.aligned", "wrappers.bitwise", "wrappers.bits_swapped", "wrappers.byte_swapped", "wrappers.bytewise",
-        "wrappers.hex", "wrappers.hex_dump", "wrappers.padding", "wrappers.pass", "wrappers.peek",
-        "wrappers.process_rotate_left", "wrappers.process_xor", "wrappers.raw_copy", "wrappers.rebuild",
-        "wrappers.subconstruct",
-    }
+    assert set(ids) == set(SHADOW_NAME_TO_ID.values())
     for i in ids:
         assert i.count(".") == 1 and i.split(".")[0] in {
             "primitive", "strings", "arrays", "streams", "wrappers", "lookup",
@@ -105,8 +122,9 @@ def test_constructor_ids_sorted_unique_and_match_registry():
 def test_bidirectional_coverage_between_python_ids_and_registry():
     classes = _public_descriptor_classes()
     with_id = {name: cls.__constructor_id__ for name, cls in classes if hasattr(cls, "__constructor_id__")}
-    assert sorted(with_id) == sorted(DECLARED)
-    assert set(with_id.values()) == set(C.constructor_ids())
+    assert sorted(with_id) == sorted(set(DECLARED)) and len(with_id) == 57
+    assert set(with_id.values()) <= set(C.constructor_ids())
+    assert set(C.constructor_ids()) - set(with_id.values()) == {"readonly.tell", "readonly.computed"}
     # 无未知 ID：每个 Python 侧 ID 都能在注册表查到。
     for name, cid in with_id.items():
         assert C.spec_of(dict(classes)[name]).id == cid
@@ -119,7 +137,7 @@ def test_spec_view_schema_is_fixed_shape():
         assert view.id == cid and view.id.startswith(view.family + ".")
         assert len(view.params) >= 1 or cid in (
             "primitive.greedy_bytes", "primitive.varint", "primitive.zigzag", "arrays.element", "arrays.index",
-            "wrappers.pass",
+            "wrappers.pass", "readonly.tell", "readonly.terminated",
         )
         names = [p[0] for p in view.params]
         assert len(names) == len(set(names))
@@ -128,6 +146,11 @@ def test_spec_view_schema_is_fixed_shape():
 
 
 def _cls_by_id(cid):
+    from neoconstruct._mixin import ComputedDescriptor, TellDescriptor
+
+    extra = {"readonly.tell": TellDescriptor, "readonly.computed": ComputedDescriptor}
+    if cid in extra:
+        return extra[cid]
     for name, cls in _public_descriptor_classes():
         if getattr(cls, "__constructor_id__", None) == cid:
             return cls
@@ -164,8 +187,11 @@ def test_pilot_specs_match_python_collector_rules():
 
 
 def test_shadow_reconciliation_old_dispatch_names_match_ids():
+    """【07d 删除项】影子表仅用于测试对账；07d 清理旧分派残余时一并删除本表与本测试。"""
+    from neoconstruct._mixin import ComputedDescriptor, TellDescriptor
+
     for type_name, cid in SHADOW_NAME_TO_ID.items():
-        cls = getattr(neoconstruct, type_name)
+        cls = {"TellDescriptor": TellDescriptor, "ComputedDescriptor": ComputedDescriptor}.get(type_name) or getattr(neoconstruct, type_name)
         assert cls.__name__ == type_name
         assert cls.__constructor_id__ == cid
         assert cid in C.constructor_ids()
@@ -177,9 +203,7 @@ def test_id_is_class_level_and_factory_results_resolve():
     assert C.spec_of(type(desc)).id == "arrays.array"
     assert C.spec_of(type(neoconstruct.Int8ub)).id == "primitive.format_field"
     assert C.spec_of(type(neoconstruct.Bytes(2))).id == "primitive.bytes"
-    # 未迁移 / 非描述符类 → LookupError。
-    with pytest.raises(LookupError):
-        C.spec_of(type(neoconstruct.Const(b"\x01")))
+    # 非描述符类 → LookupError（07c-4 后无未迁移描述符）。
     with pytest.raises(LookupError):
         C.spec_of(int)
 
@@ -201,10 +225,13 @@ def test_zero_behavior_change_compile_parse_build_pilot():
 
 
 def test_unmigrated_public_descriptor_classes_snapshot():
-    """BL-07a 覆盖边界（如实）：未声明 ID 的公开描述符类快照。07b/07c 迁移时必须同步更新。"""
+    """BL-07c-4：全部 57 个公开描述符类已声明 ID（0 未迁移）；注册表 59 条另含 _mixin 的 Tell/Computed。"""
     unmigrated = [n for n, cls in _public_descriptor_classes() if not hasattr(cls, "__constructor_id__")]
-    assert len(unmigrated) == 19, unmigrated
-    assert "CheckDescriptor" in unmigrated and "SwitchDescriptor" in unmigrated
+    assert unmigrated == [], unmigrated
+    from neoconstruct._mixin import TellDescriptor, ComputedDescriptor
+
+    assert TellDescriptor.__constructor_id__ == "readonly.tell"
+    assert ComputedDescriptor.__constructor_id__ == "readonly.computed"
 
 
 # ---------------------------------------------------------------------------
@@ -282,7 +309,7 @@ def test_instance_attribute_cannot_override_class_id():
 def test_no_builder_placeholder_set_is_explicit():
     """Rust 单测 no_builder_is_only_an_07a_placeholder 守护：07b 切分派时必须翻转。"""
     # Python 侧只能观察 ID 集合；占位集合在 Rust 测试中显式列出。
-    assert len(C.constructor_ids()) == 38
+    assert len(C.constructor_ids()) == 59
 
 
 # ---------------------------------------------------------------------------
@@ -842,3 +869,125 @@ def test_07c3_process_xor_pad_accepts_int_or_bytes_expression():
         @dataclass
         class Bad(StructMixin):
             x: Any = field(NoPad(Bytes(2)))
+
+
+# ---------------------------------------------------------------------------
+# BL-07c-4：conditional / adapter / lookup / struct / readonly
+# ---------------------------------------------------------------------------
+
+
+def test_07c4_specs_declare_params_sites_children():
+    cv = C.spec_of(_cls_by_id("conditional.if_then_else"))
+    assert cv.params[0] == ("condfunc", "static_or_expr_site", True, True) and cv.expr_sites == (("cond", "condfunc", "bool"),)
+    assert cv.children == (("thensubcon", "single"), ("elsesubcon", "single"))
+    sw = C.spec_of(_cls_by_id("conditional.switch"))
+    assert sw.params[0] == ("keyfunc", "static_or_expr_site", True, False) and sw.expr_sites == (("key", "keyfunc", "int"),)
+    assert sw.params[1] == ("cases", "child", True, False) and sw.params[2] == ("default", "child", False, False)
+    assert sw.children == (("cases", "list_of_pairs"), ("default", "single"))  # default 缺省 None → Pass（旧行为）
+    se = C.spec_of(_cls_by_id("conditional.select"))
+    assert se.params == (("subcons", "child", True, False),) and se.children == (("subcons", "list"),)
+    fs = C.spec_of(_cls_by_id("conditional.focused_seq"))
+    assert fs.params[0] == ("parsebuildfrom", "static", True, False) and fs.children == (("subcons", "list"),)
+    ad = C.spec_of(_cls_by_id("adapter.callback"))
+    assert ad.params == (("subcon", "child", True, False),) and ad.children == (("subcon", "single"),)
+    for cid in ("lookup.enum", "lookup.mapping"):
+        v = C.spec_of(_cls_by_id(cid))
+        assert [p[0] for p in v.params] == ["subcon", "decmapping", "encmapping"] and v.params[0][1] == "child"
+    fe = C.spec_of(_cls_by_id("lookup.flags_enum"))
+    assert [p[0] for p in fe.params] == ["subcon", "flags", "encmapping"]
+    cm = C.spec_of(_cls_by_id("readonly.computed"))
+    assert cm.params == (("expr", "static_or_expr_site", True, True),) and cm.expr_sites == (("func", "expr", "any"),)
+    ck = C.spec_of(_cls_by_id("readonly.check"))
+    assert ck.params == (("func", "static_or_expr_site", True, True),) and ck.expr_sites == (("func", "func", "any"),)
+    df = C.spec_of(_cls_by_id("readonly.default"))
+    assert df.params[1] == ("value", "static_or_expr_site", True, True) and df.expr_sites == (("value", "value", "any"),)
+    cs = C.spec_of(_cls_by_id("readonly.checksum"))
+    assert cs.children == (("checksumfield", "single"),) and [s[0] for s in cs.expr_sites] == ["start", "end"]
+    assert cs.params[2] == ("bytesfunc", "static", False, False) and cs.params[1][2] is True  # Checksum(field, hashfunc, bytesfunc=None)
+    assert cs.params[3][2] is False and cs.params[4][2] is False
+    for cid in ("readonly.tell", "readonly.terminated"):
+        assert C.spec_of(_cls_by_id(cid)).params == ()
+    # ② required 审计（按 Python 默认值）：Probe(into=None, lookahead=None)；Const(value, subcon=None)；FlagsEnum encmapping 派生。
+    pr = C.spec_of(_cls_by_id("readonly.probe"))
+    assert pr.params == (("into", "static", False, False), ("lookahead", "static", False, False))
+    cn = C.spec_of(_cls_by_id("readonly.const"))
+    assert cn.params[0] == ("value", "static", True, False) and cn.params[1] == ("subcon", "child", False, False)
+    assert C.spec_of(_cls_by_id("lookup.flags_enum")).params[2] == ("encmapping", "static", False, False)
+    assert C.spec_of(_cls_by_id("lookup.enum")).params[1][2] is True
+
+
+def test_07c4_roundtrip_conditional_lookup_readonly():
+    from dataclasses import dataclass
+    from typing import Any
+
+    from neoconstruct import (
+        Byte, Check, Computed, Const, Default, Enum, If, Int8ub, Int16ub, NamedTuple, OneOf, Select, StructMixin,
+        Switch, Tell, field, rfield,
+    )
+
+    @dataclass
+    class P(StructMixin):
+        t: int = rfield(Tell())
+        k: int = field(Int8ub)
+        v: int = field(Switch(k, {1: Int8ub, 2: Int16ub}, default=Int8ub))
+        c: int = field(Computed(k * 2))
+        x: int = field(Int8ub)
+        y: int = field(Default(Int8ub, 7))
+        e: int = field(Enum(Int8ub, {"one": 1, "two": 2}))
+        d: int = field(Const(9, Int8ub))
+
+    data = bytes([1, 5, 3, 9, 2, 9])
+    pkt = P.parse(data)
+    assert (pkt.t, pkt.k, pkt.v, pkt.x, pkt.y, pkt.e, pkt.d) == (0, 1, 5, 3, 9, "two", 9)
+    assert pkt.c == 2 and pkt.build() == data
+    # Default 省略时实例化默认值 7（ValueKind::Default 单一源）。
+    assert P(k=0, v=0, x=0, e="one").y == 7
+
+
+def test_07c4_optional_params_compile_and_behave():
+    from dataclasses import dataclass
+    from typing import Any
+
+    from neoconstruct import Byte, Checksum, Const, Int16ub, StructMixin, field, rfield
+
+    # Probe() 全省略：编译 + parse 不扰动流；探针横幅仍带宿主字段名。
+    @dataclass
+    class P(StructMixin):
+        a: int = field(Byte)
+        p: Any = rfield(neoconstruct.Probe())
+        b: int = field(Byte)
+
+    pkt = P.parse(b"\x01\x02")
+    assert (pkt.a, pkt.b) == (1, 2) and pkt.build() == b"\x01\x02"
+
+    # Checksum 必填 checksumfield/hashfunc；bytesfunc 可省略，但省略时须给 start/end（StreamRange）——
+    # 这里用 ContextBytes 模式（bytesfunc=字段名）验证可选参数编译/行为。
+    import zlib
+
+    body = b"\x01\x02"
+    crc = zlib.crc32(body)
+    ck = neoconstruct.Checksum(neoconstruct.Bytes(4), lambda d: zlib.crc32(d).to_bytes(4, "big"), bytesfunc="v")
+    assert C.constructor_id_of(type(ck)) == "readonly.checksum"
+
+    @dataclass
+    class K(StructMixin):
+        v: bytes = field(neoconstruct.Bytes(2))
+        c: Any = field(ck)
+
+    kd = body + crc.to_bytes(4, "big")
+    kk = K.parse(kd)
+    assert kk.v == body and kk.c == crc.to_bytes(4, "big") and kk.build() == kd
+
+    # Const(b"IHDR")：省略 subcon → Python 侧自动推断 Bytes(4)。
+    c4 = Const(b"IHDR")
+    assert C.constructor_id_of(type(c4)) == "readonly.const" and c4.subcon is not None
+
+    @dataclass
+    class H(StructMixin):
+        sig: bytes = field(c4)
+        n: int = field(Byte)
+
+    hh = H.parse(b"IHDR\x07")
+    assert hh.n == 7 and hh.build() == b"IHDR\x07"
+    with pytest.raises(neoconstruct.ConstError):
+        H.parse(b"XXXX\x07")

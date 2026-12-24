@@ -323,6 +323,8 @@ class Validator(SymmetricAdapter):
 
 
 class AdapterDescriptor(Adapter):
+    #: BL-07c-4：构造器 ID（Rust 注册表 ``adapter.callback`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "adapter.callback"
     """Adapter 的显式类型名标识（``AdapterDescriptor``）。
 
     ``compile_schema`` 识别 Adapter 的两条路径（``src/compile/mod.rs``）：
