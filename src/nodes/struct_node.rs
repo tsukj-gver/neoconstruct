@@ -519,6 +519,15 @@ impl StructNode {
 }
 
 impl InitDefault {
+    /// `_init_defaults` 私有协议标签（三态穷尽；值策略唯一来源）。
+    pub(crate) fn tag(&self) -> &'static str {
+        match self {
+            InitDefault::Required => "required",
+            InitDefault::Optional => "optional",
+            InitDefault::Value(_) => "value",
+        }
+    }
+
     /// GC traverse：仅 `Value(Py<PyAny>)` 携带 owning Python 对象；其余为纯 Rust 数据。
     pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
         match self {
@@ -2246,6 +2255,47 @@ mod tests {
         with_py(|py| {
             let kind = ValueKind::Conditional;
             assert!(matches!(kind.init_default(py), InitDefault::Optional));
+        });
+    }
+
+    #[test]
+    fn init_default_tag_and_value_kind_mapping() {
+        with_py(|py| {
+            assert_eq!(InitDefault::Required.tag(), "required");
+            assert_eq!(InitDefault::Optional.tag(), "optional");
+            assert_eq!(InitDefault::Value(1i64.into_py(py)).tag(), "value");
+
+            let required = ValueKind::Instance {
+                expr_derived: false,
+            }
+            .init_default(py);
+            assert_eq!(required.tag(), "required");
+            let optional = ValueKind::Instance { expr_derived: true }.init_default(py);
+            assert_eq!(optional.tag(), "optional");
+            assert_eq!(ValueKind::Tell.init_default(py).tag(), "optional");
+            assert_eq!(ValueKind::Conditional.init_default(py).tag(), "optional");
+
+            let const_default = ValueKind::Const(7i64.into_py(py)).init_default(py);
+            assert_eq!(const_default.tag(), "value");
+            match const_default {
+                InitDefault::Value(v) => assert_eq!(v.bind(py).extract::<i64>().unwrap(), 7),
+                other => panic!("expected Value, got {:?}", other),
+            }
+            let mutable = py.eval_bound("[1, 2]", None, None).unwrap().unbind();
+            assert_eq!(ValueKind::Const(mutable).init_default(py).tag(), "optional");
+
+            let folded =
+                ValueKind::Computed(std::sync::Arc::new(crate::expr::ExprProgram::new(vec![
+                    crate::expr::ExprOp::Const(9),
+                ])))
+                .init_default(py);
+            assert_eq!(folded.tag(), "value");
+            let runtime =
+                ValueKind::Computed(std::sync::Arc::new(crate::expr::ExprProgram::new(vec![
+                    crate::expr::ExprOp::GetInt(0),
+                ])))
+                .init_default(py);
+            assert_eq!(runtime.tag(), "optional");
         });
     }
 

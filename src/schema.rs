@@ -46,7 +46,24 @@ use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 use pyo3::pyclass::{PyTraverseError, PyVisit};
-use pyo3::types::{PyAny, PyBytes, PyType};
+use pyo3::types::{PyAny, PyBytes, PyString, PyType};
+
+/// `_init_defaults` 私有协议标签的 Python 字符串（按三态缓存；标签文本只来自
+/// [`InitDefault::tag`]）。缓存是无环的静态 Python 字符串，不进入计划/GC 图。
+fn init_default_tag_py(py: Python<'_>, default: &InitDefault) -> Py<PyAny> {
+    use std::sync::OnceLock;
+    static CACHE: OnceLock<[OnceLock<Py<PyString>>; 3]> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| [OnceLock::new(), OnceLock::new(), OnceLock::new()]);
+    let index = match default {
+        InitDefault::Required => 0,
+        InitDefault::Optional => 1,
+        InitDefault::Value(_) => 2,
+    };
+    cache[index]
+        .get_or_init(|| PyString::new_bound(py, default.tag()).unbind())
+        .clone_ref(py)
+        .into_any()
+}
 
 /// 编译期计划摘要（纯 Rust 数据：无 Python 引用，无需 GC traverse）。
 ///
@@ -176,23 +193,25 @@ impl CompiledSchema {
     ///
     /// Python 可见签名：
     /// ```python
-    /// _init_defaults(self) -> list[tuple[int, Any | None]]
+    /// _init_defaults(self) -> list[tuple[str, Any | None]]
     /// ```
     ///
-    /// 每项 `(kind, value)`：
-    /// - `(0, None)`：Required——必填 positional（`dataclasses.field()` 无参）
-    /// - `(1, None)`：Optional——可省（`kw_only=True, default=None`）
-    /// - `(2, v)`：Value——携带默认值（`kw_only=True, default=v`）
+    /// 每项 `(tag, value)`：
+    /// - `("required", None)`：Required——必填 positional（`dataclasses.field()` 无参）
+    /// - `("optional", None)`：Optional——可省（`kw_only=True, default=None`）
+    /// - `("value", v)`：Value——携带默认值（`kw_only=True, default=v`）
     ///
     /// 用户显式 `default=` 参数永远优先于本派生（Python 侧保证）。
     #[pyo3(name = "_init_defaults")]
-    pub fn init_defaults_py(&self, py: Python<'_>) -> Vec<(u8, Option<Py<PyAny>>)> {
+    pub fn init_defaults_py(&self, py: Python<'_>) -> Vec<(Py<PyAny>, Option<Py<PyAny>>)> {
         self.init_defaults
             .iter()
-            .map(|d| match d {
-                InitDefault::Required => (0u8, None),
-                InitDefault::Optional => (1u8, None),
-                InitDefault::Value(v) => (2u8, Some(v.clone_ref(py))),
+            .map(|d| {
+                let value = match d {
+                    InitDefault::Value(v) => Some(v.clone_ref(py)),
+                    InitDefault::Required | InitDefault::Optional => None,
+                };
+                (init_default_tag_py(py, d), value)
             })
             .collect()
     }
@@ -447,6 +466,45 @@ mod tests {
             assert!(!plan.needs_frame);
             assert_eq!(plan.static_size, Some(4));
             assert!(plan.claimed_sites.is_empty());
+        });
+    }
+
+    #[test]
+    fn init_defaults_py_returns_named_tags_and_values() {
+        with_py(|py| {
+            let cls = py
+                .eval_bound("type('Defaults', (), {})", None, None)
+                .expect("create type")
+                .extract::<Py<PyType>>()
+                .expect("extract");
+            let schema = CompiledSchema::new(
+                empty_root(py),
+                cls,
+                vec![
+                    InitDefault::Required,
+                    InitDefault::Optional,
+                    InitDefault::Value(7i64.into_py(py)),
+                ],
+                test_plan(false, None),
+            );
+            let defaults = schema.init_defaults_py(py);
+            let tags: Vec<String> = defaults
+                .iter()
+                .map(|(tag, _)| tag.bind(py).extract::<String>().unwrap())
+                .collect();
+            assert_eq!(tags, ["required", "optional", "value"]);
+            assert!(defaults[0].1.is_none());
+            assert!(defaults[1].1.is_none());
+            assert_eq!(
+                defaults[2]
+                    .1
+                    .as_ref()
+                    .unwrap()
+                    .bind(py)
+                    .extract::<i64>()
+                    .unwrap(),
+                7
+            );
         });
     }
 

@@ -97,7 +97,7 @@ def test_bytes_constant_field_is_required_positional():
     assert f.kw_only is False
     assert f.default is dataclasses.MISSING
     assert f.init is True
-    assert FixedBytes._construct_compiled._init_defaults() == [(0, None)]
+    assert FixedBytes._construct_compiled._init_defaults() == [("required", None)]
 
 
 def test_bytes_constant_produces_no_expr_program():
@@ -123,8 +123,8 @@ def test_bytes_expression_field_is_optional_and_expr_derived():
     assert data_field.kw_only is True
     assert data_field.default is None
     assert DynamicBytes._construct_compiled._init_defaults() == [
-        (0, None),
-        (1, None),
+        ("required", None),
+        ("optional", None),
     ]
 
 
@@ -144,7 +144,7 @@ def test_array_constant_field_is_static_required():
     assert f.kw_only is False
     assert f.default is dataclasses.MISSING
     assert _site_programs(FixedArray) == {}
-    assert FixedArray._construct_compiled._init_defaults() == [(0, None)]
+    assert FixedArray._construct_compiled._init_defaults() == [("required", None)]
 
     obj = FixedArray([1, 2])  # 位置参数可用
     assert obj.build() == b"\x01\x02"
@@ -158,8 +158,8 @@ def test_array_expression_field_is_optional_and_expr_derived():
     assert items_field.default is None
     assert _site_programs(DynamicArray) == {1: [("count", [("getint", 0)])]}
     assert DynamicArray._construct_compiled._init_defaults() == [
-        (0, None),
-        (1, None),
+        ("required", None),
+        ("optional", None),
     ]
 
     parsed = DynamicArray.parse(b"\x02\x01\x02")
@@ -173,7 +173,7 @@ def test_bits_integer_constant_is_static_required():
     assert f.kw_only is False
     assert f.default is dataclasses.MISSING
     assert _site_programs(FixedBits) == {}
-    assert FixedBits._construct_compiled._init_defaults() == [(0, None)]
+    assert FixedBits._construct_compiled._init_defaults() == [("required", None)]
 
     assert FixedBits.parse(b"\xab").bits == 0xAB
     assert FixedBits(0xCD).build() == b"\xCD"
@@ -185,7 +185,7 @@ def test_nested_constant_bytes_inside_wrapper_is_static():
     assert f.kw_only is False
     assert f.default is dataclasses.MISSING
     assert _site_programs(FixedRotate) == {}
-    assert FixedRotate._construct_compiled._init_defaults() == [(0, None)]
+    assert FixedRotate._construct_compiled._init_defaults() == [("required", None)]
 
     original = b"12345678"
     built = FixedRotate(original).build()
@@ -385,7 +385,7 @@ def test_default_int_value_is_still_const_expression():
     (f,) = dataclasses.fields(DefaultConst)
     assert f.kw_only is True
     assert f.default == 0
-    assert DefaultConst._construct_compiled._init_defaults() == [(2, 0)]
+    assert DefaultConst._construct_compiled._init_defaults() == [("value", 0)]
     assert _site_programs(DefaultConst) == {
         0: [("value", [("const", 0)])]
     }
@@ -504,8 +504,8 @@ def test_checksum_constant_start_end_stay_const_expressions():
     assert crc_field.kw_only is True
     assert crc_field.default is None
     assert ChecksumConstRange._construct_compiled._init_defaults() == [
-        (0, None),
-        (1, None),
+        ("required", None),
+        ("optional", None),
     ]
 
 

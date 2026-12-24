@@ -989,6 +989,10 @@ def _site_programs_to_list(site_programs, field_count):
 # dataclass 字段配置注入
 # ---------------------------------------------------------------------------
 
+_INIT_REQUIRED = "required"
+_INIT_OPTIONAL = "optional"
+_INIT_VALUE = "value"
+
 
 def _apply_dataclass_field_config(cls, descriptors, schema=None):
     """将 ``_FieldDescriptor`` 转换为 ``dataclasses.field()`` 配置。
@@ -1000,12 +1004,12 @@ def _apply_dataclass_field_config(cls, descriptors, schema=None):
     实例化默认值的单一事实源是 Rust 侧编译期按字段值来源分类
     （ValueKind）推导的 ``init_defaults`` 三态：
 
-    - ``(2, v)``（Value）→ ``kw_only=True, default=v``（Const 不可变标量 /
+    - ``("value", v)``（Value）→ ``kw_only=True, default=v``（Const 不可变标量 /
       表达式常量折叠——实例化即携带构造器值）
-    - ``(1, None)``（Optional）→ ``kw_only=True, default=None``
+    - ``("optional", None)``（Optional）→ ``kw_only=True, default=None``
       （哑值可省：Peek/Seek/Checksum/Tell/Padding 等；表达式派生字段
       缺值错误后移到 build）
-    - ``(0, None)``（Required）→ 无参 ``field()``（必填 positional）
+    - ``("required", None)``（Required）→ 无参 ``field()``（必填 positional）
 
     处理规则（优先级从高到低）：
 
@@ -1036,7 +1040,7 @@ def _apply_dataclass_field_config(cls, descriptors, schema=None):
 
     def _fallback_default():
         """回退推导：统一 Optional（缺值错误后移到 build 值使用点）。"""
-        return (1, None)
+        return (_INIT_OPTIONAL, None)
 
     if schema is not None:
         init_defaults = schema._init_defaults()
@@ -1044,7 +1048,7 @@ def _apply_dataclass_field_config(cls, descriptors, schema=None):
         init_defaults = [_fallback_default() for _ in range(len(descriptors))]
 
     for idx, (name, desc) in enumerate(descriptors):
-        kind_code, default_value = init_defaults[idx]
+        init_tag, default_value = init_defaults[idx]
         if desc.mode == "ro":
             # RO 字段：init=False，用 None 占位（parse 时由 force_setattr 覆盖）
             setattr(cls, name, dataclasses.field(init=False, default=None))
@@ -1055,20 +1059,24 @@ def _apply_dataclass_field_config(cls, descriptors, schema=None):
                 name,
                 dataclasses.field(kw_only=True, default=desc.default),
             )
-        elif kind_code == 2:
+        elif init_tag == _INIT_VALUE:
             # Value：框架派生默认值（Const 不可变标量/常量折叠）
             setattr(
                 cls,
                 name,
                 dataclasses.field(kw_only=True, default=default_value),
             )
-        elif kind_code == 1:
+        elif init_tag == _INIT_OPTIONAL:
             # Optional：哑值可省/表达式派生——缺值错误后移到 build
             setattr(cls, name, dataclasses.field(kw_only=True, default=None))
-        else:
+        elif init_tag == _INIT_REQUIRED:
             # Required：RW/WO 无 default → dataclasses.field() 无默认值
             # （必填 positional 参数）
             setattr(cls, name, dataclasses.field())
+        else:
+            raise ValueError(
+                "字段 '{}' 的 InitDefault 标签无效: {!r}".format(name, init_tag)
+            )
 
 
 # ---------------------------------------------------------------------------

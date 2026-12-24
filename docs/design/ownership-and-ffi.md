@@ -289,7 +289,7 @@ fn compile_schema_py(py, cls, field_names, descriptors, modes, bitwise, site_pro
 impl CompiledSchema {
     fn _parse_raw(&self, py, data: &Bound<PyBytes>) -> PyResult<Py<PyAny>>;
     fn _build_raw(&self, py, obj: &Bound<PyAny>) -> PyResult<Bound<PyBytes>>;
-    fn _init_defaults(&self, py) -> Vec<(u8, Option<Py<PyAny>>)>;
+    fn _init_defaults(&self, py) -> Vec<(Py<PyAny>, Option<Py<PyAny>>)>; // 标签字符串 + 默认值
 }
 
 // L6d
