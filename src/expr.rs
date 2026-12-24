@@ -100,6 +100,137 @@ pub enum ExprOp {
     Gt,
     /// 栈顶弹出 b、a，压入 `(a >= b) as i64`。
     Ge,
+
+    // --- BL-08 新编码（无 Py 载荷；08a 仅编译期加载/类型走查，运行期支持随 08b 落地）---
+    /// 读取节点级 locals 表第 i 项（名字经 L5b `resolve_context_name` 校验）。类型由 `locals[i].ty` 决定。
+    /// 运行期需 `locals: Option<&LocalTable>`（08b-1 接入求值签名）；08a 遇到即返回防御性错误。
+    GetLocal(u32),
+    /// 读取宿主帧第 idx 字段的**对象值**（类型 Object）。08b-2 接入 `eval_expr_any` 栈式化。
+    GetField(usize),
+    /// 循环虚拟槽位读取（0 = Index → L5b 改写为 `GetInt(index_idx)`，Int；1 = Element → 按元素根类型改写为
+    /// `GetInt`（Int 元素）或 `GetField`（对象元素））。**不进入运行期程序**（08b-2 改写）；08a 防御性错误。
+    GetLoop(u8),
+    /// 一元：弹出任意类型，经 Python `bool()` 得 Bool（运行期经 L7 `call_user`，08b-2）。
+    ToBool,
+}
+
+impl ExprOp {
+    /// op 的规范名称（与 Python 收集器发出的元组名一一对应；**唯一名称表**，解析与往返共用）。
+    pub fn name(&self) -> &'static str {
+        match self {
+            ExprOp::GetInt(_) => "getint",
+            ExprOp::Const(_) => "const",
+            ExprOp::Add => "add",
+            ExprOp::Sub => "sub",
+            ExprOp::Mul => "mul",
+            ExprOp::FloorDiv => "floordiv",
+            ExprOp::Mod => "mod",
+            ExprOp::BitAnd => "bitand",
+            ExprOp::BitOr => "bitor",
+            ExprOp::BitXor => "bitxor",
+            ExprOp::Shl => "shl",
+            ExprOp::Shr => "shr",
+            ExprOp::Neg => "neg",
+            ExprOp::Not => "not",
+            ExprOp::Eq => "eq",
+            ExprOp::Ne => "ne",
+            ExprOp::Lt => "lt",
+            ExprOp::Le => "le",
+            ExprOp::Gt => "gt",
+            ExprOp::Ge => "ge",
+            ExprOp::GetLocal(_) => "getlocal",
+            ExprOp::GetField(_) => "getfield",
+            ExprOp::GetLoop(_) => "getloop",
+            ExprOp::ToBool => "tobool",
+        }
+    }
+}
+
+/// op 参数解析错误（结构化；调用方按各自入口的文案格式化）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpParseError {
+    /// 缺少参数（`what` 为 op 名）。
+    MissingArg { what: &'static str, msg: String },
+    /// 参数非精确 int。
+    NotInt { what: &'static str, msg: String },
+    /// 其它（如 getloop 槽位越界）。
+    Other(String),
+}
+
+impl OpParseError {
+    /// 默认文案（`parse_expr_ops`（Switch key 路径，非稳定）与测试用）。
+    pub fn default_message(&self) -> String {
+        match self {
+            OpParseError::MissingArg { what, msg } => format!("{} missing argument: {}", what, msg),
+            OpParseError::NotInt { what, msg } => format!("{} argument must be int: {}", what, msg),
+            OpParseError::Other(m) => m.clone(),
+        }
+    }
+}
+
+/// BL-08a 解析入口合并（一张 `match` 表）：`(op_name, optional_arg)` 元组 → [`ExprOp`]。
+///
+/// 注意：`ExprOp::name()` 与本函数仍是两张互为镜像的手写表（08a 以**全 op 名称往返测试**保证一致）；
+/// 完整单源（名称表由枚举派生/单一 match 同时产出）留 BL-09 09a。
+///
+/// 容器/元组形态错误由调用方报告；本函数只负责**名称表**与参数类型：
+/// - `("getint", idx)` / `("getfield", idx)` → usize；
+/// - `("const", v)` → i64；
+/// - `("getlocal", name_idx)` → u32；
+/// - `("getloop", 0|1)` → u8；
+/// - 其余为无参数 op。未知名称 → `None`（调用方给出带 op 名的 CompilationError）。
+pub fn parse_op(
+    name: &str,
+    tuple: &Bound<'_, pyo3::types::PyTuple>,
+) -> Result<Option<ExprOp>, OpParseError> {
+    use crate::value_gate::compile_int;
+    let need_int = |what: &'static str| -> Result<i64, OpParseError> {
+        let v = tuple.get_item(1).map_err(|e| OpParseError::MissingArg {
+            what,
+            msg: e.to_string(),
+        })?;
+        compile_int(&v).map_err(|e| OpParseError::NotInt {
+            what,
+            msg: e.to_string(),
+        })
+    };
+    let op = match name {
+        "getint" => ExprOp::GetInt(need_int("getint")? as usize),
+        "getfield" => ExprOp::GetField(need_int("getfield")? as usize),
+        "const" => ExprOp::Const(need_int("const")?),
+        "getlocal" => ExprOp::GetLocal(need_int("getlocal")? as u32),
+        "getloop" => {
+            let v = need_int("getloop")?;
+            if v != 0 && v != 1 {
+                return Err(OpParseError::Other(format!(
+                    "getloop slot must be 0 (Index) or 1 (Element), got {}",
+                    v
+                )));
+            }
+            ExprOp::GetLoop(v as u8)
+        }
+        "add" => ExprOp::Add,
+        "sub" => ExprOp::Sub,
+        "mul" => ExprOp::Mul,
+        "floordiv" => ExprOp::FloorDiv,
+        "mod" => ExprOp::Mod,
+        "bitand" => ExprOp::BitAnd,
+        "bitor" => ExprOp::BitOr,
+        "bitxor" => ExprOp::BitXor,
+        "shl" => ExprOp::Shl,
+        "shr" => ExprOp::Shr,
+        "neg" => ExprOp::Neg,
+        "not" => ExprOp::Not,
+        "eq" => ExprOp::Eq,
+        "ne" => ExprOp::Ne,
+        "lt" => ExprOp::Lt,
+        "le" => ExprOp::Le,
+        "gt" => ExprOp::Gt,
+        "ge" => ExprOp::Ge,
+        "tobool" => ExprOp::ToBool,
+        _ => return Ok(None),
+    };
+    Ok(Some(op))
 }
 
 /// 编译后的表达式程序：指令序列 + 求值所需的最大栈深度。
@@ -276,7 +407,14 @@ fn compute_max_stack(ops: &[ExprOp]) -> usize {
                 depth = depth.saturating_sub(1);
             }
             // 一元运算：弹 1 压 1，净不变
-            ExprOp::Neg | ExprOp::Not => {}
+            ExprOp::Neg | ExprOp::Not | ExprOp::ToBool => {}
+            // BL-08 读取类 op：压 1
+            ExprOp::GetLocal(_) | ExprOp::GetField(_) | ExprOp::GetLoop(_) => {
+                depth += 1;
+                if depth > max {
+                    max = depth;
+                }
+            }
         }
     }
     max
@@ -287,7 +425,7 @@ fn compute_max_stack(ops: &[ExprOp]) -> usize {
 /// 典型表达式的最大栈深度为 2-4（如 `a + b` 峰值 2，`(a+b)*(c+d)` 峰值 3）。
 /// 32 个槽位覆盖任何合理的构造表达式。若 `max_stack` 超过此值，
 /// [`eval_expr_int`] 返回错误（防御性，理论上编译期不会产生如此深的表达式）。
-const VM_STACK_SLOTS: usize = 32;
+pub const VM_STACK_SLOTS: usize = 32;
 
 /// 在 Rust 内部栈式求值表达式，零 FFI（[`ExprOp::GetInt`] 除外，需从 PyDict 取值）。
 ///
@@ -522,6 +660,17 @@ pub fn eval_expr_int(
             ExprOp::Le => cmp_fixed(&mut stack_buf, &mut stack_len, |a, b| a <= b)?,
             ExprOp::Gt => cmp_fixed(&mut stack_buf, &mut stack_len, |a, b| a > b)?,
             ExprOp::Ge => cmp_fixed(&mut stack_buf, &mut stack_len, |a, b| a >= b)?,
+            // BL-08 新 op 在 08a 仅编译期加载/走查；运行期支持随 08b 落地（L5b 不应把未改写的
+            // GetLoop/未接 locals 的 GetLocal 放进运行期程序，此处为防御）。
+            ExprOp::GetLocal(_) | ExprOp::GetField(_) | ExprOp::GetLoop(_) | ExprOp::ToBool => {
+                return Err(ConstructError::Generic {
+                    message: format!(
+                        "expression op '{}' requires BL-08b runtime support (compile-only in 08a)",
+                        op.name()
+                    ),
+                    path: String::new(),
+                });
+            }
         }
     }
 
@@ -1754,4 +1903,158 @@ mod tests {
 pub enum ResolvedRef {
     Frame(usize),
     Local(Py<PyString>),
+}
+
+/// BL-08a：单一 op 名称表 / 新编码往返 / 未知 op / VM 防御。
+#[cfg(test)]
+mod bl08_op_table_tests {
+    use super::*;
+    use pyo3::types::PyList;
+
+    fn roundtrip(py: Python<'_>, code: &str) -> Result<Option<ExprOp>, OpParseError> {
+        let list = py.eval_bound(code, None, None).unwrap();
+        let list = list.downcast::<PyList>().unwrap();
+        let tuple = list
+            .get_item(0)
+            .unwrap()
+            .downcast_into::<pyo3::types::PyTuple>()
+            .unwrap();
+        let name: String = tuple.get_item(0).unwrap().extract().unwrap();
+        parse_op(&name, &tuple)
+    }
+
+    #[test]
+    fn names_cover_every_variant_and_roundtrip() {
+        let all = [
+            ExprOp::GetInt(0),
+            ExprOp::Const(0),
+            ExprOp::Add,
+            ExprOp::Sub,
+            ExprOp::Mul,
+            ExprOp::FloorDiv,
+            ExprOp::Mod,
+            ExprOp::BitAnd,
+            ExprOp::BitOr,
+            ExprOp::BitXor,
+            ExprOp::Shl,
+            ExprOp::Shr,
+            ExprOp::Neg,
+            ExprOp::Not,
+            ExprOp::Eq,
+            ExprOp::Ne,
+            ExprOp::Lt,
+            ExprOp::Le,
+            ExprOp::Gt,
+            ExprOp::Ge,
+            ExprOp::GetLocal(0),
+            ExprOp::GetField(0),
+            ExprOp::GetLoop(0),
+            ExprOp::ToBool,
+        ];
+        let names: Vec<&str> = all.iter().map(|o| o.name()).collect();
+        let mut sorted = names.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), names.len(), "op names must be unique");
+        Python::with_gil(|py| {
+            assert!(matches!(
+                roundtrip(py, "[('getlocal', 7)]"),
+                Ok(Some(ExprOp::GetLocal(7)))
+            ));
+            assert!(matches!(
+                roundtrip(py, "[('getfield', 3)]"),
+                Ok(Some(ExprOp::GetField(3)))
+            ));
+            assert!(matches!(
+                roundtrip(py, "[('getloop', 1)]"),
+                Ok(Some(ExprOp::GetLoop(1)))
+            ));
+            assert!(matches!(
+                roundtrip(py, "[('tobool',)]"),
+                Ok(Some(ExprOp::ToBool))
+            ));
+            assert!(matches!(roundtrip(py, "[('bogus', 1)]"), Ok(None)));
+            assert!(roundtrip(py, "[('getloop', 2)]").is_err());
+            assert!(roundtrip(py, "[('getint', 'x')]").is_err());
+        });
+    }
+
+    /// 全 op 镜像一致性：对每个变体，`name()` 经 Python 元组 → `parse_op` 必须还原同一 op（参数取代表值）。
+    #[test]
+    fn every_op_name_roundtrips_through_parse_op() {
+        let samples = [
+            ExprOp::GetInt(5),
+            ExprOp::Const(-3),
+            ExprOp::Add,
+            ExprOp::Sub,
+            ExprOp::Mul,
+            ExprOp::FloorDiv,
+            ExprOp::Mod,
+            ExprOp::BitAnd,
+            ExprOp::BitOr,
+            ExprOp::BitXor,
+            ExprOp::Shl,
+            ExprOp::Shr,
+            ExprOp::Neg,
+            ExprOp::Not,
+            ExprOp::Eq,
+            ExprOp::Ne,
+            ExprOp::Lt,
+            ExprOp::Le,
+            ExprOp::Gt,
+            ExprOp::Ge,
+            ExprOp::GetLocal(9),
+            ExprOp::GetField(4),
+            ExprOp::GetLoop(0),
+            ExprOp::GetLoop(1),
+            ExprOp::ToBool,
+        ];
+        Python::with_gil(|py| {
+            for op in samples {
+                let code = match op {
+                    ExprOp::GetInt(i) => format!("[('getint', {})]", i),
+                    ExprOp::Const(v) => format!("[('const', {})]", v),
+                    ExprOp::GetLocal(i) => format!("[('getlocal', {})]", i),
+                    ExprOp::GetField(i) => format!("[('getfield', {})]", i),
+                    ExprOp::GetLoop(s) => format!("[('getloop', {})]", s),
+                    ref o => format!("[('{}',)]", o.name()),
+                };
+                assert_eq!(
+                    roundtrip(py, &code).ok().flatten(),
+                    Some(op),
+                    "roundtrip failed for {}",
+                    op.name()
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn max_stack_counts_new_pushes_and_vm_is_defensive() {
+        assert_eq!(
+            compute_max_stack(&[
+                ExprOp::GetLocal(0),
+                ExprOp::GetField(1),
+                ExprOp::ToBool,
+                ExprOp::Add
+            ]),
+            2
+        );
+        assert_eq!(ExprProgram::new(vec![ExprOp::GetLoop(0)]).max_stack(), 1);
+        // 未改写的 GetLoop/未接 locals 的 GetLocal：运行期防御性错误（编译期 L5b 不应放入）。
+        Python::with_gil(|py| {
+            let ctx = Context::placeholder(py);
+            let prog = ExprProgram::new(vec![ExprOp::GetLoop(0)]);
+            let e = eval_expr_int(&prog, &ctx, py).unwrap_err();
+            assert!(
+                matches!(e, ConstructError::Generic { .. })
+                    && e.to_string().contains("BL-08b runtime support")
+            );
+            let prog = ExprProgram::new(vec![ExprOp::GetField(0)]);
+            assert!(matches!(
+                eval_expr_any(&prog, &ctx, py),
+                Err(ConstructError::Generic { .. })
+            ));
+        });
+    }
 }

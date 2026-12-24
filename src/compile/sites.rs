@@ -1,0 +1,990 @@
+//! BL-08a（Rust-only）：表达式站点表 `SiteTable`、`take_site` 决策契约、旧 `{param: ops}` 适配器与
+//! L5b 程序加载校验（op 合法/空程序/`max_stack ≤ 32`/栈类型走查/站点期望类型兼容）。
+//!
+//! 设计：`.dsh/notes/bl08-expression-sites-design.md` v5 §2.1/§2.2/§2.6。
+//!
+//! - **必需站点推导**：按 BL-07 spec 前序遍历字段描述符树（先根 `expr_sites`，再递归 `children`），
+//!   为每个 `ExprSiteSpec` 分配 `ordinal`；收集器（08b）用同一规则。
+//! - **08a 过渡适配器**：旧 `expr_programs[field] = {param: ops}` → 该 `(consumer, param)` 仅一个必需站点时
+//!   映射 `ordinal 0`；多个 → `CompilationError("ambiguous …")`。08b 切 Python 按站点输出后删除。
+//! - **08a 范围**：builder 仍直接读 `expr_programs`；本模块在字段编译前对每个站点程序执行
+//!   [`load_site_program`]（编译期拒绝非法 op/空/超栈/类型错误）。`take_site`/`finish_field` 由 08b 接入 builder。
+//! - 新 op（`GetLocal`/`GetField`/`GetLoop`/`ToBool`）在此只做加载与类型走查；运行期支持随 08b 落地。
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use crate::nodes::{PyTraverseError, PyVisit};
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyList, PyString, PyTuple};
+
+use crate::constructors::spec::{ChildShape, ExprTypeRef, ParamKind};
+use crate::constructors::{id_of_type, lookup_with, ConstructorId};
+use crate::error::ConstructError;
+use crate::expr::{ExprOp, ExprProgram};
+
+/// 站点期望类型 == BL-07 `ExprTypeRef`（同一枚举）。
+pub type SiteType = ExprTypeRef;
+
+/// 站点身份：字段 × 消费者构造器 × 参数 × 前序序号。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SiteKey {
+    pub field: u32,
+    pub consumer: ConstructorId,
+    pub param: &'static str,
+    pub ordinal: u16,
+}
+
+impl std::fmt::Display for SiteKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "field {} / {} / {} #{}",
+            self.field,
+            self.consumer.as_str(),
+            self.param,
+            self.ordinal
+        )
+    }
+}
+
+/// 由 BL-07 spec 推导的必需站点。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequiredSite {
+    pub key: SiteKey,
+    /// BL-07 `ExprSiteSpec.site_id`（程序键；旧 `{param: ops}` 字典以 **site_id** 为键，如 Computed 的 `func`）。
+    pub site_id: &'static str,
+    /// 取自 `ParamKind::StaticOrExprSite { int_literal_is_expr }`。
+    pub int_literal_is_expr: bool,
+    pub ty: SiteType,
+}
+
+/// builder 取到的站点值。
+#[derive(Debug, Clone)]
+pub enum SiteProgram {
+    Expr(ExprProgram),
+    Static,
+}
+
+/// builder 对站点的事实需求（由描述符参数值精确类型决定）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SiteDemand {
+    /// 参数值为精确 bool（bool 恒静态）。
+    StaticBool,
+    /// 参数值为精确 int 且站点 `int_literal_is_expr == false`。
+    StaticInt,
+    /// 参数值为 FieldRef/ExprRef/预编译 ops，或 true 站点的精确 int。
+    Expr,
+}
+
+fn compilation(msg: String) -> ConstructError {
+    ConstructError::Compilation { message: msg }
+}
+
+/// 每字段站点表。
+#[derive(Debug, Default)]
+pub struct SiteTable {
+    pub field: u32,
+    pub required: Vec<RequiredSite>,
+    pub programs: HashMap<SiteKey, ExprProgram>,
+    cursor: HashMap<(ConstructorId, &'static str), u16>,
+    claimed: HashSet<SiteKey>,
+}
+
+impl SiteTable {
+    pub fn new(field: u32, required: Vec<RequiredSite>) -> Self {
+        Self {
+            field,
+            required,
+            ..Default::default()
+        }
+    }
+
+    /// 加载站点程序（收集器/适配器入口）：`consumer/param` 不在必需集合、`field` 越界、`ordinal` 重复或
+    /// ≥ 声明数 → CompilationError。
+    pub fn insert_program(&mut self, key: SiteKey, ops: Vec<ExprOp>) -> Result<(), ConstructError> {
+        if key.field != self.field {
+            return Err(compilation(format!(
+                "site program field {} does not belong to field {}",
+                key.field, self.field
+            )));
+        }
+        let Some(req) = self.required.iter().find(|r| r.key == key) else {
+            return Err(compilation(format!("unknown site program: {}", key)));
+        };
+        let _ = req;
+        if self.programs.contains_key(&key) {
+            return Err(compilation(format!("duplicate site program: {}", key)));
+        }
+        self.programs.insert(key, ExprProgram::new(ops));
+        Ok(())
+    }
+
+    /// `take_site` 契约（设计 §2.1）：每个声明站点必须调用一次（含静态）；所有分支 claimed 并推进游标。
+    pub fn take_site(
+        &mut self,
+        consumer: ConstructorId,
+        param: &'static str,
+        demand: SiteDemand,
+    ) -> Result<SiteProgram, ConstructError> {
+        // 1. 游标取下一个 RequiredSite；+1；claimed。
+        let ord = *self.cursor.get(&(consumer, param)).unwrap_or(&0);
+        let next = ord
+            .checked_add(1)
+            .ok_or_else(|| compilation("site cursor overflow".into()))?;
+        self.cursor.insert((consumer, param), next);
+        let req = self
+            .required
+            .iter()
+            .find(|r| r.key.consumer == consumer && r.key.param == param && r.key.ordinal == ord)
+            .ok_or_else(|| {
+                compilation(format!(
+                    "builder requested undeclared site: field {} / {} / {} #{}",
+                    self.field,
+                    consumer.as_str(),
+                    param,
+                    ord
+                ))
+            })?;
+        self.claimed.insert(req.key);
+        // 2. demand 匹配校验。
+        if demand == SiteDemand::StaticInt && req.int_literal_is_expr {
+            return Err(compilation(format!(
+                "site requires an expression program; use SiteDemand::Expr: {}",
+                req.key
+            )));
+        }
+        // 3. 决策表。
+        let has = self.programs.contains_key(&req.key);
+        match (demand, has) {
+            (SiteDemand::StaticBool, false) => Ok(SiteProgram::Static),
+            (SiteDemand::StaticBool, true) => Err(compilation(format!(
+                "bool constant site must not have an expression program, {}",
+                req.key
+            ))),
+            (SiteDemand::StaticInt, false) => Ok(SiteProgram::Static),
+            (SiteDemand::StaticInt, true) | (SiteDemand::Expr, true) => {
+                Ok(SiteProgram::Expr(self.programs[&req.key].clone()))
+            }
+            (SiteDemand::Expr, false) => Err(compilation(format!(
+                "missing expression program for site {}",
+                req.key
+            ))),
+        }
+    }
+
+    /// `Static` 返回后 builder 校验描述符静态值的精确类型。
+    pub fn check_static_value(
+        demand: SiteDemand,
+        is_exact: bool,
+        key: &SiteKey,
+    ) -> Result<(), ConstructError> {
+        if is_exact {
+            Ok(())
+        } else {
+            Err(compilation(match demand {
+                SiteDemand::StaticBool => {
+                    format!("expected static bool but no site program: {}", key)
+                }
+                _ => format!("expected static value but no site program: {}", key),
+            }))
+        }
+    }
+
+    /// 字段结束期双向校验：`programs − claimed` → orphan；`required − claimed` → unclaimed。
+    pub fn finish_field(&self) -> Result<(), ConstructError> {
+        let orphans: Vec<&SiteKey> = self
+            .programs
+            .keys()
+            .filter(|k| !self.claimed.contains(*k))
+            .collect();
+        if !orphans.is_empty() {
+            return Err(compilation(format!(
+                "orphan site program (no builder claimed it): {}",
+                orphans
+                    .iter()
+                    .map(|k| k.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
+        let unclaimed: Vec<&SiteKey> = self
+            .required
+            .iter()
+            .map(|r| &r.key)
+            .filter(|k| !self.claimed.contains(*k))
+            .collect();
+        if !unclaimed.is_empty() {
+            return Err(compilation(format!(
+                "unclaimed site: {}",
+                unclaimed
+                    .iter()
+                    .map(|k| k.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 必需站点推导（BL-07 spec 前序）
+// ---------------------------------------------------------------------------
+
+fn int_literal_is_expr(spec: &crate::constructors::ConstructorSpec, param: &str) -> Option<bool> {
+    spec.params
+        .iter()
+        .find(|p| p.name == param)
+        .map(|p| match p.kind {
+            ParamKind::StaticOrExprSite {
+                int_literal_is_expr,
+            } => int_literal_is_expr,
+            _ => false,
+        })
+}
+
+/// 前序遍历描述符树，收集 `field` 的全部必需站点（先根 `expr_sites`，再递归 `children`）。
+pub fn derive_required_sites(
+    py: Python<'_>,
+    field: u32,
+    root: &Bound<'_, PyAny>,
+) -> Result<Vec<RequiredSite>, ConstructError> {
+    Ok(derive_required_sites_with_descs(py, field, root)?
+        .into_iter()
+        .map(|(r, _)| r)
+        .collect())
+}
+
+/// 同 [`derive_required_sites`]，并返回每个站点的**消费描述符**（旧适配器按参数值精确类型判定程序归属）。
+fn derive_required_sites_with_descs<'py>(
+    py: Python<'py>,
+    field: u32,
+    root: &Bound<'py, PyAny>,
+) -> Result<Vec<(RequiredSite, Bound<'py, PyAny>)>, ConstructError> {
+    let mut out: Vec<(RequiredSite, Bound<'py, PyAny>)> = Vec::new();
+    let mut stack: Vec<Bound<'py, PyAny>> = vec![root.clone()];
+    while let Some(desc) = stack.pop() {
+        let ty = desc.get_type();
+        let Some(id) = id_of_type(&ty) else { continue };
+        let Some(entry) = lookup_with(crate::constructors::current_overlay(), &id) else {
+            continue;
+        };
+        let spec = &entry.spec;
+        for s in spec.expr_sites {
+            let ordinal = out
+                .iter()
+                .filter(|(r, _)| r.key.consumer == spec.id && r.key.param == s.param)
+                .count() as u16;
+            out.push((
+                RequiredSite {
+                    key: SiteKey {
+                        field,
+                        consumer: spec.id,
+                        param: s.param,
+                        ordinal,
+                    },
+                    site_id: s.site_id,
+                    int_literal_is_expr: int_literal_is_expr(spec, s.param).unwrap_or(false),
+                    ty: s.expected_type,
+                },
+                desc.clone(),
+            ));
+        }
+        // 子槽位：按声明顺序入栈（反向 pop 保持前序）。
+        let mut children: Vec<Bound<'py, PyAny>> = Vec::new();
+        for slot in spec.children {
+            let Ok(attr) = desc.getattr(slot.attr) else {
+                continue;
+            };
+            match slot.shape {
+                ChildShape::Single => children.push(attr),
+                ChildShape::List => {
+                    if let Ok(list) = attr.downcast::<PyList>() {
+                        children.extend(list.iter());
+                    }
+                }
+                ChildShape::ListOfPairs => {
+                    // `{key: subcon}`（Switch.cases 经 to_mapping 为 dict）或 `[(key, subcon)]`：取子构造器。
+                    if let Ok(dict) = attr.downcast::<PyDict>() {
+                        children.extend(dict.iter().map(|(_, v)| v));
+                    } else if let Ok(list) = attr.downcast::<PyList>() {
+                        for pair in list.iter() {
+                            if let Ok(t) = pair.downcast::<PyTuple>() {
+                                if let Ok(v) = t.get_item(1) {
+                                    children.push(v);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let _ = py;
+        for c in children.into_iter().rev() {
+            stack.push(c);
+        }
+    }
+    Ok(out)
+}
+
+/// RepeatUntil 预编译程序字典中的非站点元数据键（`set_compiled_expr_params` 注入）。
+pub const LEGACY_METADATA_KEYS: &[&str] = &["element_field_idx", "index_field_indices"];
+
+/// 08a 过渡适配器：旧 `{param: ops}` → 站点程序。
+///
+/// 每个键映射到该 `param` 的唯一必需站点（`consumer` 任意、ordinal 0）；同参数多个必需站点而仅一份程序
+/// → `CompilationError("ambiguous …")`；未知参数 → `unknown site program`。随后对每个程序执行
+/// [`load_site_program`]（op/空/栈上限/类型走查/期望类型）。
+#[allow(clippy::too_many_arguments)]
+pub fn adapt_legacy_programs(
+    py: Python<'_>,
+    field: u32,
+    field_index: usize,
+    root: &Bound<'_, PyAny>,
+    programs: &Bound<'_, PyAny>,
+    wo: &[bool],
+) -> Result<SiteTable, ConstructError> {
+    let pairs = derive_required_sites_with_descs(py, field, root)?;
+    let required: Vec<RequiredSite> = pairs.iter().map(|(r, _)| *r).collect();
+    if required.is_empty() {
+        // 字段根不是已注册构造器（StructRef 窄例外 / 测试桩）：08a 不做站点校验（08b 收集器按站点输出后不可达）。
+        return Ok(SiteTable::new(field, Vec::new()));
+    }
+    let mut table = SiteTable::new(field, required);
+    let dict = programs
+        .downcast::<PyDict>()
+        .map_err(|_| compilation("expression program must be a dict".to_string()))?;
+    for (k, v) in dict.iter() {
+        let param: String = crate::value_gate::compile_str(&k)
+            .map_err(|e| compilation(format!("expression program key must be str: {}", e)))?;
+        if LEGACY_METADATA_KEYS.contains(&param.as_str()) {
+            continue;
+        }
+        // 旧字典键 = site_id。归属判定：同 site_id 的多个站点中，只有**参数值非精确 int/bool**（即需要程序）
+        // 的站点才可能拥有程序：恰好一个 → 映射到该站点；零个 → 未知；多个 → 歧义（08b 收集器按站点
+        // 发程序后消失；登记为 08a 唯一的旧输入拒绝场景）。
+        let cands: Vec<(RequiredSite, &Bound<'_, PyAny>)> = pairs
+            .iter()
+            .filter(|(r, _)| r.site_id == param)
+            .map(|(r, d)| (*r, d))
+            .collect();
+        if cands.is_empty() {
+            return Err(compilation(format!(
+                "unknown site program: no site for param '{}' (field {})",
+                param, field
+            )));
+        }
+        let needing: Vec<RequiredSite> = cands
+            .iter()
+            .filter(|(r, d)| {
+                // 不需要程序：参数值为精确 bool（恒静态），或精确 int 且站点 int_literal_is_expr == false。
+                d.getattr(r.key.param)
+                    .map(|v| {
+                        !(crate::value_gate::compile_bool(&v).is_ok()
+                            || (crate::value_gate::compile_int(&v).is_ok()
+                                && !r.int_literal_is_expr))
+                    })
+                    .unwrap_or(true)
+            })
+            .map(|(r, _)| *r)
+            .collect();
+        if needing.is_empty() {
+            return Err(compilation(format!(
+                "unknown site program: no site for param '{}' needs a program (all {} candidates are static constants) (field {})",
+                param,
+                cands.len(),
+                field
+            )));
+        }
+        if needing.len() > 1 {
+            return Err(compilation(format!(
+                "ambiguous site program: param '{}' has {} required sites needing a program but one legacy program (field {}); \
+                 BL-08b collector emits per-site programs",
+                param,
+                needing.len(),
+                field
+            )));
+        }
+        let req = needing[0];
+        let ops = crate::compile::parse_expr_ops_from_py(&v)?;
+        let prog = load_site_program(&req, &ops, field_index, wo, None)?;
+        table.programs.insert(req.key, prog);
+    }
+    Ok(table)
+}
+
+// ---------------------------------------------------------------------------
+// ExprEnv / LocalTable / LoopScope（v5 §2.2/§2.4 结构；08a 先搭好）
+// ---------------------------------------------------------------------------
+
+/// 局部名（BL-04c wrapper-local）：类型来自被引用名字根节点的 `site_type()`。
+#[derive(Debug)]
+pub struct LocalName {
+    pub name: Py<PyString>,
+    pub ty: SiteType,
+}
+
+impl Clone for LocalName {
+    fn clone(&self) -> Self {
+        Python::with_gil(|py| Self {
+            name: self.name.clone_ref(py),
+            ty: self.ty,
+        })
+    }
+}
+
+/// 节点级 locals 表（08b-1 由持有程序的 Node 强持有；`GetLocal(u32)` 为下标）。无 Py 载荷进 `ExprProgram`。
+#[derive(Debug, Default)]
+pub struct LocalTable {
+    pub names: Box<[Py<PyString>]>,
+}
+
+impl LocalTable {
+    pub fn get(&self, i: u32) -> Option<&Py<PyString>> {
+        self.names.get(i as usize)
+    }
+    pub fn len(&self) -> u32 {
+        self.names.len() as u32
+    }
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+    /// GC：遍历名字（Arc 共享时重复 traverse 安全）。
+    pub fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        for n in self.names.iter() {
+            visit.call(n)?
+        }
+        Ok(())
+    }
+    /// `__clear__`：仅对象将被回收时调用；所有共享者同时失效。
+    pub fn clear(&mut self) {
+        self.names = Box::default();
+    }
+}
+
+/// 编译期循环作用域（08b-2 消费）：绑定集合 + 宿主帧中 Index/Element 字段索引。
+#[derive(Debug, Clone, Default)]
+pub struct LoopScope {
+    pub slots: Vec<crate::constructors::spec::LoopSlot>,
+    pub index_field_indices: Vec<usize>,
+    pub element_field_idx: Option<usize>,
+}
+
+/// 编译期表达式环境。
+#[derive(Debug, Clone, Default)]
+pub struct ExprEnv {
+    pub frame: u32,
+    pub parent: Option<u32>,
+    pub loop_stack: Vec<LoopScope>,
+    pub locals: Vec<LocalName>,
+}
+
+impl ExprEnv {
+    pub fn local_ty(&self, i: u32) -> Option<SiteType> {
+        self.locals.get(i as usize).map(|l| l.ty)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// L5b 程序加载校验
+// ---------------------------------------------------------------------------
+
+fn type_err(msg: String, req: &RequiredSite) -> ConstructError {
+    compilation(format!("{} (site {})", msg, req.key))
+}
+
+/// `load_site_program`：① 空程序 → 错误；② `max_stack > VM_STACK_SLOTS(32)` → 编译期错误（右嵌套 33/40 在
+/// 类定义期拒绝）；③ 栈类型走查；④ 站点期望类型兼容。返回可直接存入节点的 `ExprProgram`。
+pub fn load_site_program(
+    req: &RequiredSite,
+    ops: &[ExprOp],
+    field_index: usize,
+    wo: &[bool],
+    env: Option<&ExprEnv>,
+) -> Result<ExprProgram, ConstructError> {
+    if ops.is_empty() {
+        return Err(type_err("empty expression program".into(), req));
+    }
+    let prog = ExprProgram::new(ops.to_vec());
+    if prog.max_stack() > crate::expr::VM_STACK_SLOTS {
+        return Err(compilation(format!(
+            "expression needs {} stack slots (limit {}) (field {}, site {})",
+            prog.max_stack(),
+            crate::expr::VM_STACK_SLOTS,
+            field_index,
+            req.key
+        )));
+    }
+    // 类型走查：栈元素为 SiteType。
+    let mut stack: Vec<SiteType> = Vec::new();
+    let mut needs_locals = false;
+    for op in ops {
+        match op {
+            ExprOp::GetInt(idx) => {
+                if *idx >= field_index {
+                    return Err(type_err(
+                        format!(
+                            "GetInt({}) must reference an earlier field (consumer field index {})",
+                            idx, field_index
+                        ),
+                        req,
+                    ));
+                }
+                if wo.get(*idx).copied().unwrap_or(false) {
+                    return Err(type_err(
+                        format!("GetInt({}) references a write-only field", idx),
+                        req,
+                    ));
+                }
+                stack.push(SiteType::Int);
+            }
+            ExprOp::Const(_) => stack.push(SiteType::Int),
+            ExprOp::GetLocal(i) => {
+                needs_locals = true;
+                let Some(env) = env else {
+                    return Err(type_err(
+                        format!("GetLocal({}) requires a locals table (BL-08b-1)", i),
+                        req,
+                    ));
+                };
+                let Some(ty) = env.local_ty(*i) else {
+                    return Err(type_err(format!("GetLocal({}) index out of range", i), req));
+                };
+                stack.push(ty);
+            }
+            ExprOp::GetField(idx) => {
+                if *idx >= field_index {
+                    return Err(type_err(
+                        format!("GetField({}) must reference an earlier field", idx),
+                        req,
+                    ));
+                }
+                stack.push(SiteType::Object);
+            }
+            ExprOp::GetLoop(slot) => {
+                if *slot > 1 {
+                    return Err(type_err(
+                        format!("GetLoop({}) slot must be 0 (Index) or 1 (Element)", slot),
+                        req,
+                    ));
+                }
+                stack.push(if *slot == 0 {
+                    SiteType::Int
+                } else {
+                    SiteType::Object
+                });
+            }
+            ExprOp::ToBool => {
+                if stack.pop().is_none() {
+                    return Err(type_err("ToBool: stack underflow".into(), req));
+                }
+                stack.push(SiteType::Bool);
+            }
+            ExprOp::Neg | ExprOp::Not => {
+                let a = stack
+                    .pop()
+                    .ok_or_else(|| type_err("unary op: stack underflow".into(), req))?;
+                if !matches!(a, SiteType::Int | SiteType::Any) {
+                    return Err(type_err(
+                        format!(
+                            "object value cannot participate in arithmetic: {:?} operand",
+                            a
+                        ),
+                        req,
+                    ));
+                }
+                stack.push(SiteType::Int);
+            }
+            _ => {
+                let b = stack
+                    .pop()
+                    .ok_or_else(|| type_err("binary op: stack underflow".into(), req))?;
+                let a = stack
+                    .pop()
+                    .ok_or_else(|| type_err("binary op: stack underflow".into(), req))?;
+                for t in [a, b] {
+                    if !matches!(t, SiteType::Int | SiteType::Any) {
+                        return Err(type_err(
+                            format!(
+                                "object value cannot participate in arithmetic: {:?} operand",
+                                t
+                            ),
+                            req,
+                        ));
+                    }
+                }
+                stack.push(SiteType::Int);
+            }
+        }
+    }
+    if stack.len() != 1 {
+        return Err(type_err(
+            format!(
+                "expression leaves {} values on the stack (expected 1)",
+                stack.len()
+            ),
+            req,
+        ));
+    }
+    let result = stack[0];
+    if !site_type_compatible(req.ty, result) {
+        return Err(type_err(
+            format!("site expects {:?} but program yields {:?}", req.ty, result),
+            req,
+        ));
+    }
+    let _ = needs_locals;
+    Ok(prog)
+}
+
+/// 程序结果类型（`Computed(prog)` 的 `site_type()`）：按 §2.2 走查；需 locals/越界等错误返回 `None`
+///（调用方退化为 Any；完整校验由 `load_site_program` 承担）。
+pub fn program_result_type(ops: &[ExprOp]) -> Option<SiteType> {
+    let mut stack: Vec<SiteType> = Vec::new();
+    for op in ops {
+        match op {
+            ExprOp::GetInt(_) | ExprOp::Const(_) => stack.push(SiteType::Int),
+            ExprOp::GetLocal(_) => return None,
+            ExprOp::GetField(_) => stack.push(SiteType::Object),
+            ExprOp::GetLoop(s) => {
+                if *s > 1 {
+                    return None;
+                }
+                stack.push(if *s == 0 {
+                    SiteType::Int
+                } else {
+                    SiteType::Object
+                });
+            }
+            ExprOp::ToBool => {
+                stack.pop()?;
+                stack.push(SiteType::Bool);
+            }
+            ExprOp::Neg | ExprOp::Not => {
+                stack.pop()?;
+                stack.push(SiteType::Int);
+            }
+            _ => {
+                stack.pop()?;
+                stack.pop()?;
+                stack.push(SiteType::Int);
+            }
+        }
+    }
+    (stack.len() == 1).then(|| stack[0])
+}
+
+/// 站点期望类型兼容：Int 接受 Int；Bool 接受 Int/Bool；Bytes 接受 Bytes/Any；Object/Any 接受任意。
+pub fn site_type_compatible(expected: SiteType, actual: SiteType) -> bool {
+    match expected {
+        SiteType::Any | SiteType::Object => true,
+        SiteType::Int => matches!(actual, SiteType::Int | SiteType::Any),
+        SiteType::Bool => matches!(actual, SiteType::Int | SiteType::Bool | SiteType::Any),
+        SiteType::Bytes => matches!(actual, SiteType::Bytes | SiteType::Any),
+    }
+}
+
+/// 共享 locals 表句柄（08b-1 分发给同字段多个节点）。
+pub type SharedLocalTable = Arc<LocalTable>;
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+    pub fn key(field: u32, consumer: &'static str, param: &'static str, ordinal: u16) -> SiteKey {
+        SiteKey {
+            field,
+            consumer: ConstructorId(consumer),
+            param,
+            ordinal,
+        }
+    }
+    pub fn req(key: SiteKey, ile: bool, ty: SiteType) -> RequiredSite {
+        RequiredSite {
+            key,
+            site_id: key.param,
+            int_literal_is_expr: ile,
+            ty,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::{key, req};
+    use super::*;
+
+    fn table(required: Vec<RequiredSite>) -> SiteTable {
+        SiteTable::new(0, required)
+    }
+
+    #[test]
+    fn decision_table_all_branches() {
+        // StaticBool 无程序 → Static；有程序 → 错误（已 claimed）。
+        let k = key(0, "a.x", "p", 0);
+        let mut t = table(vec![req(k, true, SiteType::Bool)]);
+        assert!(matches!(
+            t.take_site(ConstructorId("a.x"), "p", SiteDemand::StaticBool),
+            Ok(SiteProgram::Static)
+        ));
+        assert!(t.finish_field().is_ok());
+        let mut t = table(vec![req(k, true, SiteType::Bool)]);
+        t.insert_program(k, vec![ExprOp::Const(1)]).unwrap();
+        let e = t
+            .take_site(ConstructorId("a.x"), "p", SiteDemand::StaticBool)
+            .unwrap_err();
+        assert!(matches!(e, ConstructError::Compilation { .. }));
+        assert!(
+            t.finish_field().is_ok(),
+            "claimed on error; finish_field must not double-report"
+        );
+
+        // StaticInt 无程序 → Static；有程序 → Expr；true 站点传 StaticInt → 匹配错误。
+        let mut t = table(vec![req(k, false, SiteType::Int)]);
+        assert!(matches!(
+            t.take_site(ConstructorId("a.x"), "p", SiteDemand::StaticInt),
+            Ok(SiteProgram::Static)
+        ));
+        let mut t = table(vec![req(k, false, SiteType::Int)]);
+        t.insert_program(k, vec![ExprOp::Const(2)]).unwrap();
+        assert!(matches!(
+            t.take_site(ConstructorId("a.x"), "p", SiteDemand::StaticInt),
+            Ok(SiteProgram::Expr(_))
+        ));
+        let mut t = table(vec![req(k, true, SiteType::Int)]);
+        let e = t
+            .take_site(ConstructorId("a.x"), "p", SiteDemand::StaticInt)
+            .unwrap_err();
+        assert!(e
+            .to_string()
+            .contains("site requires an expression program"));
+
+        // Expr 无程序 → missing；有程序 → Expr。
+        let mut t = table(vec![req(k, true, SiteType::Int)]);
+        let e = t
+            .take_site(ConstructorId("a.x"), "p", SiteDemand::Expr)
+            .unwrap_err();
+        assert!(e.to_string().contains("missing expression program"));
+        let mut t = table(vec![req(k, true, SiteType::Int)]);
+        t.insert_program(k, vec![ExprOp::Const(1)]).unwrap();
+        assert!(matches!(
+            t.take_site(ConstructorId("a.x"), "p", SiteDemand::Expr),
+            Ok(SiteProgram::Expr(_))
+        ));
+        assert!(t.finish_field().is_ok());
+    }
+
+    #[test]
+    fn cursor_undeclared_orphan_unclaimed_and_load_time_validation() {
+        let mut t = table(vec![]);
+        let e = t
+            .take_site(ConstructorId("a.x"), "p", SiteDemand::Expr)
+            .unwrap_err();
+        assert!(e.to_string().contains("undeclared site"));
+        // 两个同参数站点：两次 take 各自认领；第三次 → undeclared。
+        let mut t = table(vec![
+            req(key(0, "a.x", "p", 0), false, SiteType::Int),
+            req(key(0, "a.x", "p", 1), false, SiteType::Int),
+        ]);
+        assert!(matches!(
+            t.take_site(ConstructorId("a.x"), "p", SiteDemand::StaticInt),
+            Ok(SiteProgram::Static)
+        ));
+        assert!(matches!(
+            t.take_site(ConstructorId("a.x"), "p", SiteDemand::StaticInt),
+            Ok(SiteProgram::Static)
+        ));
+        assert!(t
+            .take_site(ConstructorId("a.x"), "p", SiteDemand::StaticInt)
+            .is_err());
+        assert!(t.finish_field().is_ok());
+        // orphan：带程序但未 take。
+        let k = key(0, "a.x", "p", 0);
+        let mut t = table(vec![req(k, false, SiteType::Int)]);
+        t.insert_program(k, vec![ExprOp::Const(1)]).unwrap();
+        assert!(t
+            .finish_field()
+            .unwrap_err()
+            .to_string()
+            .contains("orphan site program"));
+        // unclaimed：声明但未 take（含 false/静态站点）。
+        let t = table(vec![req(k, false, SiteType::Int)]);
+        assert!(t
+            .finish_field()
+            .unwrap_err()
+            .to_string()
+            .contains("unclaimed site"));
+        // 加载期：未知/重复/越界。
+        let mut t = table(vec![req(k, false, SiteType::Int)]);
+        assert!(t
+            .insert_program(key(0, "a.x", "q", 0), vec![ExprOp::Const(1)])
+            .unwrap_err()
+            .to_string()
+            .contains("unknown site program"));
+        assert!(t
+            .insert_program(key(1, "a.x", "p", 0), vec![ExprOp::Const(1)])
+            .unwrap_err()
+            .to_string()
+            .contains("does not belong"));
+        t.insert_program(k, vec![ExprOp::Const(1)]).unwrap();
+        assert!(t
+            .insert_program(k, vec![ExprOp::Const(1)])
+            .unwrap_err()
+            .to_string()
+            .contains("duplicate site program"));
+    }
+
+    #[test]
+    fn load_site_program_stack_limit_and_types() {
+        pyo3::prepare_freethreaded_python();
+        let r = req(key(0, "a.x", "p", 0), false, SiteType::Int);
+        // 空程序。
+        assert!(load_site_program(&r, &[], 1, &[], None)
+            .unwrap_err()
+            .to_string()
+            .contains("empty expression program"));
+        // 右嵌套 f0 + (f1 + (…)) k 个操作数：32 通过，33 编译期 CompilationError。
+        fn right_nested(k: usize) -> Vec<ExprOp> {
+            let mut ops = vec![ExprOp::GetInt(0)];
+            for i in 1..k {
+                ops.push(ExprOp::GetInt(i % 100));
+                ops.push(ExprOp::Add);
+            }
+            // 构造为右嵌套：先压全部操作数再连续 add（max_stack = k）。
+            ops.clear();
+            for i in 0..k {
+                ops.push(ExprOp::GetInt(i));
+            }
+            for _ in 1..k {
+                ops.push(ExprOp::Add);
+            }
+            ops
+        }
+        let wo = vec![false; 64];
+        assert!(load_site_program(&r, &right_nested(32), 40, &wo, None).is_ok());
+        let e = load_site_program(&r, &right_nested(33), 40, &wo, None).unwrap_err();
+        assert!(
+            matches!(e, ConstructError::Compilation { .. })
+                && e.to_string().contains("needs 33 stack slots")
+        );
+        let e = load_site_program(&r, &right_nested(40), 40, &wo, None).unwrap_err();
+        assert!(e.to_string().contains("limit 32"));
+        // 类型：Const 终值 Int ✓；Bool 站点接受 Int；Bytes 站点拒绝 Int；GetField 仅 Object/Any；GetLocal 需 env；
+        // 对象算术拒绝；GetInt 引用后置/WO 字段拒绝。
+        assert!(load_site_program(
+            &req(key(0, "a", "p", 0), false, SiteType::Bool),
+            &[ExprOp::Const(1), ExprOp::Const(2), ExprOp::Lt],
+            1,
+            &[],
+            None
+        )
+        .is_ok());
+        assert!(load_site_program(
+            &req(key(0, "a", "p", 0), false, SiteType::Bytes),
+            &[ExprOp::Const(1)],
+            1,
+            &[],
+            None
+        )
+        .is_err());
+        assert!(load_site_program(
+            &req(key(0, "a", "p", 0), false, SiteType::Object),
+            &[ExprOp::GetField(0)],
+            1,
+            &[],
+            None
+        )
+        .is_ok());
+        assert!(load_site_program(
+            &req(key(0, "a", "p", 0), false, SiteType::Int),
+            &[ExprOp::GetField(0)],
+            1,
+            &[],
+            None
+        )
+        .is_err());
+        assert!(load_site_program(
+            &req(key(0, "a", "p", 0), false, SiteType::Any),
+            &[ExprOp::GetField(0), ExprOp::Const(1), ExprOp::Add],
+            1,
+            &[],
+            None
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("object value cannot participate in arithmetic"));
+        assert!(load_site_program(
+            &req(key(0, "a", "p", 0), false, SiteType::Any),
+            &[ExprOp::GetField(0), ExprOp::ToBool],
+            1,
+            &[],
+            None
+        )
+        .is_ok());
+        assert!(load_site_program(
+            &req(key(0, "a", "p", 0), false, SiteType::Any),
+            &[ExprOp::GetLocal(0)],
+            1,
+            &[],
+            None
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("requires a locals table"));
+        let env = ExprEnv {
+            locals: vec![LocalName {
+                name: Python::with_gil(|py| PyString::new_bound(py, "n").unbind()),
+                ty: SiteType::Int,
+            }],
+            ..Default::default()
+        };
+        assert!(load_site_program(
+            &req(key(0, "a", "p", 0), false, SiteType::Int),
+            &[ExprOp::GetLocal(0), ExprOp::Const(1), ExprOp::Add],
+            1,
+            &[],
+            Some(&env)
+        )
+        .is_ok());
+        let env_obj = ExprEnv {
+            locals: vec![LocalName {
+                name: Python::with_gil(|py| PyString::new_bound(py, "o").unbind()),
+                ty: SiteType::Object,
+            }],
+            ..Default::default()
+        };
+        assert!(load_site_program(
+            &req(key(0, "a", "p", 0), false, SiteType::Int),
+            &[ExprOp::GetLocal(0), ExprOp::Const(1), ExprOp::Add],
+            1,
+            &[],
+            Some(&env_obj)
+        )
+        .is_err());
+        assert!(load_site_program(&r, &[ExprOp::GetInt(1)], 1, &[], None).is_err());
+        assert!(
+            load_site_program(&r, &[ExprOp::GetInt(0)], 1, &[true], None)
+                .unwrap_err()
+                .to_string()
+                .contains("write-only")
+        );
+        assert!(
+            load_site_program(&r, &[ExprOp::Const(1), ExprOp::Const(2)], 1, &[], None)
+                .unwrap_err()
+                .to_string()
+                .contains("leaves 2 values")
+        );
+    }
+
+    #[test]
+    fn getloop_slot_above_one_is_rejected_and_result_type_none() {
+        pyo3::prepare_freethreaded_python();
+        let r = req(key(0, "a", "p", 0), false, SiteType::Any);
+        let e = load_site_program(&r, &[ExprOp::GetLoop(2)], 1, &[], None).unwrap_err();
+        assert!(e
+            .to_string()
+            .contains("slot must be 0 (Index) or 1 (Element)"));
+        assert!(load_site_program(&r, &[ExprOp::GetLoop(1), ExprOp::ToBool], 1, &[], None).is_ok());
+        assert_eq!(program_result_type(&[ExprOp::GetLoop(2)]), None);
+    }
+}

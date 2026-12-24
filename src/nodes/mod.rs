@@ -67,6 +67,7 @@ pub mod repeat_until;
 pub mod seek;
 pub mod select;
 pub mod sequence;
+pub mod site_type;
 pub mod stop_if;
 pub mod strings;
 pub mod struct_node;

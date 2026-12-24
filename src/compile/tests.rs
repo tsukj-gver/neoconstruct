@@ -3782,3 +3782,399 @@ fn d07_spoofed_structmixin_name_and_module_is_rejected() {
         assert!(is_structmixin_subclass(&bit));
     });
 }
+
+// ---------------------------------------------------------------------------
+// BL-08a：SiteTable / 旧 {param: ops} 适配器 / L5b 加载校验
+// ---------------------------------------------------------------------------
+
+fn ops<'py>(py: Python<'py>, code: &str) -> Bound<'py, PyAny> {
+    py.eval_bound(code, None, None).unwrap()
+}
+
+#[test]
+fn a08_adapter_maps_legacy_program_and_rejects_unknown_or_ambiguous() {
+    use crate::compile::sites::adapt_legacy_programs;
+    with_py(|py| {
+        let byte = Py::new(
+            py,
+            FormatFieldDescriptor::new("Int8ub", PythonFormat::UnsignedInt8Big),
+        )
+        .unwrap()
+        .into_any();
+        // 旧输入 {"count": [("getint", 0), ("const", 2), ("mul",)]} → arrays.array#count ordinal 0。
+        // count 为非 int 标记（表达式站点：需要程序）。
+        let arr = make_array_like_descriptor(py, 0, byte.clone_ref(py))
+            .into_any()
+            .bind(py)
+            .clone();
+        arr.setattr("count", make_non_int_marker(py)).unwrap();
+        let progs = py
+            .eval_bound(
+                "{'count': [('getint', 0), ('const', 2), ('mul',)]}",
+                None,
+                None,
+            )
+            .unwrap();
+        let table = adapt_legacy_programs(py, 3, 3, &arr, &progs, &[false, false, false]).unwrap();
+        assert_eq!(
+            table.required.len(),
+            1,
+            "arrays.array declares one expr site (count)"
+        );
+        assert_eq!(table.programs.len(), 1);
+        // 未知参数。
+        let bad = py
+            .eval_bound("{'bogus': [('const', 1)]}", None, None)
+            .unwrap();
+        let e = adapt_legacy_programs(py, 3, 3, &arr, &bad, &[]).unwrap_err();
+        assert!(e.to_string().contains("unknown site program"), "{}", e);
+        // 空程序 / 未知 op。
+        let e = adapt_legacy_programs(
+            py,
+            3,
+            3,
+            &arr,
+            &py.eval_bound("{'count': []}", None, None).unwrap(),
+            &[],
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("empty expression program"), "{}", e);
+        let e = adapt_legacy_programs(
+            py,
+            3,
+            3,
+            &arr,
+            &py.eval_bound("{'count': [('bogus', 1)]}", None, None)
+                .unwrap(),
+            &[],
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("unknown ExprOp"), "{}", e);
+        // GetInt 引用自身/后置字段、WO 字段。
+        let e = adapt_legacy_programs(
+            py,
+            3,
+            3,
+            &arr,
+            &py.eval_bound("{'count': [('getint', 3)]}", None, None)
+                .unwrap(),
+            &[],
+        )
+        .unwrap_err();
+        assert!(
+            e.to_string().contains("must reference an earlier field"),
+            "{}",
+            e
+        );
+        let e = adapt_legacy_programs(
+            py,
+            3,
+            3,
+            &arr,
+            &py.eval_bound("{'count': [('getint', 1)]}", None, None)
+                .unwrap(),
+            &[false, true, false],
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("write-only"), "{}", e);
+        // 右嵌套 32 通过 / 33 编译期拒绝（旧：parse 期 GenericConstructError）。
+        let mk = |k: usize| -> Bound<'_, PyAny> {
+            let items: Vec<String> = (0..k).map(|_| "('getint', 0)".to_string()).collect();
+            let adds: Vec<String> = (1..k).map(|_| "('add',)".to_string()).collect();
+            py.eval_bound(
+                &format!(
+                    "[{}{}]",
+                    items.join(", "),
+                    if adds.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", {}", adds.join(", "))
+                    }
+                ),
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let d32 = PyDict::new_bound(py);
+        d32.set_item("count", mk(32)).unwrap();
+        assert!(adapt_legacy_programs(py, 3, 3, &arr, &d32, &[]).is_ok());
+        let d33 = PyDict::new_bound(py);
+        d33.set_item("count", mk(33)).unwrap();
+        let e = adapt_legacy_programs(py, 3, 3, &arr, &d33, &[]).unwrap_err();
+        assert!(
+            matches!(e, ConstructError::Compilation { .. })
+                && e.to_string().contains("needs 33 stack slots"),
+            "{}",
+            e
+        );
+    });
+}
+
+#[test]
+fn a08_adapter_same_param_two_expr_sites_one_program_is_ambiguous() {
+    use crate::compile::sites::adapt_legacy_programs;
+    with_py(|py| {
+        // struct.sequence 子槽位 subcons=[Bytes(marker), Bytes(marker)]：两个 length 站点都需要程序，旧输入只有一份 → 歧义。
+        let g = pyo3::types::PyDict::new_bound(py);
+        g.set_item(
+            "mk_bytes",
+            py.eval_bound("lambda v: __import__('builtins').object()", None, None)
+                .unwrap(),
+        )
+        .unwrap();
+        py.run_bound(
+            concat!(
+                "class Seq:\n",
+                "    __constructor_id__ = 'struct.sequence'\n",
+                "    __slots__ = ('subcons',)\n",
+                "    def __init__(self, *subcons):\n",
+                "        self.subcons = list(subcons)\n",
+            ),
+            Some(&g),
+            None,
+        )
+        .unwrap();
+        let mk_bytes = |v: i64| -> Bound<'_, PyAny> {
+            Py::new(py, BytesDescriptor::new(v.into_py(py)))
+                .unwrap()
+                .into_any()
+                .bind(py)
+                .clone()
+        };
+        let b1 = Py::new(py, BytesDescriptor::new(make_non_int_marker(py)))
+            .unwrap()
+            .into_any()
+            .bind(py)
+            .clone();
+        let b2 = Py::new(py, BytesDescriptor::new(make_non_int_marker(py)))
+            .unwrap()
+            .into_any()
+            .bind(py)
+            .clone();
+        let seq = g
+            .get_item("Seq")
+            .unwrap()
+            .unwrap()
+            .call1((&b1, &b2))
+            .unwrap();
+        let d = PyDict::new_bound(py);
+        d.set_item("length", ops(py, "[('getint', 0)]")).unwrap();
+        let e = adapt_legacy_programs(py, 1, 1, &seq, d.as_any(), &[false]).unwrap_err();
+        assert!(e.to_string().contains("ambiguous site program"), "{}", e);
+        // 两个静态 Bytes(2) 却收到程序：0 个站点需要程序 → unknown（非 ambiguous）。
+        let seq0 = g
+            .get_item("Seq")
+            .unwrap()
+            .unwrap()
+            .call1((&mk_bytes(2), &mk_bytes(2)))
+            .unwrap();
+        let e = adapt_legacy_programs(py, 1, 1, &seq0, d.as_any(), &[false]).unwrap_err();
+        assert!(e.to_string().contains("unknown site program"), "{}", e);
+        // 一个静态 Bytes(2) + 一个表达式 Bytes(n)：恰好一个需要程序 → 映射成功（旧合法输入不变）。
+        let seq2 = g
+            .get_item("Seq")
+            .unwrap()
+            .unwrap()
+            .call1((&b1, &mk_bytes(2)))
+            .unwrap();
+        let t = adapt_legacy_programs(py, 1, 1, &seq2, d.as_any(), &[false]).unwrap();
+        assert_eq!(t.required.len(), 2);
+        assert_eq!(t.programs.len(), 1);
+        assert_eq!(
+            t.programs.keys().next().unwrap().ordinal,
+            0,
+            "expr site is ordinal 0 (first child)"
+        );
+    });
+}
+
+#[test]
+fn a08_adapter_rejects_same_param_multiple_sites_single_program() {
+    with_py(|py| {
+        // 用 overlay 无法便利构造 Sequence；改为手工 RequiredSite + adapt 逻辑等价：直接走 SiteTable/finish。
+        use crate::compile::sites::{SiteDemand, SiteTable};
+        use crate::constructors::spec::ExprTypeRef;
+        let mut t = SiteTable::new(
+            0,
+            vec![
+                crate::compile::sites::RequiredSite {
+                    key: crate::compile::sites::SiteKey {
+                        field: 0,
+                        consumer: crate::constructors::ConstructorId("struct.sequence"),
+                        param: "length",
+                        ordinal: 0,
+                    },
+                    site_id: "length",
+                    int_literal_is_expr: false,
+                    ty: ExprTypeRef::Int,
+                },
+                crate::compile::sites::RequiredSite {
+                    key: crate::compile::sites::SiteKey {
+                        field: 0,
+                        consumer: crate::constructors::ConstructorId("primitive.bytes"),
+                        param: "length",
+                        ordinal: 1,
+                    },
+                    site_id: "length",
+                    int_literal_is_expr: false,
+                    ty: ExprTypeRef::Int,
+                },
+            ],
+        );
+        let _ = ops(py, "[('const', 1)]");
+        // 两站点同参数：按游标各自 take（08b 收集器按站点发两份程序；08a 旧适配器只允许一份 → 歧义）。
+        assert!(matches!(
+            t.take_site(
+                crate::constructors::ConstructorId("struct.sequence"),
+                "length",
+                SiteDemand::StaticInt
+            ),
+            Ok(crate::compile::sites::SiteProgram::Static)
+        ));
+        assert!(t.finish_field().is_err(), "second site unclaimed");
+    });
+}
+
+#[test]
+fn a08_site_type_float_const_enum_control_nodes() {
+    use crate::constructors::spec::ExprTypeRef as T;
+    use crate::nodes::Node;
+    with_py(|py| {
+        let node =
+            |d: &Bound<'_, PyAny>| build_node_with_meta(py, d, 1, &[], &[], false).unwrap().0;
+        let f32b = Py::new(
+            py,
+            FormatFieldDescriptor::new("Float32b", PythonFormat::Float32Big),
+        )
+        .unwrap()
+        .into_any();
+        let i32b = Py::new(
+            py,
+            FormatFieldDescriptor::new("Int32ub", PythonFormat::UnsignedInt32Big),
+        )
+        .unwrap()
+        .into_any();
+        assert_eq!(
+            node(f32b.bind(py)).site_type(py),
+            T::Object,
+            "Float* → Object"
+        );
+        assert_eq!(node(i32b.bind(py)).site_type(py), T::Int);
+        // Const：先精确 bool 再 int。
+        let c_true = Node::Const(crate::nodes::const_node::ConstNode::new(
+            node(i32b.bind(py)),
+            true.into_py(py),
+        ));
+        assert_eq!(c_true.site_type(py), T::Bool);
+        let c_int = Node::Const(crate::nodes::const_node::ConstNode::new(
+            node(i32b.bind(py)),
+            7i64.into_py(py),
+        ));
+        assert_eq!(c_int.site_type(py), T::Int);
+        // Enum：仅精确 int 键 → Int；bool 键 → Object。
+        let int_map = pyo3::types::PyDict::new_bound(py);
+        int_map.set_item(1, "one").unwrap();
+        let e_int = crate::nodes::enum_node::EnumNode::new(
+            node(i32b.bind(py)),
+            int_map.unbind(),
+            pyo3::types::PyDict::new_bound(py).unbind(),
+            py.get_type_bound::<pyo3::types::PyInt>().unbind(),
+        );
+        assert_eq!(Node::Enum(e_int).site_type(py), T::Int);
+        let bool_map = pyo3::types::PyDict::new_bound(py);
+        bool_map.set_item(true, "yes").unwrap();
+        let e_bool = crate::nodes::enum_node::EnumNode::new(
+            node(i32b.bind(py)),
+            bool_map.unbind(),
+            pyo3::types::PyDict::new_bound(py).unbind(),
+            py.get_type_bound::<pyo3::types::PyInt>().unbind(),
+        );
+        assert_eq!(Node::Enum(e_bool).site_type(py), T::Object);
+        // 控制节点（v5.1）：Object；Seek 无 inner：Object。
+        assert_eq!(
+            Node::Check(crate::nodes::check_node::CheckNode::new(
+                crate::expr::ExprProgram::new(vec![crate::expr::ExprOp::Const(1)])
+            ))
+            .site_type(py),
+            T::Object
+        );
+        assert_eq!(
+            Node::StopIf(crate::nodes::stop_if::StopIfNode::new(
+                crate::nodes::stop_if::StopIfCondition::Always
+            ))
+            .site_type(py),
+            T::Object
+        );
+    });
+}
+
+#[test]
+fn a08_legacy_op_error_texts_are_preserved() {
+    use crate::compile::parse_expr_ops_from_py;
+    with_py(|py| {
+        let cases = [
+            ("[('getint',)]", "getint missing index:"),
+            ("[('getint', 'x')]", "getint index must be int:"),
+            ("[('const',)]", "const missing value:"),
+            ("[('const', 'x')]", "const value must be int:"),
+        ];
+        for (code, expect) in cases {
+            let e = parse_expr_ops_from_py(&ops(py, code)).err().unwrap();
+            let msg = match e {
+                ConstructError::Compilation { message } => message,
+                other => panic!("expected Compilation, got {:?}", other),
+            };
+            assert!(msg.starts_with(expect), "{}: {}", code, msg);
+        }
+        // 新 op 走默认文案；未知 op 旧文本不变。
+        let e = parse_expr_ops_from_py(&ops(py, "[('getlocal', 'x')]"))
+            .err()
+            .unwrap();
+        assert!(
+            e.to_string().contains("getlocal argument must be int"),
+            "{}",
+            e
+        );
+        let e = parse_expr_ops_from_py(&ops(py, "[('bogus', 1)]"))
+            .err()
+            .unwrap();
+        assert!(e.to_string().contains("unknown ExprOp: bogus"), "{}", e);
+    });
+}
+
+#[test]
+fn a08_site_type_const_exact_bytes_vs_bytes_subclass() {
+    use crate::constructors::spec::ExprTypeRef as T;
+    use crate::nodes::Node;
+    with_py(|py| {
+        let i8 = Py::new(
+            py,
+            FormatFieldDescriptor::new("Int8ub", PythonFormat::UnsignedInt8Big),
+        )
+        .unwrap()
+        .into_any();
+        let mk_inner = || {
+            build_node_with_meta(py, i8.bind(py), 1, &[], &[], false)
+                .unwrap()
+                .0
+        };
+        let exact = Node::Const(crate::nodes::const_node::ConstNode::new(
+            mk_inner(),
+            pyo3::types::PyBytes::new_bound(py, b"abc")
+                .into_any()
+                .unbind(),
+        ));
+        assert_eq!(exact.site_type(py), T::Bytes);
+        let sub = py
+            .eval_bound("type('B', (bytes,), {})(b'abc')", None, None)
+            .unwrap()
+            .unbind();
+        let subc = Node::Const(crate::nodes::const_node::ConstNode::new(mk_inner(), sub));
+        assert_eq!(
+            subc.site_type(py),
+            T::Object,
+            "bytes 子类 → Object（v5.1 精确 bytes）"
+        );
+    });
+}

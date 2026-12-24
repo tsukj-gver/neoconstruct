@@ -1,5 +1,5 @@
 //! 层/职责：L5b Schema 编译（同文件含 L5a 的 `compile_schema` 入口与类声明校验）—— 描述符 → Node 执行树。
-//! 单元测试位于同目录 `tests.rs`（`#[cfg(test)] mod tests;`）。
+//! 单元测试位于同目录 `tests.rs`（`#[cfg(test)] mod tests;`）；BL-08a 站点表见 `sites.rs`。
 //!
 //! ## 一次 FFI 穿越
 //!
@@ -211,6 +211,19 @@ pub fn compile_schema(
     let mut fields: Vec<StructField> = Vec::with_capacity(field_names.len());
     for (i, (name, desc)) in field_names.iter().zip(descriptors.iter()).enumerate() {
         let desc_bound = desc.bind(py);
+        // BL-08a（Rust-only）：旧 {param: ops} → SiteTable 适配 + L5b 加载校验（op/空/栈上限/类型/期望类型）。
+        // builder 仍直接读 expr_programs（08b 切 take_site）；此处只做编译期拒绝。非 dict 的程序留给
+        // builder 报旧文本（兼容 07b 锁定的错误文案）。
+        if let Some(progs) = expr_programs_slice.get(i).and_then(Option::as_ref) {
+            if progs.bind(py).is_instance_of::<PyDict>() {
+                let wo: Vec<bool> = modes_resolved
+                    .iter()
+                    .map(|m| matches!(m, FieldMode::Wo))
+                    .collect();
+                sites::adapt_legacy_programs(py, i as u32, i, desc_bound, progs.bind(py), &wo)
+                    .map_err(|e| with_field_context(e, name))?;
+            }
+        }
         let (node, kind) = build_node_with_meta(
             py,
             desc_bound,
@@ -1679,6 +1692,22 @@ pub(crate) fn build_seek_or_pointer_offset(
 
 /// 将 Python 侧的 ExprOp 元组列表解析为 `Vec<ExprOp>`。
 ///
+/// `parse_expr_ops_from_py` 入口的旧参数错误文案（兼容锁定）。
+fn legacy_op_error_text(op: &str, e: &crate::expr::OpParseError) -> String {
+    use crate::expr::OpParseError;
+    match (op, e) {
+        ("getint", OpParseError::MissingArg { msg, .. }) => {
+            format!("getint missing index: {}", msg)
+        }
+        ("getint", OpParseError::NotInt { msg, .. }) => {
+            format!("getint index must be int: {}", msg)
+        }
+        ("const", OpParseError::MissingArg { msg, .. }) => format!("const missing value: {}", msg),
+        ("const", OpParseError::NotInt { msg, .. }) => format!("const value must be int: {}", msg),
+        (_, other) => other.default_message(),
+    }
+}
+
 /// Python 侧编译器（`_compile_expr_tree`）将表达式树翻译为后序遍历的元组列表，
 /// 通过 FFI 传入 Rust。本函数将每个元组转换为对应的 [`ExprOp`] 枚举变体。
 ///
@@ -1729,51 +1758,15 @@ pub(crate) fn parse_expr_ops_from_py(
             compile_str(&__v_op_name).map_err(|e| ConstructError::Compilation {
                 message: format!("ExprOp op name must be a string: {}", e),
             })?;
-        let op = match op_name.as_str() {
-            "getint" => {
-                let __v_idx = tuple.get_item(1).map_err(|e| ConstructError::Compilation {
-                    message: format!("getint missing index: {}", e),
-                })?;
-                let idx: usize = compile_int(&__v_idx).map(|v| v as usize).map_err(|e| {
-                    ConstructError::Compilation {
-                        message: format!("getint index must be int: {}", e),
-                    }
-                })?;
-                ExprOp::GetInt(idx)
-            }
-            "const" => {
-                let __v_val = tuple.get_item(1).map_err(|e| ConstructError::Compilation {
-                    message: format!("const missing value: {}", e),
-                })?;
-                let val: i64 = compile_int(&__v_val).map_err(|e| ConstructError::Compilation {
-                    message: format!("const value must be int: {}", e),
-                })?;
-                ExprOp::Const(val)
-            }
-            "add" => ExprOp::Add,
-            "sub" => ExprOp::Sub,
-            "mul" => ExprOp::Mul,
-            "floordiv" => ExprOp::FloorDiv,
-            "mod" => ExprOp::Mod,
-            "bitand" => ExprOp::BitAnd,
-            "bitor" => ExprOp::BitOr,
-            "bitxor" => ExprOp::BitXor,
-            "shl" => ExprOp::Shl,
-            "shr" => ExprOp::Shr,
-            "neg" => ExprOp::Neg,
-            "not" => ExprOp::Not,
-            "eq" => ExprOp::Eq,
-            "ne" => ExprOp::Ne,
-            "lt" => ExprOp::Lt,
-            "le" => ExprOp::Le,
-            "gt" => ExprOp::Gt,
-            "ge" => ExprOp::Ge,
-            other => {
-                return Err(ConstructError::Compilation {
-                    message: format!("unknown ExprOp: {}", other),
-                });
-            }
-        };
+        // 参数错误文本保持本入口**旧口径**（逐字）：`getint missing index: …` / `getint index must be int: …` /
+        // `const missing value: …` / `const value must be int: …`；其它 op 用 parse_op 默认文案。
+        let op = crate::expr::parse_op(&op_name, tuple)
+            .map_err(|e| ConstructError::Compilation {
+                message: legacy_op_error_text(&op_name, &e),
+            })?
+            .ok_or_else(|| ConstructError::Compilation {
+                message: format!("unknown ExprOp: {}", op_name),
+            })?;
         ops.push(op);
     }
     Ok(ops)
@@ -3235,49 +3228,14 @@ fn parse_expr_ops(ops_obj: &Bound<'_, PyAny>) -> Result<ExprProgram, ConstructEr
             .map_err(|e| ConstructError::Compilation {
                 message: format!("expression op name not a str: {}", e),
             })?;
-        let op = match name.as_str() {
-            "const" => {
-                let v: i64 = op_tuple
-                    .get_item(1)
-                    .and_then(|v| compile_int(&v))
-                    .map_err(|e| ConstructError::Compilation {
-                        message: format!("const op value not i64: {}", e),
-                    })?;
-                ExprOp::Const(v)
-            }
-            "getint" => {
-                let idx: usize = op_tuple
-                    .get_item(1)
-                    .and_then(|v| compile_int(&v).map(|i| i as usize))
-                    .map_err(|e| ConstructError::Compilation {
-                        message: format!("getint op index not usize: {}", e),
-                    })?;
-                ExprOp::GetInt(idx)
-            }
-            "add" => ExprOp::Add,
-            "sub" => ExprOp::Sub,
-            "mul" => ExprOp::Mul,
-            "floordiv" => ExprOp::FloorDiv,
-            "mod" => ExprOp::Mod,
-            "bitand" => ExprOp::BitAnd,
-            "bitor" => ExprOp::BitOr,
-            "bitxor" => ExprOp::BitXor,
-            "shl" => ExprOp::Shl,
-            "shr" => ExprOp::Shr,
-            "neg" => ExprOp::Neg,
-            "not" => ExprOp::Not,
-            "eq" => ExprOp::Eq,
-            "ne" => ExprOp::Ne,
-            "lt" => ExprOp::Lt,
-            "le" => ExprOp::Le,
-            "gt" => ExprOp::Gt,
-            "ge" => ExprOp::Ge,
-            _ => {
-                return Err(ConstructError::Compilation {
-                    message: format!("unknown expression op: {}", name),
-                })
-            }
-        };
+        // 单一 op 名称表（`expr::parse_op`）；参数错误为**非稳定文案**（Switch key 程序）：`{op}: {默认文案}`。
+        let op = crate::expr::parse_op(&name, op_tuple)
+            .map_err(|e| ConstructError::Compilation {
+                message: format!("{}: {}", name, e.default_message()),
+            })?
+            .ok_or_else(|| ConstructError::Compilation {
+                message: format!("unknown expression op: {}", name),
+            })?;
         ops.push(op);
     }
     Ok(ExprProgram::new(ops))
@@ -3292,6 +3250,7 @@ fn parse_expr_ops(ops_obj: &Bound<'_, PyAny>) -> Result<ExprProgram, ConstructEr
 // 测试体位于 `compile/tests.rs`（S1a 纯搬移）；子文件模块中 `use super::*`
 // 仍指向本模块（`crate::compile`），可见性与原内嵌 `mod tests` 一致。
 
+pub mod sites;
 #[cfg(test)]
 mod tests;
 
