@@ -41,6 +41,7 @@ from ._normalize import Mismatch, to_bytes
 # Rust 扩展的 compile_schema（扩展缺失已在 ``neoconstruct/__init__.py`` 的
 # ``_import_native`` 处 fail-fast，这里普通 import；本模块导入时扩展必已可用）。
 from ._neoconstruct_core import compile_schema as _compile_schema
+from . import _ops
 
 
 # ---------------------------------------------------------------------------
@@ -435,24 +436,24 @@ def _collect_field_descriptors(cls):
 #
 # 不在此映射中的 operator 函数（如 operator.truediv）→ 编译期 CompilationError。
 _OP_TO_EXPROP = {
-    operator.add: "add",
-    operator.sub: "sub",
-    operator.mul: "mul",
-    operator.floordiv: "floordiv",
-    operator.mod: "mod",
-    operator.and_: "bitand",
-    operator.or_: "bitor",
-    operator.xor: "bitxor",
-    operator.lshift: "shl",
-    operator.rshift: "shr",
-    operator.neg: "neg",
-    operator.invert: "not",
-    operator.eq: "eq",
-    operator.ne: "ne",
-    operator.lt: "lt",
-    operator.le: "le",
-    operator.gt: "gt",
-    operator.ge: "ge",
+    operator.add: _ops.ADD,
+    operator.sub: _ops.SUB,
+    operator.mul: _ops.MUL,
+    operator.floordiv: _ops.FLOORDIV,
+    operator.mod: _ops.MOD,
+    operator.and_: _ops.BITAND,
+    operator.or_: _ops.BITOR,
+    operator.xor: _ops.BITXOR,
+    operator.lshift: _ops.SHL,
+    operator.rshift: _ops.SHR,
+    operator.neg: _ops.NEG,
+    operator.invert: _ops.NOT,
+    operator.eq: _ops.EQ,
+    operator.ne: _ops.NE,
+    operator.lt: _ops.LT,
+    operator.le: _ops.LE,
+    operator.gt: _ops.GT,
+    operator.ge: _ops.GE,
 }
 
 
@@ -494,7 +495,7 @@ def _emit_expr_ops(node, field_index_map, ref_name, ops):
             # 按名消费者同一规则校验（宿主字段同名 → 歧义；不可见 → unresolved）。
             # 未命名（name 为 None）仍按未知字段报错；不引入前向引用。
             if node.name is not None:
-                ops.append(("getlocal", node.name))
+                ops.append((_ops.GETLOCAL, node.name))
                 return
             raise CompilationError(
                 "字段引用未找到：字段 '{}' 引用了未知字段 '{}'。"
@@ -503,7 +504,7 @@ def _emit_expr_ops(node, field_index_map, ref_name, ops):
                     ref_name, node.name or "<unnamed>"
                 )
             )
-        ops.append(("getint", idx))
+        ops.append((_ops.GETINT, idx))
 
     elif isinstance(node, _ExprRef):
         # 表达式节点：递归 lhs、rhs，然后发射操作符
@@ -532,7 +533,7 @@ def _emit_expr_ops(node, field_index_map, ref_name, ops):
 
     elif isinstance(node, int):
         # 整数常量（排除 bool，已在上分支处理）
-        ops.append(("const", node))
+        ops.append((_ops.CONST, node))
 
     elif isinstance(node, float):
         raise CompilationError(
@@ -560,7 +561,7 @@ def _check_forward_reference(expr_ops, current_field_index, ref_name):
     :raises CompilationError: 引用了后序字段。
     """
     for op in expr_ops:
-        if op[0] == "getint" and op[1] >= current_field_index:
+        if op[0] == _ops.GETINT and op[1] >= current_field_index:
             raise CompilationError(
                 "字段 '{}' 的表达式引用了后序字段（索引 {} >= {}）。"
                 "表达式只能引用在当前字段之前声明的字段。".format(
@@ -584,7 +585,7 @@ def _check_wo_reference(expr_ops, descriptors, ref_name):
         idx for idx, (_, desc) in enumerate(descriptors) if desc.mode == "wo"
     }
     for op in expr_ops:
-        if op[0] == "getint" and op[1] in wo_indices:
+        if op[0] == _ops.GETINT and op[1] in wo_indices:
             wo_name = descriptors[op[1]][0]
             raise CompilationError(
                 "字段 '{}' 的表达式引用了 WO 字段 '{}'。"
@@ -669,7 +670,7 @@ def _compile_expr_param_value(param_value, field_index_map, field_name):
         # 仅表达式型参数会走到这里（DefaultDescriptor.value /
         # CheckDescriptor.func 等需要 ExprProgram）；静态参数（如
         # BytesDescriptor.length）的 int 常量已在调用方跳过（DEC-13）。
-        return [("const", param_value)]
+        return [(_ops.CONST, param_value)]
     # 其他常量值（bytes/str）不编译（留在描述符中供 Rust 侧读取）
     return None
 
@@ -887,7 +888,7 @@ def _finalize_repeat_until(desc, terminator_ops, field_index, field_name,
     all_getint_indices = []
     seen = set()
     for op in ops:
-        if op[0] == "getint":
+        if op[0] == _ops.GETINT:
             idx = op[1]
             if idx not in seen:
                 seen.add(idx)
@@ -959,10 +960,10 @@ def _finalize_repeat_until(desc, terminator_ops, field_index, field_name,
     index_set = set(index_field_indices)
     loop_ops = []
     for op in ops:
-        if op[0] == "getint" and op[1] == element_field_idx:
-            loop_ops.append(("getloop", 1))
-        elif op[0] == "getint" and op[1] in index_set:
-            loop_ops.append(("getloop", 0))
+        if op[0] == _ops.GETINT and op[1] == element_field_idx:
+            loop_ops.append((_ops.GETLOOP, 1))
+        elif op[0] == _ops.GETINT and op[1] in index_set:
+            loop_ops.append((_ops.GETLOOP, 0))
         else:
             loop_ops.append(op)
 

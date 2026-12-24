@@ -28,6 +28,8 @@
 
 > 表中的 VM 32 槽、`sizeof` 等偏差，现有测试多数没有专门覆盖；它们是当前源码与独立探针的实测结果，详见 [known-issues.md](known-issues.md)。修复后应将其转为回归测试并更新矩阵。已修复并带回归测试的项：声明协议（[test_declaration_protocol.py](../../tests/unit/test_declaration_protocol.py)）、常量参数（[test_constant_int_params.py](../../tests/integration/test_constant_int_params.py)）、`EnumInteger*` 单源（[test_enum_integer_identity.py](../../tests/unit/test_enum_integer_identity.py)）、GC 回收（[test_gc_class_reclamation.py](../../tests/unit/test_gc_class_reclamation.py)）、错误边界（[test_error_boundary_taxonomy.py](../../tests/errors/test_error_boundary_taxonomy.py)）、`SelectError` 默认契约（[test_select_error_contract.py](../../tests/errors/test_select_error_contract.py)）、Context 只读快照/事务回滚/按名解析（[test_context_view.py](../../tests/unit/test_context_view.py)、[test_context_transactions.py](../../tests/unit/test_context_transactions.py)、[test_context_by_name_resolution.py](../../tests/unit/test_context_by_name_resolution.py)）、值契约/归一化（[test_boundary_value_gate_regressions.py](../../tests/errors/test_boundary_value_gate_regressions.py)、[test_normalize_contract.py](../../tests/errors/test_normalize_contract.py)）、表达式站点/包装器 inner/局部名/Switch 键（[test_bl08_sites.py](../../tests/unit/test_bl08_sites.py)）。
 
+表达式的所有求值路径（包括 `GetLocal`/`GetField`/`ToBool` 对象栈）统一使用 checked i64 与 Python floor 语义：`//`/`%` 对负数按向下取整、非法移位/溢出显式报错。此前仅对象栈路径出现的截断除余与不完整移位检查已修正为与 VM 一致；回归覆盖见 [test_bl09_ops.py](../../tests/unit/test_bl09_ops.py) 与 [test_bl09_object_stack_semantics.py](../../tests/unit/test_bl09_object_stack_semantics.py)。
+
 ## 2. 常见兼容性边界与说明
 
 ### `None`、默认值和 build 的边界

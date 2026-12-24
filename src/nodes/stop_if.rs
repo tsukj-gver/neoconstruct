@@ -125,11 +125,7 @@ impl StopIfNode {
     ///
     /// - `Always` → `true`
     /// - `Never` → `false`
-    /// - `Expr(prog)` → 整数非零为真。先尝试 [`ExprProgram::try_eval_simple_cmp`]
-    ///   fast-path（命中 3-op 单/双字段比较模式时内联求值，省 ~10ns/调用），
-    ///   未命中走通用 [`eval_expr_int`]（5-op `(e&0xFF)==0` / 复合表达式等）。
-    ///   fast-path 范式与 [`crate::nodes::repeat_until::RepeatUntilNode::eval_terminator`]
-    ///   一致。
+    /// - `Expr(prog)` → 整数非零为真（[`eval_expr_int`]）。
     ///
     /// 转发到 [`eval_condition`] 公共辅助函数，
     /// 与 [`crate::nodes::if_then_else::IfThenElseNode`] 共用同一份求值逻辑。
@@ -146,14 +142,7 @@ impl StopIfNode {
 ///
 /// - [`StopIfCondition::Always`] → `true`
 /// - [`StopIfCondition::Never`] → `false`
-/// - [`StopIfCondition::Expr`] → fast-path `try_eval_simple_cmp` / 通用
-///   [`eval_expr_int`]，非零为真（对齐 Python truthy 语义）。
-///
-/// # 性能
-///
-/// - `Always` / `Never`：编译期常量分支，零运行时求值。
-/// - `Expr`：先尝试 fast-path（3-op 比较模式内联求值，省 ~10ns/调用），
-///   未命中走通用 VM（5-op 或复合表达式）。
+/// - [`StopIfCondition::Expr`] → [`eval_expr_int`]，非零为真（对齐 Python truthy 语义）。
 ///
 /// # 错误传播
 ///
@@ -167,15 +156,7 @@ pub(crate) fn eval_condition(
     match cond {
         StopIfCondition::Always => Ok(true),
         StopIfCondition::Never => Ok(false),
-        StopIfCondition::Expr(prog) => {
-            // fast-path：命中常见 3-op 比较模式时内联求值。
-            let v = if let Some(fast) = prog.try_eval_simple_cmp(ctx, py) {
-                fast?
-            } else {
-                eval_expr_int(prog, ctx, py)?
-            };
-            Ok(v != 0)
-        }
+        StopIfCondition::Expr(prog) => Ok(eval_expr_int(prog, ctx, py)? != 0),
     }
 }
 

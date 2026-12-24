@@ -17,6 +17,7 @@ use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 use crate::constructors::spec::{ChildShape, ExprTypeRef, ParamKind};
 use crate::constructors::{id_of_type, lookup_with, ConstructorId};
 use crate::error::ConstructError;
+use crate::expr::op_table::{walk_types, TypeEnv};
 use crate::expr::{ExprOp, ExprProgram};
 
 /// 站点期望类型（`ExprTypeRef` 同一枚举）。
@@ -601,8 +602,7 @@ pub fn load_site_program(
             req.key
         )));
     }
-    // 类型走查：栈元素为 SiteType。
-    let mut stack: Vec<SiteType> = Vec::new();
+    // 站点级前提：字段引用只可指向前序字段，GetInt 不得引用只写字段。
     for op in ops {
         match op {
             ExprOp::GetInt(idx) => {
@@ -621,106 +621,30 @@ pub fn load_site_program(
                         req,
                     ));
                 }
-                // 引用 Bytes/Object 根类型字段的 GetInt 在加载时改写为 GetField（对象读取）；
-                // 类型按 Object/Bytes 走查 → 对象参与算术在编译期拒绝。
-                stack.push(match field_site_type(*idx) {
-                    Some(t @ (SiteType::Bytes | SiteType::Object)) => t,
-                    _ => SiteType::Int,
-                });
             }
-            ExprOp::Const(_) => stack.push(SiteType::Int),
-            ExprOp::GetLocal(i) => {
-                // 下标须在字段局部名范围内；类型取消费者读取时记录的成员根类型（首次加载时尚未记录 → Any，
-                // 消费者读取时按站点要求类型重新走查）。
-                if (*i as usize) >= pending_local_count() {
-                    return Err(type_err(
-                        format!(
-                            "GetLocal({}) index out of range (field locals: {})",
-                            i,
-                            pending_local_count()
-                        ),
-                        req,
-                    ));
-                }
-                stack.push(local_type(field_index, *i as usize).unwrap_or(SiteType::Any));
+            ExprOp::GetField(idx) if *idx >= field_index => {
+                return Err(type_err(
+                    format!("GetField({}) must reference an earlier field", idx),
+                    req,
+                ));
             }
-            ExprOp::GetField(idx) => {
-                if *idx >= field_index {
-                    return Err(type_err(
-                        format!("GetField({}) must reference an earlier field", idx),
-                        req,
-                    ));
-                }
-                stack.push(SiteType::Object);
-            }
-            ExprOp::GetLoop(slot) => {
-                if *slot > 1 {
-                    return Err(type_err(
-                        format!("GetLoop({}) slot must be 0 (Index) or 1 (Element)", slot),
-                        req,
-                    ));
-                }
-                // Index 恒 Int；Element 类型由 RepeatUntil inner 决定（builder 改写时按 inner 根类型
-                // 选 GetInt/GetField 并复校验），加载期按 Any 放行。
-                stack.push(if *slot == 0 {
-                    SiteType::Int
-                } else {
-                    SiteType::Any
-                });
-            }
-            ExprOp::ToBool => {
-                if stack.pop().is_none() {
-                    return Err(type_err("ToBool: stack underflow".into(), req));
-                }
-                stack.push(SiteType::Bool);
-            }
-            ExprOp::Neg | ExprOp::Not => {
-                let a = stack
-                    .pop()
-                    .ok_or_else(|| type_err("unary op: stack underflow".into(), req))?;
-                if !matches!(a, SiteType::Int | SiteType::Any) {
-                    return Err(type_err(
-                        format!(
-                            "object value cannot participate in arithmetic: {:?} operand",
-                            a
-                        ),
-                        req,
-                    ));
-                }
-                stack.push(SiteType::Int);
-            }
-            _ => {
-                let b = stack
-                    .pop()
-                    .ok_or_else(|| type_err("binary op: stack underflow".into(), req))?;
-                let a = stack
-                    .pop()
-                    .ok_or_else(|| type_err("binary op: stack underflow".into(), req))?;
-                for t in [a, b] {
-                    if !matches!(t, SiteType::Int | SiteType::Any) {
-                        return Err(type_err(
-                            format!(
-                                "object value cannot participate in arithmetic: {:?} operand",
-                                t
-                            ),
-                            req,
-                        ));
-                    }
-                }
-                stack.push(SiteType::Int);
-            }
+            _ => {}
         }
     }
-    if stack.len() != 1 {
-        return Err(type_err(
-            format!(
-                "expression leaves {} values on the stack (expected 1)",
-                stack.len()
-            ),
-            req,
-        ));
-    }
-    let result = stack[0];
+    // 编译期类型规则取自 op 表（GetInt 读取前序字段根类型、GetLocal 取字段局部名类型、
+    // GetLoop 加载期按 Any 放行，待 RepeatUntil builder 改写后复校验）。
+    let fields: Vec<SiteType> = (0..field_index)
+        .map(|i| field_site_type(i).unwrap_or(SiteType::Int))
+        .collect();
+    let locals: Vec<SiteType> = (0..pending_local_count())
+        .map(|i| local_type(field_index, i).unwrap_or(SiteType::Any))
+        .collect();
+    let env = TypeEnv {
+        fields: &fields,
+        locals: &locals,
+        loop_element: SiteType::Any,
+    };
+    let result = walk_types(ops, &env).map_err(|message| type_err(message, req))?;
     let prog = ExprProgram::new(rewrite_object_getints(ops));
     let prog = &prog;
     if !site_type_compatible(req.ty, result) {
@@ -732,41 +656,15 @@ pub fn load_site_program(
     Ok(prog.clone())
 }
 
-/// 程序结果类型（`Computed(prog)` 的 `site_type()`）：按 §2.2 走查；需 locals/越界等错误返回 `None`
-///（调用方退化为 Any；完整校验由 `load_site_program` 承担）。
+/// 程序结果类型（`Computed(prog)` 的 `site_type()`）：按 op 表走查；需 locals/越界等错误
+/// 返回 `None`（调用方退化为 Any；完整校验由 `load_site_program` 承担）。
 pub fn program_result_type(ops: &[ExprOp]) -> Option<SiteType> {
-    let mut stack: Vec<SiteType> = Vec::new();
-    for op in ops {
-        match op {
-            ExprOp::GetInt(_) | ExprOp::Const(_) => stack.push(SiteType::Int),
-            ExprOp::GetLocal(_) => return None,
-            ExprOp::GetField(_) => stack.push(SiteType::Object),
-            ExprOp::GetLoop(s) => {
-                if *s > 1 {
-                    return None;
-                }
-                stack.push(if *s == 0 {
-                    SiteType::Int
-                } else {
-                    SiteType::Object
-                });
-            }
-            ExprOp::ToBool => {
-                stack.pop()?;
-                stack.push(SiteType::Bool);
-            }
-            ExprOp::Neg | ExprOp::Not => {
-                stack.pop()?;
-                stack.push(SiteType::Int);
-            }
-            _ => {
-                stack.pop()?;
-                stack.pop()?;
-                stack.push(SiteType::Int);
-            }
-        }
-    }
-    (stack.len() == 1).then(|| stack[0])
+    let env = TypeEnv {
+        fields: &[],
+        locals: &[],
+        loop_element: SiteType::Object,
+    };
+    walk_types(ops, &env).ok()
 }
 
 /// 对（已改写的）程序做类型走查（与 `load_site_program` 同规则）。

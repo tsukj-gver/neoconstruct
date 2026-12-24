@@ -230,8 +230,7 @@ impl SwitchNode {
         match &self.key {
             SwitchKey::ConstInt(k) => Ok((Some(*k), None)),
             SwitchKey::IntExpr(prog) => {
-                // 复用 ExprProgram 通用求值（GetInt 单 op 是 try_eval_simple_cmp
-                // 未覆盖的模式；直接走 eval_expr_int）。
+                // 复用 ExprProgram 的 i64 VM 求值。
                 let v = eval_expr_int(prog, ctx, py)?;
                 Ok((Some(v), None))
             }

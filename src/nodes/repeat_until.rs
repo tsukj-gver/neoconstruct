@@ -264,22 +264,14 @@ impl RepeatUntilNode {
         IndexFieldSnapshot { saved }
     }
 
-    /// 求值终止表达式（快速路径 + 通用路径兜底）。
-    ///
-    /// 先尝试 `try_eval_simple_cmp` 命中常见模式（`e > K` / `e > threshold` 等 3-op
-    /// 单/双字段比较），命中则内联求值（避免函数调用 + stack_buf 分配，每迭代省 ~10ns）。
-    /// 未命中走通用 [`eval_expr_int`]（5-op `(e&0xFF)==0` / 4-op `-e>-5` 等）。
+    /// 求值终止表达式（[`eval_expr_int`]）。
     #[inline]
     fn eval_terminator(
         &self,
         ctx: &mut Context<'_>,
         py: Python<'_>,
     ) -> Result<i64, ConstructError> {
-        if let Some(fast) = self.terminator.try_eval_simple_cmp(ctx, py) {
-            fast
-        } else {
-            eval_expr_int(&self.terminator, ctx, py)
-        }
+        eval_expr_int(&self.terminator, ctx, py)
     }
 }
 
@@ -350,7 +342,7 @@ impl super::Construct for RepeatUntilNode {
             //（i > 256 不在小整数缓存也安全）；snapshot 保存被覆盖槽位的旧 owned 值。
             let index_snapshot = self.sync_index_fields(ctx, py, i);
 
-            // 求值终止表达式（快速路径优先，通用路径兜底）。
+            // 求值终止表达式。
             // 表达式非零即终止（最后元素已包含在 Vec 中）。
             let term_result = self.eval_terminator(ctx, py);
 

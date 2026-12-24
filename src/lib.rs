@@ -78,6 +78,7 @@ fn _neoconstruct_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(call_sites, m)?)?;
+    m.add_function(wrap_pyfunction!(expr::op_table::op_table, m)?)?;
     m.add("__version__", version())?;
 
     // FFI 入口

@@ -33,6 +33,8 @@ use crate::error::ConstructError;
 use pyo3::prelude::*;
 use pyo3::types::PyString;
 
+pub mod op_table;
+
 /// 表达式 VM 指令。编译期由 FieldRef/ExprRef 树后序遍历产生。
 ///
 /// 运行时由 [`eval_expr_int`] 在 Rust 内部栈式执行，零 FFI（GetInt 除外，
@@ -114,38 +116,6 @@ pub enum ExprOp {
     ToBool,
 }
 
-impl ExprOp {
-    /// op 的规范名称（与 Python 收集器发出的元组名一一对应；**唯一名称表**，解析与往返共用）。
-    pub fn name(&self) -> &'static str {
-        match self {
-            ExprOp::GetInt(_) => "getint",
-            ExprOp::Const(_) => "const",
-            ExprOp::Add => "add",
-            ExprOp::Sub => "sub",
-            ExprOp::Mul => "mul",
-            ExprOp::FloorDiv => "floordiv",
-            ExprOp::Mod => "mod",
-            ExprOp::BitAnd => "bitand",
-            ExprOp::BitOr => "bitor",
-            ExprOp::BitXor => "bitxor",
-            ExprOp::Shl => "shl",
-            ExprOp::Shr => "shr",
-            ExprOp::Neg => "neg",
-            ExprOp::Not => "not",
-            ExprOp::Eq => "eq",
-            ExprOp::Ne => "ne",
-            ExprOp::Lt => "lt",
-            ExprOp::Le => "le",
-            ExprOp::Gt => "gt",
-            ExprOp::Ge => "ge",
-            ExprOp::GetLocal(_) => "getlocal",
-            ExprOp::GetField(_) => "getfield",
-            ExprOp::GetLoop(_) => "getloop",
-            ExprOp::ToBool => "tobool",
-        }
-    }
-}
-
 /// op 参数解析错误（结构化；调用方按各自入口的文案格式化）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpParseError {
@@ -168,16 +138,10 @@ impl OpParseError {
     }
 }
 
-/// 解析入口（一张 `match` 表）：`(op_name, optional_arg)` 元组 → [`ExprOp`]。
+/// 解析入口：`(op_name, optional_arg)` 元组 → [`ExprOp`]。名称、参数形态与构建方式
+/// 都取自 [`op_table`]；容器/元组形态错误由调用方报告。
 ///
-/// 注意：`ExprOp::name()` 与本函数是互为镜像的手写表（以全 op 名称往返测试保证一致性）。
-///
-/// 容器/元组形态错误由调用方报告；本函数只负责**名称表**与参数类型：
-/// - `("getint", idx)` / `("getfield", idx)` → usize；
-/// - `("const", v)` → i64；
-/// - `("getlocal", name_idx)` → u32；
-/// - `("getloop", 0|1)` → u8；
-/// - 其余为无参数 op。未知名称 → `None`（调用方给出带 op 名的 CompilationError）。
+/// 未知名称 → `None`（调用方给出带 op 名的 CompilationError）。
 pub fn parse_op(
     name: &str,
     tuple: &Bound<'_, pyo3::types::PyTuple>,
@@ -193,43 +157,25 @@ pub fn parse_op(
             msg: e.to_string(),
         })
     };
-    let op = match name {
-        "getint" => ExprOp::GetInt(need_int("getint")? as usize),
-        "getfield" => ExprOp::GetField(need_int("getfield")? as usize),
-        "const" => ExprOp::Const(need_int("const")?),
-        "getlocal" => ExprOp::GetLocal(need_int("getlocal")? as u32),
-        "getloop" => {
-            let v = need_int("getloop")?;
+    let Some(spec) = op_table::op_by_name(name).or_else(|| op_table::compile_only_by_name(name))
+    else {
+        return Ok(None);
+    };
+    let arg = match spec.arg {
+        op_table::OpArg::None => 0,
+        op_table::OpArg::Int => need_int(spec.name)?,
+        op_table::OpArg::LoopSlot => {
+            let v = need_int(spec.name)?;
             if v != 0 && v != 1 {
                 return Err(OpParseError::Other(format!(
-                    "getloop slot must be 0 (Index) or 1 (Element), got {}",
-                    v
+                    "{} slot must be 0 (Index) or 1 (Element), got {}",
+                    spec.name, v
                 )));
             }
-            ExprOp::GetLoop(v as u8)
+            v
         }
-        "add" => ExprOp::Add,
-        "sub" => ExprOp::Sub,
-        "mul" => ExprOp::Mul,
-        "floordiv" => ExprOp::FloorDiv,
-        "mod" => ExprOp::Mod,
-        "bitand" => ExprOp::BitAnd,
-        "bitor" => ExprOp::BitOr,
-        "bitxor" => ExprOp::BitXor,
-        "shl" => ExprOp::Shl,
-        "shr" => ExprOp::Shr,
-        "neg" => ExprOp::Neg,
-        "not" => ExprOp::Not,
-        "eq" => ExprOp::Eq,
-        "ne" => ExprOp::Ne,
-        "lt" => ExprOp::Lt,
-        "le" => ExprOp::Le,
-        "gt" => ExprOp::Gt,
-        "ge" => ExprOp::Ge,
-        "tobool" => ExprOp::ToBool,
-        _ => return Ok(None),
     };
-    Ok(Some(op))
+    Ok(Some((spec.build)(arg)))
 }
 
 /// 编译后的表达式程序：指令序列 + 求值所需的最大栈深度。
@@ -310,133 +256,20 @@ impl ExprProgram {
     pub fn max_stack(&self) -> usize {
         self.max_stack & MAX_STACK_MASK
     }
-
-    /// 终止表达式快速求值（性能优化）。
-    ///
-    /// 为 RepeatUntilNode 热路径提供常见终止表达式模式的内联求值，避免
-    /// [`eval_expr_int`] 的函数调用 + stack_buf 分配 + match dispatch 开销
-    /// （N=10 小规模场景每迭代 ~10ns）。
-    ///
-    /// # 覆盖模式
-    ///
-    /// - **3-op 单字段比较**：`[GetInt(idx), Const(k), <cmp>]`
-    ///   覆盖场景：`e > 5` / `e < 0` / `e == 0xFF` 等
-    /// - **3-op 双字段比较**：`[GetInt(idx_a), GetInt(idx_b), <cmp>]`
-    ///   覆盖场景：`e > threshold` / `e == expected` 等
-    ///
-    /// 其他模式（`(e & 0xFF) == 0` 5-op / `-e > -5` 4-op）走 [`eval_expr_int`] 通用路径。
-    ///
-    /// # 未覆盖形式（走慢路径，合理的性能权衡）
-    ///
-    /// 仅匹配 `[GetInt, Const/GetInt, cmp]` 这一固定指令顺序。翻转比较形式如
-    /// `5 < e` / `threshold > e`（编译为 `[Const, GetInt, cmp]`）不命中本方法，
-    /// 会回退到 [`eval_expr_int`] 通用路径。这是有意的：用户写 `e > 5` 是绝大多数
-    /// 场景，翻转形式罕见，为它额外加分支反而拖慢热路径。
-    ///
-    /// # 返回
-    ///
-    /// - `Some(Ok(v))`：命中快速路径，v 为求值结果（0 或 1）
-    /// - `Some(Err(e))`：命中快速路径但 GetInt 失败（如 ExprFieldMissing）
-    /// - `None`：未命中快速路径模式，调用方应走 [`eval_expr_int`]
-    #[inline]
-    pub fn try_eval_simple_cmp(
-        &self,
-        ctx: &Context<'_>,
-        py: Python<'_>,
-    ) -> Option<Result<i64, ConstructError>> {
-        let ops: &[ExprOp] = self.ops.as_slice();
-        if ops.len() != 3 {
-            return None;
-        }
-        // 单字段常量比较
-        if let (ExprOp::GetInt(idx), ExprOp::Const(k), cmp) = (ops[0], ops[1], ops[2]) {
-            let v = match ctx.get_int_at(idx, py) {
-                Ok(v) => v,
-                Err(e) => return Some(Err(e)),
-            };
-            let result = match cmp {
-                ExprOp::Gt => v > k,
-                ExprOp::Ge => v >= k,
-                ExprOp::Lt => v < k,
-                ExprOp::Le => v <= k,
-                ExprOp::Eq => v == k,
-                ExprOp::Ne => v != k,
-                _ => return None,
-            };
-            return Some(Ok(result as i64));
-        }
-        // 双字段比较
-        if let (ExprOp::GetInt(idx_a), ExprOp::GetInt(idx_b), cmp) = (ops[0], ops[1], ops[2]) {
-            let a = match ctx.get_int_at(idx_a, py) {
-                Ok(v) => v,
-                Err(e) => return Some(Err(e)),
-            };
-            let b = match ctx.get_int_at(idx_b, py) {
-                Ok(v) => v,
-                Err(e) => return Some(Err(e)),
-            };
-            let result = match cmp {
-                ExprOp::Gt => a > b,
-                ExprOp::Ge => a >= b,
-                ExprOp::Lt => a < b,
-                ExprOp::Le => a <= b,
-                ExprOp::Eq => a == b,
-                ExprOp::Ne => a != b,
-                _ => return None,
-            };
-            return Some(Ok(result as i64));
-        }
-        None
-    }
 }
 
 /// 编译期计算表达式所需的最大栈深度。
 ///
-/// 模拟执行指令序列，追踪栈高度峰值。规则：
-/// - [`ExprOp::GetInt`] / [`ExprOp::Const`]：栈深 +1
-/// - 二元运算（[`ExprOp::Add`] 等 16 个）：栈深 -1（`saturating_sub`，防御性）
-/// - 一元运算（[`ExprOp::Neg`] / [`ExprOp::Not`]）：栈深 ±0
+/// 模拟执行指令序列，追踪栈高度峰值；每一步的栈效应取自 [`OpSpec::stack_effect`](op_table::OpSpec::stack_effect)。
 ///
 /// 返回追踪过程中的栈深度最大值。
 fn compute_max_stack(ops: &[ExprOp]) -> usize {
     let mut depth: usize = 0;
     let mut max: usize = 0;
     for op in ops {
-        match op {
-            ExprOp::GetInt(_) | ExprOp::Const(_) => {
-                depth += 1;
-                if depth > max {
-                    max = depth;
-                }
-            }
-            // 二元运算：弹 2 压 1，净减 1
-            ExprOp::Add
-            | ExprOp::Sub
-            | ExprOp::Mul
-            | ExprOp::FloorDiv
-            | ExprOp::Mod
-            | ExprOp::BitAnd
-            | ExprOp::BitOr
-            | ExprOp::BitXor
-            | ExprOp::Shl
-            | ExprOp::Shr
-            | ExprOp::Eq
-            | ExprOp::Ne
-            | ExprOp::Lt
-            | ExprOp::Le
-            | ExprOp::Gt
-            | ExprOp::Ge => {
-                depth = depth.saturating_sub(1);
-            }
-            // 一元运算：弹 1 压 1，净不变
-            ExprOp::Neg | ExprOp::Not | ExprOp::ToBool => {}
-            // 读取类 op：压 1
-            ExprOp::GetLocal(_) | ExprOp::GetField(_) | ExprOp::GetLoop(_) => {
-                depth += 1;
-                if depth > max {
-                    max = depth;
-                }
-            }
+        depth = depth.saturating_add_signed(op.spec().stack_effect as isize);
+        if depth > max {
+            max = depth;
         }
     }
     max
@@ -521,6 +354,10 @@ pub fn eval_expr_int(
         });
     }
 
+    if let Some(result) = eval_compare_program(program, ctx, py) {
+        return result;
+    }
+
     // 栈分配的 VM 栈：32 个 i64 槽位，零堆分配。
     let mut stack_buf = [0i64; VM_STACK_SLOTS];
     let mut stack_len = 0usize;
@@ -536,172 +373,36 @@ pub fn eval_expr_int(
                 stack_buf[stack_len] = *v;
                 stack_len += 1;
             }
-            // 二元算术
-            // checked 语义：i64 溢出显式报错（Python int 任意精度永不溢出，
-            // 静默回绕会产生符号翻转错值——协议字段缩放/校验和计算最危险
-            // 的缺陷形态）。消息统一含 "overflow" 语义词。
-            ExprOp::Add => {
+            // 二元整数 op：弹出 (a, b) 后由与对象栈共用的语义函数计算。
+            ExprOp::Add
+            | ExprOp::Sub
+            | ExprOp::Mul
+            | ExprOp::FloorDiv
+            | ExprOp::Mod
+            | ExprOp::BitAnd
+            | ExprOp::BitOr
+            | ExprOp::BitXor
+            | ExprOp::Shl
+            | ExprOp::Shr
+            | ExprOp::Eq
+            | ExprOp::Ne
+            | ExprOp::Lt
+            | ExprOp::Le
+            | ExprOp::Gt
+            | ExprOp::Ge => {
                 let (a, b) = pop2_fixed(&stack_buf, &mut stack_len)?;
-                match a.checked_add(b) {
-                    Some(v) => push_fixed(&mut stack_buf, &mut stack_len, v),
-                    None => {
-                        return Err(ConstructError::ExprOverflow {
-                            message: format!("integer overflow: {} + {} does not fit in i64", a, b),
-                            path: String::new(),
-                        })
-                    }
-                }
+                let result = apply_binary_int(*op, a, b)?;
+                push_fixed(&mut stack_buf, &mut stack_len, result);
             }
-            ExprOp::Sub => {
-                let (a, b) = pop2_fixed(&stack_buf, &mut stack_len)?;
-                match a.checked_sub(b) {
-                    Some(v) => push_fixed(&mut stack_buf, &mut stack_len, v),
-                    None => {
-                        return Err(ConstructError::ExprOverflow {
-                            message: format!("integer overflow: {} - {} does not fit in i64", a, b),
-                            path: String::new(),
-                        })
-                    }
-                }
-            }
-            ExprOp::Mul => {
-                let (a, b) = pop2_fixed(&stack_buf, &mut stack_len)?;
-                match a.checked_mul(b) {
-                    Some(v) => push_fixed(&mut stack_buf, &mut stack_len, v),
-                    None => {
-                        return Err(ConstructError::ExprOverflow {
-                            message: format!("integer overflow: {} * {} does not fit in i64", a, b),
-                            path: String::new(),
-                        })
-                    }
-                }
-            }
-            ExprOp::FloorDiv => {
-                let (a, b) = pop2_fixed(&stack_buf, &mut stack_len)?;
-                if b == 0 {
-                    return Err(ConstructError::ExprDivByZero {
-                        message: "expression division by zero".to_string(),
-                        path: String::new(),
-                    });
-                }
-                // i64::MIN / -1 数学结果 +2^63 超出 i64 范围（Python 任意精度
-                // 合法），显式报错而非回绕。
-                if a == i64::MIN && b == -1 {
-                    return Err(ConstructError::ExprOverflow {
-                        message: format!("integer overflow: {} // {} does not fit in i64", a, b),
-                        path: String::new(),
-                    });
-                }
-                // Python `//` 语义：向负无穷取整（floor division）。
-                // div_euclid 不匹配（欧几里得余数恒非负，Python 余数符号同除数）。
-                // 用 wrapping_* 实现真 floor division，永不 panic。
-                push_fixed(&mut stack_buf, &mut stack_len, floor_div(a, b));
-            }
-            ExprOp::Mod => {
-                let (a, b) = pop2_fixed(&stack_buf, &mut stack_len)?;
-                if b == 0 {
-                    return Err(ConstructError::ExprDivByZero {
-                        message: "expression modulo by zero".to_string(),
-                        path: String::new(),
-                    });
-                }
-                // Python `%` 语义：结果符号与除数一致（floor modulo）。
-                push_fixed(&mut stack_buf, &mut stack_len, floor_rem(a, b));
-            }
-            // 位运算
-            ExprOp::BitAnd => binop_fixed(&mut stack_buf, &mut stack_len, |a, b| a & b)?,
-            ExprOp::BitOr => binop_fixed(&mut stack_buf, &mut stack_len, |a, b| a | b)?,
-            ExprOp::BitXor => binop_fixed(&mut stack_buf, &mut stack_len, |a, b| a ^ b)?,
-            // Python `a << b` 当 b < 0 时抛 ValueError，此处对齐行为；
-            // b >= 64 是移位量越界（Python 任意精度合法，i64 VM 掩码移位量
-            // 会静默错值），显式报错；值超界（如 1 << 63 > i64::MAX）显式报错。
-            ExprOp::Shl => {
-                let (a, b) = pop2_fixed(&stack_buf, &mut stack_len)?;
-                if b < 0 {
-                    return Err(ConstructError::ExprContext {
-                        message: format!("negative shift count: {}", b),
-                        path: String::new(),
-                    });
-                }
-                if b >= i64::BITS as i64 {
-                    return Err(ConstructError::ExprOverflow {
-                        message: format!(
-                            "shift overflow: shift amount {} out of range 0..{}",
-                            b,
-                            i64::BITS - 1
-                        ),
-                        path: String::new(),
-                    });
-                }
-                // 数学结果 a * 2^b 必须落在 [i64::MIN, i64::MAX]：
-                // 正侧 a <= i64::MAX >> b；负侧 a >= i64::MIN >> b（算术右移）。
-                if a > (i64::MAX >> b) || a < (i64::MIN >> b) {
-                    return Err(ConstructError::ExprOverflow {
-                        message: format!("integer overflow: {} << {} does not fit in i64", a, b),
-                        path: String::new(),
-                    });
-                }
-                push_fixed(&mut stack_buf, &mut stack_len, a.wrapping_shl(b as u32));
-            }
-            ExprOp::Shr => {
-                let (a, b) = pop2_fixed(&stack_buf, &mut stack_len)?;
-                if b < 0 {
-                    return Err(ConstructError::ExprContext {
-                        message: format!("negative shift count: {}", b),
-                        path: String::new(),
-                    });
-                }
-                if b >= i64::BITS as i64 {
-                    return Err(ConstructError::ExprOverflow {
-                        message: format!(
-                            "shift overflow: shift amount {} out of range 0..{}",
-                            b,
-                            i64::BITS - 1
-                        ),
-                        path: String::new(),
-                    });
-                }
-                // 算术右移收缩值域，0 <= b < 64 时永不溢出。
-                push_fixed(&mut stack_buf, &mut stack_len, a.wrapping_shr(b as u32));
-            }
-            // 一元
-            ExprOp::Neg => {
+            ExprOp::Neg | ExprOp::Not => {
                 if stack_len == 0 {
                     return Err(ConstructError::ExprStackUnderflow {
                         path: String::new(),
                     });
                 }
                 let i = stack_len - 1;
-                match stack_buf[i].checked_neg() {
-                    Some(v) => stack_buf[i] = v,
-                    // -(i64::MIN) 数学结果 +2^63 超界（Python 合法），显式报错。
-                    None => {
-                        return Err(ConstructError::ExprOverflow {
-                            message: format!(
-                                "integer overflow: -{} does not fit in i64",
-                                stack_buf[i]
-                            ),
-                            path: String::new(),
-                        })
-                    }
-                }
+                stack_buf[i] = apply_unary_int(*op, stack_buf[i])?;
             }
-            ExprOp::Not => {
-                if stack_len == 0 {
-                    return Err(ConstructError::ExprStackUnderflow {
-                        path: String::new(),
-                    });
-                }
-                let i = stack_len - 1;
-                stack_buf[i] = !stack_buf[i];
-            }
-            // 比较
-            ExprOp::Eq => cmp_fixed(&mut stack_buf, &mut stack_len, |a, b| a == b)?,
-            ExprOp::Ne => cmp_fixed(&mut stack_buf, &mut stack_len, |a, b| a != b)?,
-            ExprOp::Lt => cmp_fixed(&mut stack_buf, &mut stack_len, |a, b| a < b)?,
-            ExprOp::Le => cmp_fixed(&mut stack_buf, &mut stack_len, |a, b| a <= b)?,
-            ExprOp::Gt => cmp_fixed(&mut stack_buf, &mut stack_len, |a, b| a > b)?,
-            ExprOp::Ge => cmp_fixed(&mut stack_buf, &mut stack_len, |a, b| a >= b)?,
             // i64 VM 不处理对象 op：含 GetLocal/GetField/ToBool 的程序在入口改走对象栈；GetLoop 在编译期
             // 改写、不进入运行期程序。到达此处即为程序性错误（防御）。
             ExprOp::GetLocal(_) | ExprOp::GetField(_) | ExprOp::GetLoop(_) | ExprOp::ToBool => {
@@ -723,6 +424,38 @@ pub fn eval_expr_int(
     }
     stack_len -= 1;
     Ok(stack_buf[stack_len])
+}
+
+/// 3-op 比较程序快速求值：`[GetInt(lhs), Const(k) | GetInt(rhs), <cmp>]`。
+///
+/// 只识别这一固定形状；比较语义由 [`compare_ints`] 提供（与通用 VM、对象栈同源），
+/// 不复制比较规则。命中时直接读字段整数值，省去通用栈循环。
+#[inline]
+fn eval_compare_program(
+    program: &ExprProgram,
+    ctx: &Context<'_>,
+    py: Python<'_>,
+) -> Option<Result<i64, ConstructError>> {
+    let [ExprOp::GetInt(lhs), rhs, cmp] = program.ops() else {
+        return None;
+    };
+    let cmp = *cmp;
+    if !is_compare_op(cmp) {
+        return None;
+    }
+    let lhs = match ctx.get_int_at(*lhs, py) {
+        Ok(v) => v,
+        Err(e) => return Some(Err(e)),
+    };
+    let rhs = match rhs {
+        ExprOp::Const(k) => *k,
+        ExprOp::GetInt(idx) => match ctx.get_int_at(*idx, py) {
+            Ok(v) => v,
+            Err(e) => return Some(Err(e)),
+        },
+        _ => return None,
+    };
+    Some(Ok(compare_ints(cmp, lhs, rhs).expect("comparison op")))
 }
 
 /// 求值表达式为布尔值（Check 节点用）。
@@ -861,161 +594,12 @@ fn eval_expr_any_generic(
             path: String::new(),
         });
     }
-    let mut stack: Vec<Py<PyAny>> = Vec::with_capacity(program.max_stack().min(VM_STACK_SLOTS));
-    let int_of = |v: &Py<PyAny>| -> Result<i64, ConstructError> {
-        crate::value_gate::exact_int(v.bind(py)).ok_or_else(|| ConstructError::Generic {
-            message: "object value cannot participate in arithmetic".to_string(),
-            path: String::new(),
-        })
-    };
+    let mut stack = op_table::EvalStack::with_capacity(program.max_stack().min(VM_STACK_SLOTS));
+    let cx = op_table::EvalCtx { py, ctx, locals };
     for op in program.ops() {
-        match op {
-            ExprOp::GetInt(idx) => stack.push(ctx.get_field_at(*idx, py)?.unbind()),
-            ExprOp::GetField(idx) => stack.push(ctx.get_field_at(*idx, py)?.unbind()),
-            ExprOp::GetLocal(i) => {
-                // 真正读取局部值——`entries[i].name` → `ctx.get_resolved(ResolvedRef::Local(name))`
-                // （沿包装器 locals 栈自顶向下取首个命中，与 Probe.into/Checksum.bytesfunc 同一路径）。
-                let table: Option<&crate::compile::sites::LocalTable> =
-                    locals.or_else(|| ctx.field_locals().map(|a| a.as_ref()));
-                let entry =
-                    table
-                        .and_then(|t| t.get(*i))
-                        .ok_or_else(|| ConstructError::Generic {
-                            message: format!(
-                                "GetLocal({}) index out of range or no locals table",
-                                i
-                            ),
-                            path: String::new(),
-                        })?;
-                let name = entry.name.clone_ref(py);
-                match ctx.get_resolved(&crate::expr::ResolvedRef::Local(name), py) {
-                    Some(v) => stack.push(v.unbind()),
-                    None => {
-                        return Err(ConstructError::ExprFieldMissing {
-                            field: entry
-                                .name
-                                .bind(py)
-                                .to_cow()
-                                .map(|c| c.to_string())
-                                .unwrap_or_default(),
-                            path: String::new(),
-                        })
-                    }
-                }
-            }
-            ExprOp::Const(v) => stack.push(v.into_py(py).into_any()),
-            ExprOp::ToBool => {
-                let v = stack
-                    .pop()
-                    .ok_or_else(|| ConstructError::ExprStackUnderflow {
-                        path: String::new(),
-                    })?;
-                let path = crate::path::Path::new();
-                let b = crate::call_user::call_user_with(
-                    py,
-                    crate::call_user::CallSite::ValueNormalize,
-                    &path,
-                    || v.bind(py).is_truthy(),
-                    |e, p| ConstructError::Generic {
-                        message: format!("ToBool: bool() failed: {}", e),
-                        path: p.to_string(),
-                    },
-                )?;
-                stack.push(b.into_py(py).into_any());
-            }
-            ExprOp::GetLoop(s) => {
-                return Err(ConstructError::Generic {
-                    message: format!(
-                        "GetLoop({}) must be rewritten at compile time (BL-08 L5b)",
-                        s
-                    ),
-                    path: String::new(),
-                });
-            }
-            ExprOp::Neg | ExprOp::Not => {
-                let a = stack
-                    .pop()
-                    .ok_or_else(|| ConstructError::ExprStackUnderflow {
-                        path: String::new(),
-                    })?;
-                let a = int_of(&a)?;
-                let r = if matches!(op, ExprOp::Neg) {
-                    a.checked_neg()
-                } else {
-                    Some(!a)
-                }
-                .ok_or_else(|| ConstructError::ExprOverflow {
-                    message: String::new(),
-                    path: String::new(),
-                })?;
-                stack.push(r.into_py(py).into_any());
-            }
-            bin => {
-                let b = stack
-                    .pop()
-                    .ok_or_else(|| ConstructError::ExprStackUnderflow {
-                        path: String::new(),
-                    })?;
-                let a = stack
-                    .pop()
-                    .ok_or_else(|| ConstructError::ExprStackUnderflow {
-                        path: String::new(),
-                    })?;
-                let (a, b) = (int_of(&a)?, int_of(&b)?);
-                let r = match bin {
-                    ExprOp::Add => a.checked_add(b),
-                    ExprOp::Sub => a.checked_sub(b),
-                    ExprOp::Mul => a.checked_mul(b),
-                    ExprOp::FloorDiv => {
-                        if b == 0 {
-                            return Err(ConstructError::ExprDivByZero {
-                                message: String::new(),
-                                path: String::new(),
-                            });
-                        }
-                        a.checked_div(b)
-                    }
-                    ExprOp::Mod => {
-                        if b == 0 {
-                            return Err(ConstructError::ExprDivByZero {
-                                message: String::new(),
-                                path: String::new(),
-                            });
-                        }
-                        a.checked_rem(b)
-                    }
-                    ExprOp::BitAnd => Some(a & b),
-                    ExprOp::BitOr => Some(a | b),
-                    ExprOp::BitXor => Some(a ^ b),
-                    ExprOp::Shl => (0..64)
-                        .contains(&b)
-                        .then(|| a.checked_shl(b as u32))
-                        .flatten(),
-                    ExprOp::Shr => (0..64)
-                        .contains(&b)
-                        .then(|| a.checked_shr(b as u32))
-                        .flatten(),
-                    ExprOp::Eq => Some((a == b) as i64),
-                    ExprOp::Ne => Some((a != b) as i64),
-                    ExprOp::Lt => Some((a < b) as i64),
-                    ExprOp::Le => Some((a <= b) as i64),
-                    ExprOp::Gt => Some((a > b) as i64),
-                    ExprOp::Ge => Some((a >= b) as i64),
-                    _ => unreachable!("object ops handled above"),
-                }
-                .ok_or_else(|| ConstructError::ExprOverflow {
-                    message: String::new(),
-                    path: String::new(),
-                })?;
-                stack.push(r.into_py(py).into_any());
-            }
-        }
+        (op.spec().eval)(op, &mut stack, &cx)?;
     }
-    stack
-        .pop()
-        .ok_or_else(|| ConstructError::ExprStackUnderflow {
-            path: String::new(),
-        })
+    stack.pop()
 }
 
 impl ExprProgram {
@@ -1090,40 +674,140 @@ fn floor_rem(a: i64, b: i64) -> i64 {
     }
 }
 
-/// 二元运算辅助（固定数组版）：弹出 `(a, b)`，压入 `f(a, b)`。
+/// 二元整数 op 的 i64 语义：i64 VM 与对象栈求值共用。
 ///
-/// 泛型 `F` 接收 `(i64, i64)` 返回 `i64`。栈下溢由 [`pop2_fixed`] 处理。
+/// checked 语义：i64 溢出显式报错（Python int 任意精度永不溢出，静默回绕会产生
+/// 符号翻转错值——协议字段缩放/校验和计算最危险的缺陷形态）。
 #[inline]
-fn binop_fixed<F>(
-    stack: &mut [i64; VM_STACK_SLOTS],
-    len: &mut usize,
-    f: F,
-) -> Result<(), ConstructError>
-where
-    F: FnOnce(i64, i64) -> i64,
-{
-    let (a, b) = pop2_fixed(stack, len)?;
-    stack[*len] = f(a, b);
-    *len += 1;
-    Ok(())
+pub(crate) fn apply_binary_int(op: ExprOp, a: i64, b: i64) -> Result<i64, ConstructError> {
+    let overflow = |message: String| ConstructError::ExprOverflow {
+        message,
+        path: String::new(),
+    };
+    match op {
+        ExprOp::Add => a.checked_add(b).ok_or_else(|| {
+            overflow(format!(
+                "integer overflow: {} + {} does not fit in i64",
+                a, b
+            ))
+        }),
+        ExprOp::Sub => a.checked_sub(b).ok_or_else(|| {
+            overflow(format!(
+                "integer overflow: {} - {} does not fit in i64",
+                a, b
+            ))
+        }),
+        ExprOp::Mul => a.checked_mul(b).ok_or_else(|| {
+            overflow(format!(
+                "integer overflow: {} * {} does not fit in i64",
+                a, b
+            ))
+        }),
+        ExprOp::FloorDiv => {
+            if b == 0 {
+                return Err(ConstructError::ExprDivByZero {
+                    message: "expression division by zero".to_string(),
+                    path: String::new(),
+                });
+            }
+            // i64::MIN / -1 的数学结果 +2^63 超出 i64 范围（Python 任意精度合法）。
+            if a == i64::MIN && b == -1 {
+                return Err(overflow(format!(
+                    "integer overflow: {} // {} does not fit in i64",
+                    a, b
+                )));
+            }
+            Ok(floor_div(a, b))
+        }
+        ExprOp::Mod => {
+            if b == 0 {
+                return Err(ConstructError::ExprDivByZero {
+                    message: "expression modulo by zero".to_string(),
+                    path: String::new(),
+                });
+            }
+            Ok(floor_rem(a, b))
+        }
+        ExprOp::BitAnd => Ok(a & b),
+        ExprOp::BitOr => Ok(a | b),
+        ExprOp::BitXor => Ok(a ^ b),
+        ExprOp::Shl | ExprOp::Shr => {
+            if b < 0 {
+                return Err(ConstructError::ExprContext {
+                    message: format!("negative shift count: {}", b),
+                    path: String::new(),
+                });
+            }
+            if b >= i64::BITS as i64 {
+                return Err(overflow(format!(
+                    "shift overflow: shift amount {} out of range 0..{}",
+                    b,
+                    i64::BITS - 1
+                )));
+            }
+            if op == ExprOp::Shl {
+                // 数学结果 a * 2^b 必须落在 [i64::MIN, i64::MAX]：
+                // 正侧 a <= i64::MAX >> b；负侧 a >= i64::MIN >> b（算术右移）。
+                if a > (i64::MAX >> b) || a < (i64::MIN >> b) {
+                    return Err(overflow(format!(
+                        "integer overflow: {} << {} does not fit in i64",
+                        a, b
+                    )));
+                }
+                Ok(a.wrapping_shl(b as u32))
+            } else {
+                // 算术右移收缩值域，0 <= b < 64 时永不溢出。
+                Ok(a.wrapping_shr(b as u32))
+            }
+        }
+        ExprOp::Eq | ExprOp::Ne | ExprOp::Lt | ExprOp::Le | ExprOp::Gt | ExprOp::Ge => {
+            Ok(compare_ints(op, a, b).expect("comparison op"))
+        }
+        other => Err(ConstructError::Generic {
+            message: format!("expression op {:?} is not a binary integer op", other),
+            path: String::new(),
+        }),
+    }
 }
 
-/// 比较运算辅助（固定数组版）：弹出 `(a, b)`，压入 `f(a, b) as i64`（0 或 1）。
-///
-/// 泛型 `F` 接收 `(i64, i64)` 返回 `bool`，结果被 cast 为 `i64`（true→1, false→0）。
+/// 比较 op 的 i64 语义（结果为 0/1）；非比较 op 返回 `None`。
 #[inline]
-fn cmp_fixed<F>(
-    stack: &mut [i64; VM_STACK_SLOTS],
-    len: &mut usize,
-    f: F,
-) -> Result<(), ConstructError>
-where
-    F: FnOnce(i64, i64) -> bool,
-{
-    let (a, b) = pop2_fixed(stack, len)?;
-    stack[*len] = if f(a, b) { 1 } else { 0 };
-    *len += 1;
-    Ok(())
+pub(crate) fn compare_ints(op: ExprOp, a: i64, b: i64) -> Option<i64> {
+    match op {
+        ExprOp::Eq => Some((a == b) as i64),
+        ExprOp::Ne => Some((a != b) as i64),
+        ExprOp::Lt => Some((a < b) as i64),
+        ExprOp::Le => Some((a <= b) as i64),
+        ExprOp::Gt => Some((a > b) as i64),
+        ExprOp::Ge => Some((a >= b) as i64),
+        _ => None,
+    }
+}
+
+/// 是否为比较 op（快速形状识别用，与 [`compare_ints`] 的规则一致）。
+#[inline]
+fn is_compare_op(op: ExprOp) -> bool {
+    matches!(
+        op,
+        ExprOp::Eq | ExprOp::Ne | ExprOp::Lt | ExprOp::Le | ExprOp::Gt | ExprOp::Ge
+    )
+}
+
+/// 一元整数 op 的 i64 语义：i64 VM 与对象栈求值共用。
+#[inline]
+pub(crate) fn apply_unary_int(op: ExprOp, a: i64) -> Result<i64, ConstructError> {
+    match op {
+        ExprOp::Neg => a.checked_neg().ok_or_else(|| ConstructError::ExprOverflow {
+            // -(i64::MIN) 的数学结果 +2^63 超界（Python 合法），显式报错。
+            message: format!("integer overflow: -{} does not fit in i64", a),
+            path: String::new(),
+        }),
+        ExprOp::Not => Ok(!a),
+        other => Err(ConstructError::Generic {
+            message: format!("expression op {:?} is not a unary integer op", other),
+            path: String::new(),
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -2245,7 +1929,7 @@ mod bl08_op_table_tests {
         });
     }
 
-    /// 全 op 镜像一致性：对每个变体，`name()` 经 Python 元组 → `parse_op` 必须还原同一 op（参数取代表值）。
+    /// 全 op 名称往返：对每个变体，`name()` 经 Python 元组 → `parse_op` 必须还原同一 op（参数取代表值）。
     #[test]
     fn every_op_name_roundtrips_through_parse_op() {
         let samples = [
