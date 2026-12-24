@@ -28,7 +28,6 @@ BREAKING CHANGE 体现：
 
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 
@@ -42,33 +41,18 @@ import pytest
 from _helpers.parity import (
     assert_fidelity,
     assert_parity,
+    CRS_PYTHON_DIR,
+    make_parity_results_fixture,
+    parity_test_suite,
+    resolve_venv_python,
     run_parity_case,
 )
 
-# ---------------------------------------------------------------------------
 # venv 解析（standalone 模式用；pytest 模式下用 conftest.py 的 venv_pair fixture）
-# ---------------------------------------------------------------------------
-# 解析顺序与 conftest.py 一致（详见 CONTRIBUTING「测试环境变量」）：
-#   环境变量 CRS_PYTHON / PC_PYTHON > 项目内 .venv / .venv-pc > sys.executable
-_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent  # 项目根
-
-
-def _resolve_venv_python(env_var: str, venv_name: str) -> str:
-    """按 fallback 链解析子进程 python.exe（兼容 Windows / POSIX venv 布局）。"""
-    env = os.environ.get(env_var)
-    if env and Path(env).exists():
-        return env
-    for rel in ("Scripts/python.exe", "bin/python"):
-        candidate = _PROJECT_ROOT / venv_name / rel
-        if candidate.exists():
-            return str(candidate)
-    return sys.executable
-
-
-_RS_PYTHON_EXE = _resolve_venv_python("CRS_PYTHON", ".venv")
-_PY_PYTHON_EXE = _resolve_venv_python("PC_PYTHON", ".venv-pc")
-
-_CRS_PYTHON_DIR = str(Path(__file__).resolve().parent.parent.parent / "python")
+# 解析顺序与 conftest.py 一致：环境变量 > 项目内 venv > sys.executable
+_RS_PYTHON_EXE = resolve_venv_python("CRS_PYTHON", ".venv")
+_PY_PYTHON_EXE = resolve_venv_python("PC_PYTHON", ".venv-pc")
+_CRS_PYTHON_DIR = CRS_PYTHON_DIR
 
 
 # ---------------------------------------------------------------------------
@@ -278,58 +262,12 @@ ALL_CASES = [
 
 
 # ---------------------------------------------------------------------------
-# 标准 5 个 parity 测试函数（统一模板）
+# parity_results fixture（严格版）与统一测试套件
 # ---------------------------------------------------------------------------
+parity_results = make_parity_results_fixture(ALL_CASES, _CASE_DEFINITIONS)
 
-@pytest.fixture(scope="module")
-def parity_results(venv_pair):
-    """预跑全部 case × impl，结果缓存供 parametrize 测试复用。"""
-    results = {}
-    for case_id, _ in ALL_CASES:
-        results[case_id] = {
-            "rs": run_parity_case("rs", case_id, _CASE_DEFINITIONS, **venv_pair),
-            "py": run_parity_case("py", case_id, _CASE_DEFINITIONS, **venv_pair),
-        }
-    return results
-
-
-def test_parity_all_cases_collected(parity_results):
-    """确认所有 case 都成功执行（无子进程错误）。"""
-    for case_id, _ in ALL_CASES:
-        assert case_id in parity_results
-        assert "rs" in parity_results[case_id]
-        assert "py" in parity_results[case_id]
-
-
-@pytest.mark.parametrize("case_id,desc", ALL_CASES)
-def test_parity_parse(case_id, desc, parity_results):
-    """parse 输出 rs == py。"""
-    rs = parity_results[case_id]["rs"]
-    py = parity_results[case_id]["py"]
-    assert_parity(rs, py, case_id, desc=desc, check_build=False, check_roundtrip=False)
-
-
-@pytest.mark.parametrize("case_id,desc", ALL_CASES)
-def test_parity_build(case_id, desc, parity_results):
-    """build 字节输出 rs == py。"""
-    rs = parity_results[case_id]["rs"]
-    py = parity_results[case_id]["py"]
-    assert_parity(rs, py, case_id, desc=desc, check_parse=False, check_roundtrip=False)
-
-
-@pytest.mark.parametrize("case_id,desc", ALL_CASES)
-def test_parity_roundtrip(case_id, desc, parity_results):
-    """roundtrip parse 结果 rs == py。"""
-    rs = parity_results[case_id]["rs"]
-    py = parity_results[case_id]["py"]
-    assert_parity(rs, py, case_id, desc=desc, check_parse=False, check_build=False)
-
-
-@pytest.mark.parametrize("case_id,desc", ALL_CASES)
-def test_parity_fidelity(case_id, desc, parity_results):
-    """单 impl parse→build→parse 保真（rs 与 py 各自）。"""
-    assert_fidelity(parity_results[case_id]["rs"], case_id, desc=desc)
-    assert_fidelity(parity_results[case_id]["py"], case_id, desc=desc)
+globals().update(parity_test_suite(ALL_CASES, tolerant=False,
+                                   fidelity_name="test_parity_fidelity"))
 
 
 # ---------------------------------------------------------------------------

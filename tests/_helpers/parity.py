@@ -24,10 +24,17 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 import subprocess
+import sys
 import textwrap
+from pathlib import Path
 
 from .normalize import normalize
+
+# 项目根（tests/_helpers/parity.py → _helpers → tests → 根）
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+CRS_PYTHON_DIR = str(_PROJECT_ROOT / "python")
 
 
 # ---------------------------------------------------------------------------
@@ -339,3 +346,256 @@ def make_parity_results_fixture(all_cases, case_definitions, *, scope="module"):
         return results
 
     return _fixture
+
+
+def make_tolerant_parity_results_fixture(all_cases, case_definitions, *, scope="module"):
+    """容错版 parity_results fixture 工厂：子进程基础设施故障不崩溃。
+
+    与 :func:`make_parity_results_fixture` 的差异：RuntimeError 被捕获为
+    ``{"error": str(e)}``，由 :func:`check_impl_error` 在测试中转为 skip。
+    """
+    import pytest
+
+    @pytest.fixture(scope=scope)
+    def _fixture(venv_pair):
+        results = {}
+        for case_id, _ in all_cases:
+            entry = {}
+            for impl in ("rs", "py"):
+                try:
+                    entry[impl] = run_parity_case(
+                        impl, case_id, case_definitions, **venv_pair
+                    )
+                except RuntimeError as e:
+                    entry[impl] = {"error": str(e)}
+            results[case_id] = entry
+        return results
+
+    return _fixture
+
+
+def check_impl_error(result, case_id, desc):
+    """若 result 含 error key，pytest.skip 并报告原因。"""
+    import pytest
+
+    if "error" in result:
+        pytest.skip(
+            f"case {case_id} ({desc}): impl error - {result['error'][:200]}"
+        )
+
+
+def parity_test_suite(
+    all_cases,
+    *,
+    tolerant,
+    parse_skip=None,
+    roundtrip_skip=None,
+    fidelity_skip=None,
+    fidelity_name="test_parity_roundtrip_fidelity",
+):
+    """工厂：生成 5 个统一形态的 parity 测试函数（供各文件 globals().update）。
+
+    参数：
+        all_cases: [(case_id, desc), ...]（parametrize 源，保持收集/ID 不变）
+        tolerant: True 时每个测试先 :func:`check_impl_error`（配容错 fixture）
+        parse_skip / roundtrip_skip / fidelity_skip: {case_id: skip 原因}——
+            命中的 case 在对应维度 pytest.skip（语义与各文件原先逐字一致）
+        fidelity_name: 保真测试函数名（roundtrip_fidelity / fidelity）
+
+    返回：{函数名: 测试函数}。调用方 ``globals().update(...)`` 注入模块，
+    pytest 逐文件收集（函数名/参数化 ID 与去重前一致）。
+    """
+    import pytest
+
+    parse_skip = parse_skip or {}
+    roundtrip_skip = roundtrip_skip or {}
+    fidelity_skip = fidelity_skip or {}
+
+    def test_parity_all_cases_collected(parity_results):
+        """确认所有 case 都被预跑（含 broken case 的 error 记录）。"""
+        for case_id, _ in all_cases:
+            assert case_id in parity_results
+            assert "rs" in parity_results[case_id]
+            assert "py" in parity_results[case_id]
+
+    def _impl_pair(parity_results, case_id, desc):
+        rs = parity_results[case_id]["rs"]
+        py = parity_results[case_id]["py"]
+        if tolerant:
+            check_impl_error(rs, case_id, desc)
+            check_impl_error(py, case_id, desc)
+        return rs, py
+
+    @pytest.mark.parametrize("case_id,desc", all_cases)
+    def test_parity_parse(parity_results, case_id: str, desc: str):
+        """Rust 和 Python construct 对相同输入 parse 应产生相同输出。"""
+        rs, py = _impl_pair(parity_results, case_id, desc)
+        if case_id in parse_skip:
+            pytest.skip(parse_skip[case_id])
+        assert_parity(
+            rs,
+            py,
+            case_id,
+            desc=desc,
+            check_build=False,
+            check_roundtrip=False,
+        )
+
+    @pytest.mark.parametrize("case_id,desc", all_cases)
+    def test_parity_build(parity_results, case_id: str, desc: str):
+        """Rust 和 Python construct 对相同输入 build 应产生相同字节。"""
+        rs, py = _impl_pair(parity_results, case_id, desc)
+        assert_parity(
+            rs,
+            py,
+            case_id,
+            desc=desc,
+            check_parse=False,
+            check_roundtrip=False,
+        )
+
+    @pytest.mark.parametrize("case_id,desc", all_cases)
+    def test_parity_roundtrip(parity_results, case_id: str, desc: str):
+        """Rust 和 Python construct 的 parse→build→parse 往返结果应一致。"""
+        rs, py = _impl_pair(parity_results, case_id, desc)
+        if case_id in roundtrip_skip:
+            pytest.skip(roundtrip_skip[case_id])
+        assert_parity(
+            rs,
+            py,
+            case_id,
+            desc=desc,
+            check_parse=False,
+            check_build=False,
+        )
+
+    @pytest.mark.parametrize("case_id,desc", all_cases)
+    def test_parity_fidelity(parity_results, case_id: str, desc: str):
+        """parse→build→parse 的结果应与首次 parse 一致（往返保真，rs/py 各自）。"""
+        rs, py = _impl_pair(parity_results, case_id, desc)
+        if case_id in fidelity_skip:
+            pytest.skip(fidelity_skip[case_id])
+        assert_fidelity(rs, case_id, desc=desc)
+        assert_fidelity(py, case_id, desc=desc)
+
+    test_parity_fidelity.__name__ = fidelity_name
+
+    return {
+        "test_parity_all_cases_collected": test_parity_all_cases_collected,
+        "test_parity_parse": test_parity_parse,
+        "test_parity_build": test_parity_build,
+        "test_parity_roundtrip": test_parity_roundtrip,
+        fidelity_name: test_parity_fidelity,
+    }
+
+
+def resolve_venv_python(env_var: str, venv_name: str) -> str:
+    """按 fallback 链解析子进程 python.exe（兼容 Windows / POSIX venv 布局）。
+
+    解析顺序与 tests/conftest.py 一致：
+    环境变量 > 项目内 venv（Scripts/python.exe / bin/python）> sys.executable。
+    """
+    env = os.environ.get(env_var)
+    if env and Path(env).exists():
+        return env
+    for rel in ("Scripts/python.exe", "bin/python"):
+        candidate = _PROJECT_ROOT / venv_name / rel
+        if candidate.exists():
+            return str(candidate)
+    return sys.executable
+
+
+def run_standalone_table(
+    title,
+    all_cases,
+    case_definitions,
+    *,
+    skip_parse=(),
+    skip_fidelity=(),
+):
+    """standalone 模式（python tests/parity/test_xxx_parity.py）对比表 runner。
+
+    adapter / array / bitstream 三个文件原先逐字重复的入口收敛于此；
+    ``skip_parse`` / ``skip_fidelity`` 为 case_id 集合（如 RC2/RC3 build-only）。
+    """
+    rs_python = resolve_venv_python("CRS_PYTHON", ".venv")
+    py_python = resolve_venv_python("PC_PYTHON", ".venv-pc")
+    print("=" * 78)
+    print(title)
+    print("=" * 78)
+    print(f"Python (rs): {rs_python}")
+    print(f"Python (py): {py_python}")
+    print(f"neoconstruct: {CRS_PYTHON_DIR}")
+    print()
+
+    venv_pair = {
+        "rs_python": rs_python,
+        "py_python": py_python,
+        "crs_python_dir": CRS_PYTHON_DIR,
+    }
+    failures = 0
+    header = (
+        f"{'场景':<6} {'parse':<10} {'build':<10} "
+        f"{'roundtrip':<10} {'保真':<10}"
+    )
+    print(header)
+    print("-" * len(header))
+
+    for case_id, desc in all_cases:
+        try:
+            rs = run_parity_case("rs", case_id, case_definitions, **venv_pair)
+            py = run_parity_case("py", case_id, case_definitions, **venv_pair)
+        except RuntimeError as e:
+            print(f"{case_id:<6} [ERROR] {e}")
+            failures += 1
+            continue
+
+        skip_parse_case = case_id in skip_parse
+        skip_fidelity_case = case_id in skip_fidelity
+
+        parse_ok = skip_parse_case or rs["parsed"] == py["parsed"]
+        build_ok = rs["built"] == py["built"]
+        roundtrip_ok = (
+            skip_parse_case
+            or rs["roundtrip_parsed"] == py["roundtrip_parsed"]
+        )
+        rs_fidelity = rs["parsed"] == rs["roundtrip_parsed"]
+        py_fidelity = py["parsed"] == py["roundtrip_parsed"]
+        fidelity_ok = skip_fidelity_case or (rs_fidelity and py_fidelity)
+
+        def _mark(ok, skip=False):
+            if skip:
+                return "SKIP"
+            return "OK" if ok else "[FAIL]"
+
+        print(
+            f"{case_id:<6} "
+            f"{_mark(parse_ok, skip_parse_case):<10} "
+            f"{_mark(build_ok):<10} "
+            f"{_mark(roundtrip_ok, skip_parse_case):<10} "
+            f"{_mark(fidelity_ok, skip_fidelity_case):<10}"
+        )
+
+        if not (parse_ok and build_ok and roundtrip_ok and fidelity_ok):
+            failures += 1
+            print(f"       desc: {desc}")
+            if not parse_ok:
+                print(f"       parse rs={rs['parsed']}")
+                print(f"       parse py={py['parsed']}")
+            if not build_ok:
+                print(f"       build rs={rs['built']}")
+                print(f"       build py={py['built']}")
+            if not roundtrip_ok:
+                print(f"       roundtrip rs={rs['roundtrip_parsed']}")
+                print(f"       roundtrip py={py['roundtrip_parsed']}")
+            if not fidelity_ok and not skip_fidelity_case:
+                print(f"       fidelity rs: first={rs['parsed']} rt={rs['roundtrip_parsed']}")
+                print(f"       fidelity py: first={py['parsed']} rt={py['roundtrip_parsed']}")
+
+    print()
+    if failures == 0:
+        print(f"[PASS] 全部 {len(all_cases)} 个 case 一致")
+        return 0
+    else:
+        print(f"[FAIL] {failures} 个 case 不一致")
+        return 1

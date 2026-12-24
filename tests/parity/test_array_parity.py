@@ -26,39 +26,19 @@ _TESTS_DIR = Path(__file__).resolve().parent.parent
 if str(_TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(_TESTS_DIR))
 
-import pytest
-
 from _helpers.parity import (
-    assert_fidelity,
-    assert_parity,
-    make_parity_results_fixture,
-    run_parity_case,
+    CRS_PYTHON_DIR,
+    make_tolerant_parity_results_fixture,
+    parity_test_suite,
+    resolve_venv_python,
+    run_standalone_table,
 )
 
-# ---------------------------------------------------------------------------
 # venv 解析（standalone 模式用；pytest 模式下用 conftest.py 的 venv_pair fixture）
-# ---------------------------------------------------------------------------
-# 解析顺序与 conftest.py 一致（详见 CONTRIBUTING「测试环境变量」）：
-#   环境变量 CRS_PYTHON / PC_PYTHON > 项目内 .venv / .venv-pc > sys.executable
-_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent  # 项目根
-
-
-def _resolve_venv_python(env_var: str, venv_name: str) -> str:
-    """按 fallback 链解析子进程 python.exe（兼容 Windows / POSIX venv 布局）。"""
-    env = os.environ.get(env_var)
-    if env and Path(env).exists():
-        return env
-    for rel in ("Scripts/python.exe", "bin/python"):
-        candidate = _PROJECT_ROOT / venv_name / rel
-        if candidate.exists():
-            return str(candidate)
-    return sys.executable
-
-
-_RS_PYTHON_EXE = _resolve_venv_python("CRS_PYTHON", ".venv")
-_PY_PYTHON_EXE = _resolve_venv_python("PC_PYTHON", ".venv-pc")
-
-_CRS_PYTHON_DIR = str(Path(__file__).resolve().parent.parent.parent / "python")
+# 解析顺序与 conftest.py 一致：环境变量 > 项目内 venv > sys.executable
+_RS_PYTHON_EXE = resolve_venv_python("CRS_PYTHON", ".venv")
+_PY_PYTHON_EXE = resolve_venv_python("PC_PYTHON", ".venv-pc")
+_CRS_PYTHON_DIR = CRS_PYTHON_DIR
 
 
 # ---------------------------------------------------------------------------
@@ -531,92 +511,12 @@ ALL_CASES = [
 
 
 # ---------------------------------------------------------------------------
-# 自动生成 parity_results fixture（预跑全部 case × impl 缓存）
-# ---------------------------------------------------------------------------
+# parity_results fixture 与统一测试套件
 # 容错语义：case 子进程基础设施故障以 skip 呈现，而非让整个 module 崩溃。
-@pytest.fixture(scope="module")
-def parity_results(venv_pair):
-    """预跑全部 case × impl，失败 case 记录 error（不崩溃）。"""
-    results = {}
-    for case_id, _ in ALL_CASES:
-        entry = {}
-        for impl in ("rs", "py"):
-            try:
-                entry[impl] = run_parity_case(impl, case_id, _CASE_DEFINITIONS, **venv_pair)
-            except RuntimeError as e:
-                entry[impl] = {"error": str(e)}
-        results[case_id] = entry
-    return results
-
-
-def _check_impl_error(result, case_id, desc):
-    """若 result 含 error key，pytest.skip 并报告原因。"""
-    if "error" in result:
-        pytest.skip(
-            f"case {case_id} ({desc}): impl error - {result['error'][:200]}"
-        )
-
-
 # ---------------------------------------------------------------------------
-# pytest 测试（5 个，所有 parity 文件统一）
-# ---------------------------------------------------------------------------
+parity_results = make_tolerant_parity_results_fixture(ALL_CASES, _CASE_DEFINITIONS)
 
-def test_parity_all_cases_collected(parity_results):
-    """确认所有 case 都被预跑（含 broken case 的 error 记录）。"""
-    for case_id, _ in ALL_CASES:
-        assert case_id in parity_results
-        assert "rs" in parity_results[case_id]
-        assert "py" in parity_results[case_id]
-
-
-@pytest.mark.parametrize("case_id,desc", ALL_CASES)
-def test_parity_parse(parity_results, case_id: str, desc: str):
-    """Rust 和 Python construct 对相同输入 parse 应产生相同输出。"""
-    rs = parity_results[case_id]["rs"]
-    py = parity_results[case_id]["py"]
-    _check_impl_error(rs, case_id, desc)
-    _check_impl_error(py, case_id, desc)
-    assert_parity(
-        rs, py, case_id, desc=desc,
-        check_build=False, check_roundtrip=False,
-    )
-
-
-@pytest.mark.parametrize("case_id,desc", ALL_CASES)
-def test_parity_build(parity_results, case_id: str, desc: str):
-    """Rust 和 Python construct 对相同输入 build 应产生相同字节。"""
-    rs = parity_results[case_id]["rs"]
-    py = parity_results[case_id]["py"]
-    _check_impl_error(rs, case_id, desc)
-    _check_impl_error(py, case_id, desc)
-    assert_parity(
-        rs, py, case_id, desc=desc,
-        check_parse=False, check_roundtrip=False,
-    )
-
-
-@pytest.mark.parametrize("case_id,desc", ALL_CASES)
-def test_parity_roundtrip(parity_results, case_id: str, desc: str):
-    """Rust 和 Python construct 的 parse→build→parse 往返结果应一致。"""
-    rs = parity_results[case_id]["rs"]
-    py = parity_results[case_id]["py"]
-    _check_impl_error(rs, case_id, desc)
-    _check_impl_error(py, case_id, desc)
-    assert_parity(
-        rs, py, case_id, desc=desc,
-        check_parse=False, check_build=False,
-    )
-
-
-@pytest.mark.parametrize("case_id,desc", ALL_CASES)
-def test_parity_roundtrip_fidelity(parity_results, case_id: str, desc: str):
-    """parse→build→parse 的结果应与首次 parse 一致（往返保真，rs/py 各自）。"""
-    rs = parity_results[case_id]["rs"]
-    py = parity_results[case_id]["py"]
-    _check_impl_error(rs, case_id, desc)
-    _check_impl_error(py, case_id, desc)
-    assert_fidelity(rs, case_id, desc=desc)
-    assert_fidelity(py, case_id, desc=desc)
+globals().update(parity_test_suite(ALL_CASES, tolerant=True))
 
 
 # ---------------------------------------------------------------------------
@@ -625,77 +525,13 @@ def test_parity_roundtrip_fidelity(parity_results, case_id: str, desc: str):
 
 def _run_standalone():
     """直接执行（python tests/parity/test_array_parity.py）时的入口。"""
-    print("=" * 78)
-    print("Array 系列 构造器 Python 行为一致性测试")
-    print("=" * 78)
-    print(f"Python (rs): {_RS_PYTHON_EXE}")
-    print(f"Python (py): {_PY_PYTHON_EXE}")
-    print(f"neoconstruct: {_CRS_PYTHON_DIR}")
-    print()
+    from _helpers.parity import run_standalone_table
 
-    venv_pair = {
-        "rs_python": _RS_PYTHON_EXE,
-        "py_python": _PY_PYTHON_EXE,
-        "crs_python_dir": _CRS_PYTHON_DIR,
-    }
-    failures = 0
-    header = (
-        f"{'场景':<6} {'parse':<10} {'build':<10} "
-        f"{'roundtrip':<10} {'保真':<10}"
+    return run_standalone_table(
+        "Array 系列 构造器 Python 行为一致性测试",
+        ALL_CASES,
+        _CASE_DEFINITIONS,
     )
-    print(header)
-    print("-" * len(header))
-
-    for case_id, desc in ALL_CASES:
-        try:
-            rs = run_parity_case("rs", case_id, _CASE_DEFINITIONS, **venv_pair)
-            py = run_parity_case("py", case_id, _CASE_DEFINITIONS, **venv_pair)
-        except RuntimeError as e:
-            print(f"{case_id:<6} [ERROR] {e}")
-            failures += 1
-            continue
-
-        parse_ok = rs["parsed"] == py["parsed"]
-        build_ok = rs["built"] == py["built"]
-        roundtrip_ok = rs["roundtrip_parsed"] == py["roundtrip_parsed"]
-        rs_fidelity = rs["parsed"] == rs["roundtrip_parsed"]
-        py_fidelity = py["parsed"] == py["roundtrip_parsed"]
-        fidelity_ok = rs_fidelity and py_fidelity
-
-        def _mark(ok):
-            return "OK" if ok else "[FAIL]"
-
-        print(
-            f"{case_id:<6} "
-            f"{_mark(parse_ok):<10} "
-            f"{_mark(build_ok):<10} "
-            f"{_mark(roundtrip_ok):<10} "
-            f"{_mark(fidelity_ok):<10}"
-        )
-
-        if not (parse_ok and build_ok and roundtrip_ok and fidelity_ok):
-            failures += 1
-            print(f"       desc: {desc}")
-            if not parse_ok:
-                print(f"       parse rs={rs['parsed']}")
-                print(f"       parse py={py['parsed']}")
-            if not build_ok:
-                print(f"       build rs={rs['built']}")
-                print(f"       build py={py['built']}")
-            if not roundtrip_ok:
-                print(f"       roundtrip rs={rs['roundtrip_parsed']}")
-                print(f"       roundtrip py={py['roundtrip_parsed']}")
-            if not fidelity_ok:
-                print(f"       fidelity rs: first={rs['parsed']} rt={rs['roundtrip_parsed']}")
-                print(f"       fidelity py: first={py['parsed']} rt={py['roundtrip_parsed']}")
-
-    print()
-    if failures == 0:
-        print(f"[PASS] 全部 {len(ALL_CASES)} 个 case 一致")
-        return 0
-    else:
-        print(f"[FAIL] {failures} 个 case 不一致")
-        return 1
 
 
 if __name__ == "__main__":
