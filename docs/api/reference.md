@@ -118,7 +118,7 @@
 
 | 名称 | 签名 / 形态 | 返回 / 取值 | 关键约束 | 详述 |
 |---|---|---|---|---|
-| `Enum` / `EnumDescriptor` | `Enum(subcon, *merge, **mapping)` / `EnumDescriptor(...)` | 描述符；parse → label(str 子类) 或未知 int 子类 | merge 支持 IntEnum 类/dict；命中 label 有 `.intvalue`/`int()`；未知 parse 不报错；未知 build label → `MappingError`；⚠️ inner 表达式程序会丢失（仅常量 inner 可用） | [映射](descriptors.md#mapping) |
+| `Enum` / `EnumDescriptor` | `Enum(subcon, *merge, **mapping)` / `EnumDescriptor(...)` | 描述符；parse → label(str 子类) 或未知 int 子类 | merge 支持 IntEnum 类/dict；命中 label 有 `.intvalue`/`int()`；未知 parse 不报错；未知 build label → `MappingError`；inner 可含表达式（如 `Enum(Bytes(n), A=1)`） | [映射](descriptors.md#mapping) |
 | `FlagsEnum` / `FlagsEnumDescriptor` | `FlagsEnum(subcon, *merge, **flags)` / `FlagsEnumDescriptor(...)` | 描述符；parse → 全键 bool dict | **IntEnum merge 不展开（当前限制）**；build 接受部分 dict、int、`"A\|B"`；未知 label → `MappingError`；⚠️ inner 表达式程序会丢失 | [映射](descriptors.md#mapping) |
 | `Mapping` / `MappingDescriptor` | `Mapping(subcon, mapping)` / `MappingDescriptor(subcon, mapping)` | 描述符；parse → 映射对象 | raw→object 双向；无映射 → `MappingError`（不是 Enum fallback）；同一性保持；⚠️ inner 表达式程序会丢失 | [映射](descriptors.md#mapping) |
 | `OneOf` / `OneOfDescriptor` | `OneOf(subcon, valids)` / `OneOfDescriptor(subcon, valids)` | 描述符；parse/build 校验 | 值须在 `frozenset(valids)` 中；否则 `ValidationError`；Python 相等语义；⚠️ inner 表达式程序会丢失 | [映射](descriptors.md#mapping) |
@@ -133,7 +133,7 @@
 | `Sequence` / `SequenceDescriptor` | `Sequence(*subcons, **subconskw)` / `SequenceDescriptor(*subcons, **subconskw)` | 描述符；parse → 按位置 list | 关键字命名不改变列表形状；build 按位置；可补内层默认值 | [容器](descriptors.md#containers) |
 | `ProcessXor` / `ProcessXorDescriptor` | `ProcessXor(padfunc, subcon)` / `ProcessXorDescriptor(padfunc, subcon)` | 描述符；parse → 内部结果 | 读当前流全部；pad int/bytes/表达式；不接受 callable；放进有边界的子流 | [容器](descriptors.md#containers) |
 | `ProcessRotateLeft` / `ProcessRotateLeftDescriptor` | `ProcessRotateLeft(amount, group, subcon)` / `ProcessRotateLeftDescriptor(...)` | 描述符；parse → 内部结果 | 读当前流全部；group>=1 且数据长度为 group 倍数，否则 `RotationError`；amount/group 可用表达式 | [容器](descriptors.md#containers) |
-| `NamedTuple` / `NamedTupleDescriptor` | `NamedTuple(tuplename, tuplefields, subcon)` / `NamedTupleDescriptor(...)` | 描述符；parse → `collections.namedtuple` 实例 | `tuplefields` 为空格分隔 str 或 list；inner 只允许 Struct/Sequence/Array/GreedyRange，否则编译期 `CompilationError`；运行期提取失败 → `NamedTupleError`；⚠️ inner 表达式程序会丢失 | [容器](descriptors.md#containers) |
+| `NamedTuple` / `NamedTupleDescriptor` | `NamedTuple(tuplename, tuplefields, subcon)` / `NamedTupleDescriptor(...)` | 描述符；parse → `collections.namedtuple` 实例 | `tuplefields` 为空格分隔 str 或 list；inner 只允许 Struct/Sequence/Array/GreedyRange，否则编译期 `CompilationError`；运行期提取失败 → `NamedTupleError`；inner 可含表达式 | [容器](descriptors.md#containers) |
 
 <a id="conditional"></a>
 ## 11. 条件分支与焦点序列
@@ -142,7 +142,7 @@
 |---|---|---|---|---|
 | `If` | `If(condfunc, subcon)` | 返回 `IfThenElseDescriptor(cond, subcon, Pass)` | 宏；cond 为 bool 常量或整数表达式；不接受 callable；无 `IfDescriptor` 类型 | [条件](descriptors.md#conditional) |
 | `IfThenElse` / `IfThenElseDescriptor` | `IfThenElse(condfunc, thensubcon, elsesubcon)`；类型同名构造 | 描述符；parse → 所选分支结果 | 条件只接受 bool 常量/整数表达式；另一分支不消费 | [条件](descriptors.md#conditional) |
-| `Switch` / `SwitchDescriptor` | `Switch(keyfunc, cases, default=None)` / `SwitchDescriptor(keyfunc, cases, default=None)` | 描述符；parse → 所选分支结果 | key 为 int/bool 常量或整数表达式；callable 在类型构造时 `CompilationError`；`cases` 为 dict；`default=None` 变 `Pass` | [条件](descriptors.md#conditional) |
+| `Switch` / `SwitchDescriptor` | `Switch(keyfunc, cases, default=None)` / `SwitchDescriptor(keyfunc, cases, default=None)` | 描述符；parse → 所选分支结果 | `keyfunc` 为 int/bool/str/bytes/Enum/自定义常量、字段引用（int 字段 → 整数匹配；对象字段 → 对象比较）或整数表达式；callable 在类型构造时 `CompilationError`；`cases` 键保留原始对象身份（`IntEnum` 成员与 `int` 相等可命中）；`default=None` 变 `Pass` | [条件](descriptors.md#conditional) |
 | `Select` / `SelectDescriptor` | `Select(*subcons)`；类型版 `SelectDescriptor(subcons)`（列表参数） | 描述符；parse → 首个成功候选结果 | DataMismatch 失败回退；全部候选 DataMismatch → `SelectError`（base message/path/类别，无候选链）；Explicit/Cancel（含子类）、User/Program/Host 类透传；失败候选回滚流与 Context 副作用 | [条件](descriptors.md#conditional) |
 | `FocusedSeq` / `FocusedSeqDescriptor` | `FocusedSeq(parsebuildfrom, *subcons)`；类型版 `FocusedSeqDescriptor(parsebuildfrom, subcons)` | 描述符；parse → 焦点字段单值 | `parsebuildfrom` 必须是匹配的 `Renamed` 名字（str）；build 只取焦点值，其余字段收到 `None` 后按自身语义处理 | [条件](descriptors.md#conditional) |
 | `Renamed` | `Renamed(name, subcon)` | 命名包装器 | 供 Union/Sequence/FocusedSeq 标记命名；不是通用 Adapter | [条件](descriptors.md#conditional) |

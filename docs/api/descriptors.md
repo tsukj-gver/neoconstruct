@@ -2,7 +2,7 @@
 
 [项目首页](../../README.md) · [功能](../features.md) · [已知限制](../limitations.md) · [性能](../performance.md) · [API 索引](README.md)
 
-本页按族说明构造器的签名、支持的参数形态、解析/构建结果和失败行为。完整逐名索引在 [reference.md](reference.md)；字段声明、默认值与 `parse()`/`build()` 的宿主规则见 [struct.md](struct.md)。**当前已确认的表达式透传、异常、Context 等偏差见 [known-issues.md](known-issues.md)。**
+本页按族说明构造器的签名、支持的参数形态、解析/构建结果和失败行为。完整逐名索引在 [reference.md](reference.md)；字段声明、默认值与 `parse()`/`build()` 的宿主规则见 [struct.md](struct.md)。**当前已确认的偏差（VM 32 槽等）见 [known-issues.md](known-issues.md)。**
 
 <a id="overview"></a>
 ## 0. 通用调用规则
@@ -39,8 +39,8 @@ Bytes(2).parse(b"ab")          # AttributeError：没有 .parse
 - int 型参数（长度、计数、键、条件、pattern 等）在构造时归一化为精确 `int`：接受 `int`、`int` 子类、`IntEnum`、定义 `__index__` 的对象（经 `operator.index`）；bytes 型参数接受 bytes-like（经 `bytes()`）；映射/集合参数复制为精确 `dict`/`frozenset`；不支持的类型在构造器抛出带参数名/期望契约/实际类型/建议的 `TypeError`（不是编译期 `CompilationError`），协议方法内抛出的异常（含 `KeyboardInterrupt`）原样穿出。
 - 整数长度、计数、键、条件等参数可接收整数常量或[字段表达式](expressions.md)。表达式只能引用**同一宿主 Struct 中、位于当前字段之前**的整数字段。
 - 除 `Checksum(hashfunc=...)` 的哈希函数和用户面 `Adapter` 的 `_decode`/`_encode`/`_validate` 外，不使用 Python `lambda` / 可调用对象充当“字段表达式”。各构造器对 callable 的拒绝时机可能在构造时或类编译时，均视为不支持。
-- 同一字段内嵌套的表达式消费者共用一个扁平的参数命名空间（`length`、`count`、`key`、`cond` 等）；同名但指令不同的参数会在类编译时 `CompilationError`。见 [expressions.md](expressions.md#limits)。
-- 并非所有包装器都会把表达式程序传给 inner：`Enum` / `FlagsEnum` / `Mapping` / `OneOf` / `NoneOf` / `NamedTuple` 当前会丢失 inner 的表达式程序，只有常量参数可用；`Enum(Bytes(n))` 等会报误导性的“no expression program”。见 [known-issues.md](known-issues.md#expr-forwarding)。
+- 同一字段内嵌套的表达式消费者按**站点**（消费者描述符身份 + `site_id`）各自独立：`Select(Bytes(a), Bytes(b))`、`Select(Switch(a, ...), Switch(b, ...))` 的同名站点互不冲突。见 [expressions.md](expressions.md#limits)。
+- 包装器 inner 可使用表达式：`Enum` / `FlagsEnum` / `Mapping` / `OneOf` / `NoneOf` / `NamedTuple` 的 inner 站点被保留（如 `Enum(Bytes(n), A=1)`）。包装器内已命名成员还可以被表达式按局部名引用（`Sequence(Renamed("n", Int8ub), Bytes(Refs.n))`），规则见 [expressions.md](expressions.md#limits)。
 - 表达式 VM 固定 32 槽且只在运行期检查；更深的嵌套表达式可能类编译成功、首次求值才 `GenericConstructError`。见 [known-issues.md](known-issues.md#vm-and-declarations)。
 
 ### 消费至当前流末尾的构造器
@@ -194,7 +194,7 @@ Element()                                     # ElementDescriptor()
 
 - `count` 是整数常量或整数表达式（引用前序字段）。parse 返回 Python `list`；build 从可迭代对象取元素。元素不足的读取 → `StreamError`（`path` 带 `[index]`）；build 元素数不等于 count → `RangeError`；负数 count：常量在类编译时 `CompilationError`，表达式求值为负 → `RangeError`。
 - `discard=True` **只影响 parse 收集**：仍逐个消费元素但返回空列表 `[]`；build 仍要求列表长度等于 count。
-- 元素子构造器内部可以再含表达式（如 `Array(n, Bytes(m))`），但同一字段的扁平参数名冲突规则适用（见 [expressions.md](expressions.md#limits)）。
+- 元素子构造器内部可以再含表达式（如 `Array(n, Bytes(m))`）；同名站点各自独立（见 [expressions.md](expressions.md#limits)）。
 
 ### `GreedyRange`
 
@@ -326,7 +326,7 @@ OneOf(subcon, valids)                 # OneOfDescriptor(subcon, valids)
 NoneOf(subcon, invalids)              # NoneOfDescriptor(subcon, invalids)
 ```
 
-- **⚠️ inner 表达式限制**：以下 `Enum` / `FlagsEnum` / `Mapping` / `OneOf` / `NoneOf` 编译 inner 时会丢弃表达式程序；`Enum(Bytes(n), A=1)` 等写法在类编译时失败并给出误导性的“no expression program”错误。仅不依赖表达式的 inner（如 `Int8ub`、`Bytes(2)`）可用；见 [known-issues.md](known-issues.md#expr-forwarding)。
+- inner 可使用表达式（如 `Enum(Bytes(n), A=1)`）；局部名引用规则见 [expressions.md](expressions.md#limits)。
 
 - **`Enum`**：`*merge` 支持 `enum.IntEnum` 类或 `dict`，`**mapping` 是 label→int；映射表在构造时复制为精确 `dict`，查找键/值经 `Int` 归一化（`int` 子类、`IntEnum` 可用；非精确键不触发用户的 `__hash__`/`__eq__`，类型不支持为 DataMismatch）。parse 命中 label → `str` 子类 `EnumIntegerString`（`== label`、`str()` 是 label、`int(obj)` 是 raw、`.intvalue` 是 raw）；未命中 → `int` 子类 `EnumInteger`，**不报错**。这两个内部类型由 `_internals` 单一定义、`_descriptors` 重导出，未从 `__all__` 导出。build：`int`（含 bool/int 子类/`IntEnum`，经归一化）直接作为 raw 值；字符串 label 查映射；未知 label → `MappingError`。未知整数 build 也直接通过（由子整数节点决定范围）。
 - **`FlagsEnum`**：`**flags` 定义 `name=mask`；build 的 flag 值接受 bool 及定义 `__bool__` 的对象（经 Python 归一化）；`*merge` 当前**只识别 `dict`**，传入 `enum.IntEnum` 类会被接受但不会展开 flags（实测得到空映射），因此不应使用 IntEnum merge，应改用 `**flags` 或 dict。parse → 普通 `dict`，为每个声明的 flag 生成 `bool`（无内部键）；build 接受部分键 dict（缺省为 False）、整数、或 `"A|B"` 竖线字符串；未知 label → `MappingError`。未声明的位不产生额外输出键。
@@ -362,7 +362,7 @@ NamedTuple(tuplename, tuplefields, subcon) # NamedTupleDescriptor(tuplename, tup
 
 - `tuplename` 是字符串；`tuplefields` 是空白分隔的字符串或字符串列表。其他类型 → `CompilationError`。
 - `subcon` 在编译后必须是 `Struct` / `StructRef`、`Sequence`、`Array` 或 `GreedyRange` 之一；其他根节点（如单独的 `Byte`、被 `Prefixed` 包装的结构）在类编译时 `CompilationError`，不会推迟到 parse 才失败。
-- **⚠️ inner 表达式限制**：编译 `NamedTuple` 的 inner 时当前丢弃表达式程序；`NamedTuple("T", "a b", Sequence(Bytes(n), Byte))` 会在类编译时报 `Bytes field has non-constant length but no expression program was provided`。见 [known-issues.md](known-issues.md#expr-forwarding)。
+- inner 可使用表达式（如 `NamedTuple("T", "a b", Sequence(Bytes(n), Byte))`）。
 - Struct 模式：parse 按字段名取值构造 namedtuple；实例中额外的字段被忽略（与 Python construct 的差异）。Sequence 模式：parse 按位置传入；元素不足/过多或无法提取字段时 `NamedTupleError`。
 - build：Struct 模式接受带相应属性的 namedtuple 等；Sequence 模式接受 namedtuple 或可迭代对象；不可迭代 → `NamedTupleError`。实例字段仍是必需值（`Instance` 来源）。
 
@@ -387,7 +387,7 @@ Renamed(name, subcon)
 
 - 条件（`condfunc` / `keyfunc`）：可以是 `True`/`False` 常量（对 `IfThenElse` 与 `StopIf`；`Switch` 也接受 bool/int）或引用前序字段的整数表达式。**不接受 Python callable**；`SwitchDescriptor` 在构造时就拒绝 callable，其他写入类编译时失败。字段表达式内仍不允许 bool 常量（应使用 0/1）；整个条件参数是特例。
 - `If` 是宏，不是单独的节点类型，返回 `IfThenElseDescriptor`；没有公开的 `IfDescriptor`。选择真/假分支时，另一个分支不消费任何字节。
-- `Switch(keyfunc, cases, default=None)`：`cases` 的键在构造时归一化为精确 `int`（`int` 子类/`IntEnum`/`__index__` 对象可用；不支持的类型 → 构造器 `TypeError`）；`cases` 是 `{int: subcon}`；未命中用 `default`；`default=None` 会转成 `Pass`（不是 Python `None` 值）。不应传入 callable 作为 key；`Switch` 的 `keyfunc` 支持单字段引用和算术表达式（实测 `typ + 1`）。`cases` 缺失/非 dict 会报错。
+- `Switch(keyfunc, cases, default=None)`：`cases` 的键**保留原始对象身份**（不折叠为精确 `int`）：`int`、`bool`、`str`、`bytes`、Enum 成员与自定义对象都可作为键；查找按 dict 语义进行——`IntEnum` 成员与其 `int` 值相等可命中，普通 `Enum` 成员不等于 `int` 键。非精确键的比较在 L7 按用户 `__eq__` 执行（异常按 `call_site="value_normalize"` 分类）。`keyfunc` 接受 int/bool 常量、str/bytes/Enum/自定义常量、字段引用（int 字段 → 整数匹配；bytes/str/Enum 等对象字段 → 对象比较）与整数表达式（如 `typ + 1`）；不接受 callable。未命中用 `default`；`default=None` 会转成 `Pass`（不是 Python `None` 值）；`cases` 缺失/非 dict 会报错。
 - **`Select(*subcons)`**：按顺序尝试候选；第一个成功者返回，每次以 DataMismatch 失败时回退流位置。全部候选以 DataMismatch 失败 → `SelectError`（只含 base message/`path`/类别，默认不保留候选链，无 `candidates` 属性）。`ExplicitError`/`CancelParsing`（含子类）、普通用户异常（User）、程序错误（Program）与 `KeyboardInterrupt`/`SystemExit`（Host）不是候选失败，立即向上传播（传播前回滚本候选的 Context 副作用）。以 DataMismatch 失败的候选回滚流位置与 Context 副作用后再试下一候选。build 在临时缓冲上逐一尝试，成功后才提交到主流；全部失败 → `SelectError`（`no subconstruct matched: <obj>`）。空 `Select()` 在 parse/build 时 `SelectError`。见 [known-issues.md](known-issues.md#exceptions)。
 - `FocusedSeq(parsebuildfrom, *subcons)`：解析结果只返回焦点字段的值（不是整个序列/类实例）；build 也只接收一个焦点值，其余元素收到的输入为 `None`，必须由它们自己的节点语义处理（`Pass`/`Padding`/常量值节点可写，普通值节点会报错）。`parsebuildfrom` 必须是字符串并匹配一个用 `Renamed("name", subcon)` 声明的名字；否则在构造/编译时失败。`FocusedSeqDescriptor` 的类型版接收 `subcons` 列表；工厂版接收可变参数。
 - `Renamed(name, subcon)`：为 `Union` / `Sequence` / `FocusedSeq` 中的子构造器命名（通常通过字典关键字参数或别名参数使用）；不是通用字段 Adapter 或值转换器。

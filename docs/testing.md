@@ -6,7 +6,7 @@
 
 | 位置 | 职责 | 外部依赖 | 代表文件 |
 |------|------|----------|----------|
-| `tests/unit/` | Python 用户面单元测试：描述符属性、表达式编译（直接调用 `_mixin` 的编译函数）、`field()` 类型、RepeatUntil 行为、包元数据 | Rust 扩展（缺失时相关用例以 `requires_rust` 跳过） | `test_expr_compile.py`、`test_bytes_expr.py`、`test_repeat_until_behavior.py` |
+| `tests/unit/` | Python 用户面单元测试：描述符属性、表达式编译（直接调用 `_mixin` 的编译函数）、`field()` 类型、RepeatUntil 行为、包元数据 | Rust 扩展（缺失时相关用例以 `requires_rust` 跳过） | `test_expr_compile.py`、`test_bytes_expr.py`、`test_bl08_sites.py`（表达式站点/包装器 inner/局部名/Switch 键）、`test_repeat_until_behavior.py` |
 | `tests/integration/` | 跨构造器语义：值语义矩阵、round-trip、条件分支、枚举 / 映射、Union、流 / 指针、变换 / 时间戳、对齐、显示、导入顺序与公开契约回归 | Rust 扩展；`Timestamp` 用例需可选依赖 `arrow`（缺失时 `requires_arrow` 跳过） | `test_value_semantics_matrix.py`、`test_roundtrip.py`、`test_python_contract_regressions.py` |
 | `tests/errors/` | 错误类型、错误 `path` 形态、失败后的状态不变量、不可信输入（count）防御 | Rust 扩展 | `test_errors.py`、`test_error_path_quality.py`、`test_error_recovery_invariants.py` |
 | `tests/parity/` | 与参考实现 `construct==2.10.70` 对比：parse / build / round-trip 三个维度，外加 rs 侧 loopback | 参考实现解释器（`PC_PYTHON`）与扩展解释器（`CRS_PYTHON`） | `test_primitives_parity.py`、`test_array_parity.py` 等 6 个文件 |

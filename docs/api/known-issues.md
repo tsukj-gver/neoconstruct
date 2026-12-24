@@ -7,28 +7,11 @@
 本页仅记录用户可观察的行为与当前应对方式；架构根因与目标设计由架构/设计文档负责。没有标为已知问题的行为，仍按 [struct.md](struct.md)、[descriptors.md](descriptors.md)、[expressions.md](expressions.md)、[errors.md](errors.md)、[macros.md](macros.md) 的契约理解。
 
 <a id="expr-forwarding"></a>
-## 1. 表达式透传：部分包装器会丢失 inner 的表达式程序
+## 1. 表达式站点与包装器 inner（✅ 已修复）
 
-**⚠️ 已知问题（非承诺）**：下列包装器的 `subcon` 在编译时收到的是空表达式程序，Python 前端虽已收集到外层字段表达式，Rust builder 却丢弃了它：
+表达式程序按站点（消费者描述符身份 + `site_id`）归属：同一字段内多个同名站点各自独立（`Select(Bytes(a), Bytes(b))`、`Select(Switch(a, ...), Switch(b, ...))` 可用）；`Enum` / `FlagsEnum` / `Mapping` / `OneOf` / `NoneOf` / `NamedTuple` 的 inner 表达式站点被保留（如 `Enum(Bytes(n), A=1)`）。旧的“六类包装器丢 inner 表达式 / 同名参数冲突 / 误导性 no expression program”限制已不再成立。规则见 [expressions.md](expressions.md#limits)；测试：[test_bl08_sites.py](../../tests/unit/test_bl08_sites.py)。
 
-`Enum`、`FlagsEnum`、`Mapping`、`OneOf`、`NoneOf`、`NamedTuple`。
-
-可观察结果：
-
-```python
-@dataclass
-class P(StructMixin):
-    n: int = field(Byte)
-    v: Any = field(Enum(Bytes(n), A=1))
-```
-
-类创建时报 `CompilationError`，消息是 `Bytes field has non-constant length but no expression program was provided`。原因不是用户未写表达式，而是该包装器编译 inner 时丢弃了表达式程序；错误归因具有误导性。同样的问题出现在 `FlagsEnum`、`Mapping`、`OneOf`、`NoneOf`，以及 `NamedTuple(..., Sequence(Bytes(n), ...))`。常量形式（如 `Enum(Bytes(2), A=1)`）可以编译，因为 `Bytes` 走常量长度路径。
-
-常见包装器中，`Prefixed`、`PrefixedArray`、`Bitwise`、`Hex`、`Select`（**单个**消费者）、`Sequence`、`Union` 分支、`FocusedSeq` 等会把表达式程序继续传给 inner；测试/探针覆盖了其中多种组合，但不应将该列表外推到任意深层组合。
-
-相关限制：**同一字段内多个同名、不同 ops 的表达式参数**会在编译期报错（例如 `Any = field(Select(Bytes(a), Bytes(b)))` 的两个 `length`）。`Select(Bytes(a), Byte)` 这类只有一个该参数消费者的写法可用；需要多个不同长度时应拆分为多个字段。这是 [expressions.md](expressions.md#limits) 已描述的扁平参数限制，不是 `Select` 完全不支持表达式。
-
-没有为上述六类包装器保留独立回归测试；以上结果由当前源码和独立探针确认。
+仍存在的限制：局部名值类型为 Object 时只能作为 Any 站点的终值或用于 `ToBool`；`Union` 多成员的局部名语义与 `FocusedSeq` 的表达式侧语义未扩展；`Sequence` 成员 `Seek` 的 build 失败（既有）。
 
 <a id="exceptions"></a>
 ## 2. 异常与控制流：子类、BaseException 与原因链（✅ 已修复）

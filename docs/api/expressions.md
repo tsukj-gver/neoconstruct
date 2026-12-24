@@ -72,7 +72,7 @@ Python 的 `int` 为任意精度，但表达式 VM 为 **i64**：常量或中间
 | `BitsInteger(length, ...)`、`Padding(length, ...)` | **只接受常量**；表达式在类编译时被拒绝 |
 | `Union(parsefrom, ...)` | **只接受 `None` / 非负整数 / 命名 str**；表达式在类编译时被拒绝 |
 
-`Select` 本身不接收表达式参数，但其候选子构造器内部**单个**消费者可使用表达式（如 `Select(Bytes(a), Byte)`）；同一字段中出现多个同名但不同 ops 的消费者仍会冲突（如 `Select(Bytes(a), Bytes(b))` 的两个 `length`）。`Sequence` / `Union` 分支 / `FocusedSeq` 内部按嵌套规则继承外层表达式。**例外**：`Enum` / `FlagsEnum` / `Mapping` / `OneOf` / `NoneOf` / `NamedTuple` 编译 inner 时会丢弃表达式程序，`Enum(Bytes(n))` 等会被误报为“没有 expression program”；只有常量 inner（如 `Bytes(2)`）可用。详见 [known-issues.md](known-issues.md#expr-forwarding)。
+`Select` 本身不接收表达式参数，但其候选子构造器内部的消费者可使用表达式；同一字段中多个同名站点各自独立（`Select(Bytes(a), Bytes(b))` 的两个 `length`、`Select(Switch(a, ...), Switch(b, ...))` 的两个 `key` 均可用）。`Sequence` / `Union` 分支 / `FocusedSeq` 内部按嵌套规则继承外层表达式；`Enum` / `FlagsEnum` / `Mapping` / `OneOf` / `NoneOf` / `NamedTuple` 的 inner 同样可用表达式（如 `Enum(Bytes(n), A=1)`）。站点消歧规则见第 4 节。
 
 <a id="limits"></a>
 ## 4. 编译期限制与典型失败
@@ -84,14 +84,36 @@ Python 的 `int` 为任意精度，但表达式 VM 为 **i64**：常量或中间
 - 字段引用按**对象 identity** 解析，拼写字符串、另一个类中的同名变量、从其他结构复制来的字段对象都不属于当前类字段。
 - `context=` 显式上下文注入当前不支持；任何非 `None` 的 `field/rfield/wfield(..., context=...)` 在类创建时 `CompilationError`。
 
-### 同一字段内同名表达式参数冲突
+### 站点独立与同名参数
 
-Python 侧按宿主字段把嵌套子构造器的表达式参数扁平收集到一个字典，键只有参数名（`length`、`count`、`key`、`cond`、`func`、`value`、`at`、`offset`、`modulus`、`start`、`end`、`pad`、`amount`、`group`、`terminator` 等）。
+表达式程序按**站点**归属：站点由消费者描述符身份与 `site_id`（如 `length`、`count`、`key`、`cond`、`func`、`value`、`at`、`offset`、`modulus`、`start`、`end`、`pad`、`amount`、`group`、`terminator`）确定，而不是只按参数名。因此同一字段内多个同名站点互不冲突：
 
-- 同一个 `(参数名, ops)` 重复出现会去重（例如同一表达式在两个分支里）；
-- 同一个参数名出现不同 ops 时，类创建时报 `CompilationError`，错误信息含“多个同名表达式参数”及字段名。
+- `field(Select(Bytes(a), Bytes(b)))`：两个 `length` 站点分别绑定 `a` 与 `b`；build 时按命中的候选取各自的长度。
+- `field(Select(Switch(a, ...), Switch(b, ...)))`：两个 `key` 站点各自独立。
+- `Enum(Bytes(n), A=1)`、`NamedTuple("T", "a b", Sequence(Bytes(n), Byte))` 等包装器 inner 的表达式站点被保留并正确求值。
 
-示例：`field(Select(Switch(a, ...), Switch(b, ...)))` 中两个 `Switch` 都收集 `key`，若 `a`、`b` 不是同一个编译后的表达式，就冲突。同字段里 `Bytes(a)` 与 `Bytes(b)` 也都叫 `length`，同理。`Bytes(a)` 与 `Bytes(a)`（同一 ops）则去重后可用。**规避方式：拆分为多个字段，或先用 `Computed` 将派生长度/键计算为一个字段，再仅引用一次。**
+缺少站点程序（声明了表达式站点却未提供程序）在类创建时报带 consumer/site/field 的 `CompilationError`。
+
+### 包装器局部名表达式
+
+`field()` 引用若经 `__set_name__` 获得**名字**、但不是本 Struct 的字段，则作为**包装器局部名引用**：指向消费者所在 `Sequence` / `Union` / `FocusedSeq` 等包装器内用 `Renamed("name", subcon)`（或关键字参数）命名的成员。
+
+```python
+class Refs:            # 命名空间（非 Struct）：field() 在此获得名字
+    n = field(Int8ub)
+
+@dataclass
+class P(StructMixin):
+    s: object = field(Sequence(Renamed("n", Int8ub), Bytes(Refs.n)))   # 可用：Bytes 长度 = 成员 n 的值
+```
+
+可见性规则与 `Probe(into=...)` / `Checksum(bytesfunc=...)` 的按名解析一致：
+
+- 同层只可引用**前序**成员；引用后序成员 → 类创建期 `CompilationError`（`forward local reference`）。
+- 未知名字 → `CompilationError`（`unresolved context reference`）。
+- 宿主 Struct 存在同名字段 → 歧义 `CompilationError`（`ambiguous context reference`）。
+- 在宿主层（包装器之外）使用局部名 → `unresolved context reference`。
+- 嵌套 `StructMixin` 的字段不能按名跨层引用（StructRef 隔离）；未命名的 `field()` 引用仍按未知字段报错，不会被隐式当作局部名。
 
 ### 包装器内的上下文继承
 
@@ -134,7 +156,7 @@ class Bad(StructMixin):
 |---|---|
 | `float` / `bool` / 不支持的对象作为表达式叶子 | 类编译时 `CompilationError`（导致字段表达式问题的节点名/字段名在消息中） |
 | `/` / `**` / 反射位运算 | 构造表达式时 Python `TypeError`（还没有进入类编译） |
-| 未知字段、引用后序/自身/WO 字段、同名参数冲突、`context=` 注入、`Union(parsefrom=表达式)` | 类创建时 `CompilationError`；普通类体里引用尚未绑定的名字可能是 Python `NameError` |
+| 未知字段、引用后序/自身/WO 字段、`context=` 注入、`Union(parsefrom=表达式)`；局部名的前向/未知/歧义引用；bytes/对象字段（或局部名）用于整数站点或参与算术 | 类创建时 `CompilationError`（局部名与类型错误同样在类创建期报告，不再推迟到运行期）；普通类体里引用尚未绑定的名字可能是 Python `NameError` |
 | `Computed`（或条件/校验节点直接求值）除零 / 溢出 / 栈/类型错误 | `ConstructError` 族；`Computed(n // 0)`、溢出测试中直接得到基类 `ConstructError`，`path` 指向该字段 |
 | `Bytes(n // 0)`、`Array(...)` 等消费者求值失败 | 基类 `ConstructError`（Program 类，`path` 指向站点如 `root.b.length`，消息含 `expression division by zero`）；不参与 `Select`/`Peek` 候选重试；见 [test_expression_arithmetic.py](../../tests/unit/test_expression_arithmetic.py)、[test_error_boundary_taxonomy.py](../../tests/errors/test_error_boundary_taxonomy.py) |
 | 表达式结果为负的 `Bytes` 长度 | `FieldLengthError`（不是表达式栈异常） |
@@ -153,8 +175,9 @@ class Bad(StructMixin):
 |---|---|
 | 运算符全集、反向算术、比较返回 0/1、整除/取余语义 | [test_field_types.py](../../tests/unit/test_field_types.py)、[test_expression_arithmetic.py](../../tests/unit/test_expression_arithmetic.py) |
 | 不支持节点（float/bool/未知 op）的编译期拒绝 | [test_expr_compile.py](../../tests/unit/test_expr_compile.py)、[test_compile_errors.py](../../tests/unit/test_compile_errors.py) |
-| 前序/WO 字段检查、同名参数冲突、嵌套收集 | [test_expr_compile.py](../../tests/unit/test_expr_compile.py)、[test_bytes_expr.py](../../tests/unit/test_bytes_expr.py) |
+| 前序/WO 字段检查、嵌套收集 | [test_expr_compile.py](../../tests/unit/test_expr_compile.py)、[test_bytes_expr.py](../../tests/unit/test_bytes_expr.py) |
+| 同名字段站点各自独立、包装器 inner 表达式、Switch 对象/常量键、局部名表达式与前向/歧义拒绝、类型错误类创建期报告 | [test_bl08_sites.py](../../tests/unit/test_bl08_sites.py) |
 | ≥18 字段、Sequence/Union/FocusedSeq 继承外层表达式 | [test_expression_context_limits.py](../../tests/unit/test_expression_context_limits.py) |
 | 溢出、除零、移位边界、负长度 | [test_expression_arithmetic.py](../../tests/unit/test_expression_arithmetic.py) |
 | 条件/校验/重建/默认值及嵌套包装器 | [test_value_semantics_matrix.py](../../tests/integration/test_value_semantics_matrix.py)、[test_field_value_regressions.py](../../tests/integration/test_field_value_regressions.py) |
-| 当前已知偏差（六类 wrapper 丢表达式、32 槽只运行期报错） | [known-issues.md](known-issues.md#expr-forwarding)（当前多数无专门回归测试，以独立探针/源码为准） |
+| 当前已知偏差（32 槽只运行期报错） | [known-issues.md](known-issues.md#expr-forwarding)（无专门回归测试，以独立探针/源码为准） |

@@ -203,7 +203,7 @@ class Msg(StructMixin):
 - `field(Inner)` 解析时递归构造 `Inner` 实例；`build` 读取实例的 `inner` 属性（或者是嵌套结构自身的 `build` 路径）。
 - 错误路径跨嵌套累积（`root.inner.b`）。
 - 每个 `StructMixin` 子类的表达式只能引用**自身类体**中位于消费者之前的字段。嵌套 `Inner` 不能直接读取 `Outer` 的字段名；`Outer` 也不能直接读取 `Inner` 的字段名。
-- 大部分包装器/容器（如 `Sequence`、`Union` 分支、`FocusedSeq`、`Prefixed`）内部出现的表达式消费者可以读取宿主结构的前序字段，这是同一字段子树内的表达式继承，不等于“跨嵌套结构引用”。`Union` 的 `parsefrom` 是例外；另外 `Enum` / `FlagsEnum` / `Mapping` / `OneOf` / `NoneOf` / `NamedTuple` 的 inner 当前会丢失表达式程序，见 [expressions.md](expressions.md#limits) 与 [known-issues.md](known-issues.md#expr-forwarding)。
+- 大部分包装器/容器（如 `Sequence`、`Union` 分支、`FocusedSeq`、`Prefixed`）内部出现的表达式消费者可以读取宿主结构的前序字段，这是同一字段子树内的表达式继承，不等于“跨嵌套结构引用”。`Union` 的 `parsefrom` 是例外；`Enum` / `FlagsEnum` / `Mapping` / `OneOf` / `NoneOf` / `NamedTuple` 的 inner 同样可使用表达式，包装器内已命名成员可被按局部名引用，见 [expressions.md](expressions.md#limits)。
 - 若需要跨层派生值，应先在当前层用 `Computed(...)` / 普通 Python 属性或 `__post_init__` 计算，再将结果作为独立字段传递；`context=` 注入未实现。
 
 <a id="compile-errors"></a>
