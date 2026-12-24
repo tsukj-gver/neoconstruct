@@ -805,6 +805,8 @@ class GreedyRangeDescriptor:
     """
 
     __slots__ = ("subcon", "discard")
+    #: BL-07c-2：构造器 ID（Rust 注册表 ``arrays.greedy_range`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "arrays.greedy_range"
 
     def __init__(self, subcon, discard=False):
         """初始化 GreedyRange 描述符。
@@ -882,6 +884,8 @@ class PrefixedArrayDescriptor:
     """
 
     __slots__ = ("countfield", "subcon")
+    #: BL-07c-2：构造器 ID（Rust 注册表 ``arrays.prefixed_array`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "arrays.prefixed_array"
 
     def __init__(self, countfield, subcon):
         """初始化 PrefixedArray 描述符。
@@ -961,6 +965,8 @@ class IndexDescriptor:
     """
 
     __slots__ = ()
+    #: BL-07c-2：构造器 ID（Rust 注册表 ``arrays.index`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "arrays.index"
 
     # 类级别常量：Index 无表达式参数。
     _expr_params = {}
@@ -1034,6 +1040,8 @@ class ElementDescriptor:
     """
 
     __slots__ = ()
+    #: BL-07c-2：构造器 ID（Rust 注册表 ``arrays.element`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "arrays.element"
 
     # 类级别常量：Element 无表达式参数。
     _expr_params = {}
@@ -1085,6 +1093,8 @@ class StopIfDescriptor:
     """
 
     __slots__ = ("condfunc",)
+    #: BL-07c-2：构造器 ID（Rust 注册表 ``arrays.stop_if`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "arrays.stop_if"
 
     def __init__(self, condfunc):
         """初始化 StopIf 描述符。
@@ -1196,6 +1206,8 @@ class RepeatUntilDescriptor:
     """
 
     __slots__ = ("terminator", "subcon", "discard", "_expr_params", "_element_field_idx")
+    #: BL-07c-2：构造器 ID（Rust 注册表 ``arrays.repeat_until`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "arrays.repeat_until"
 
     def __init__(self, terminator, subcon, discard=False):
         """初始化 RepeatUntil 描述符。
@@ -2099,6 +2111,8 @@ class SeekDescriptor:
     """
 
     __slots__ = ("at", "whence")
+    #: BL-07c-2：构造器 ID（Rust 注册表 ``streams.seek`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "streams.seek"
 
     def __init__(self, at, whence=0):
         """初始化 Seek 描述符。
@@ -2177,6 +2191,8 @@ class PointerDescriptor:
     """
 
     __slots__ = ("offset", "subcon", "stream", "relativeOffset")
+    #: BL-07c-2：构造器 ID（Rust 注册表 ``streams.pointer`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "streams.pointer"
 
     def __init__(self, offset, subcon, stream=None, relativeOffset=False):
         """初始化 Pointer 描述符。
@@ -2277,6 +2293,8 @@ class PrefixedDescriptor:
     """
 
     __slots__ = ("lengthfield", "subcon", "includelength")
+    #: BL-07c-2：构造器 ID（Rust 注册表 ``streams.prefixed`` 的唯一事实源派生视图；分派只看此 ID）。
+    __constructor_id__ = "streams.prefixed"
 
     def __init__(self, lengthfield, subcon, includelength=False):
         """初始化 Prefixed 描述符。

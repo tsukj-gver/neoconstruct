@@ -49,34 +49,26 @@ use crate::nodes::checksum::{BuiltinHash, BytesSource, ChecksumNode, HashFunc};
 use crate::nodes::computed::ComputedNode;
 use crate::nodes::const_node::ConstNode;
 use crate::nodes::default_node::DefaultNode;
-use crate::nodes::element::ElementNode;
 use crate::nodes::enum_node::EnumNode;
 use crate::nodes::flags_enum::FlagsEnumNode;
 use crate::nodes::focused_seq::{FocusedSeqField, FocusedSeqNode};
-use crate::nodes::greedy_range::GreedyRangeNode;
 use crate::nodes::hex::{load_hex_display_classes, load_hexdump_display_classes, HexNode};
 use crate::nodes::hex_dump::HexDumpNode;
 use crate::nodes::if_then_else::IfThenElseNode;
-use crate::nodes::index::IndexNode;
 use crate::nodes::mapping::MappingNode;
 use crate::nodes::named_tuple::{NamedTupleMode, NamedTupleNode};
 use crate::nodes::one_of::{NoneOfNode, OneOfNode};
 use crate::nodes::padding::PaddingNode;
 use crate::nodes::pass::PassNode;
 use crate::nodes::peek::PeekNode;
-use crate::nodes::pointer::{PointerNode, PointerOffset};
-use crate::nodes::prefixed::PrefixedNode;
-use crate::nodes::prefixed_array::PrefixedArrayNode;
 use crate::nodes::probe::ProbeNode;
 use crate::nodes::process_rotate_left::ProcessRotateLeftNode;
 use crate::nodes::process_xor::{ProcessXorNode, XorPad};
 use crate::nodes::raw_copy::RawCopyNode;
 use crate::nodes::rebuild::RebuildNode;
-use crate::nodes::repeat_until::RepeatUntilNode;
-use crate::nodes::seek::{SeekNode, SeekOffset};
 use crate::nodes::select::SelectNode;
 use crate::nodes::sequence::{SequenceField, SequenceNode};
-use crate::nodes::stop_if::{StopIfCondition, StopIfNode};
+use crate::nodes::stop_if::StopIfCondition;
 use crate::nodes::strings::encoding::Encoding;
 use crate::nodes::strings::{
     CStringNode, GreedyStringNode, NullStrippedNode, NullTerminatedNode, PaddedStringNode,
@@ -93,10 +85,9 @@ use crate::nodes::transform::{ByteTransform, TransformNode};
 use crate::nodes::union::{ParseFrom, UnionNode, UnionSubcon};
 use crate::nodes::{Construct, Node};
 use crate::schema::CompiledSchema;
-use crate::stream::Whence;
 use crate::value_gate::{
-    compile_bool, compile_bytes, compile_int, compile_str, compile_vec, exact_int, exact_str,
-    repr_user, type_dict_lookup,
+    compile_bool, compile_bytes, compile_int, compile_str, compile_vec, exact_str, repr_user,
+    type_dict_lookup,
 };
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PyString, PyTuple, PyType};
@@ -784,71 +775,8 @@ fn build_node_legacy(
         // GreedyRangeDescriptor → GreedyRangeNode。
         // 对应 Python `GreedyRange(subcon, discard)`。无 count（读到流结束），
         // 无表达式参数（GreedyRangeDescriptor._expr_params = {}）。
-        "GreedyRangeDescriptor" => {
-            return Ok(Node::GreedyRange(build_greedy_range_node(
-                py,
-                desc,
-                field_index,
-                expr_programs,
-                field_names,
-            )?));
-        }
-        // PrefixedArrayDescriptor → PrefixedArrayNode。
-        // 对应 Python `PrefixedArray(countfield, subcon)`。
-        //
-        // 编译路径：递归编译 countfield 与 subcon，二者均沿用同一 field_index
-        // 和 expr_programs 切片（与 BitwiseDescriptor / ArrayDescriptor 同模式）。
-        //
-        // v0.1.1 起嵌套表达式递归收集（同 ArrayDescriptor）：countfield 与
-        // inner 含表达式（如 `PrefixedArray(Bytes(m), Byte)`）可用；同字段内
-        // 同名参数不同表达式报 Compilation。
-        "PrefixedArrayDescriptor" => {
-            return Ok(Node::PrefixedArray(build_prefixed_array_node(
-                py,
-                desc,
-                field_index,
-                expr_programs,
-                field_names,
-            )?));
-        }
-        // IndexDescriptor → IndexNode。
-        // 对应 Python construct `Index`（core.py L2934）。
-        // IndexNode 直接调 ctx.index() 读取，不走 ExprProgram。
-        // IndexDescriptor 无参数（_expr_params = {}），expr_programs 对应位置为 None。
-        "IndexDescriptor" => return Ok(Node::Index(IndexNode::new())),
-        // ElementDescriptor → ElementNode。
-        // neoconstruct 新增（Python construct 无对应物）。Element 字段为 RepeatUntil
-        // 终止表达式提供"当前元素"引用入口，parse 返回 None（值由 RepeatUntilNode
-        // 借用设置），build 是 no-op，sizeof=0。
-        // ElementDescriptor 无参数（_expr_params = {}），expr_programs 对应位置为 None。
-        "ElementDescriptor" => return Ok(Node::Element(ElementNode::new())),
-        // RepeatUntilDescriptor → RepeatUntilNode。
-        // 对应 Python construct `RepeatUntil(terminator, subcon, discard)`（core.py L2637）。
-        // terminator 必须是表达式（FieldRef/ExprRef/int，引用 Element 字段），编译为 ExprProgram，
-        // 运行时零 FFI 求值。不接收 Python lambda/callable。
-        "RepeatUntilDescriptor" => {
-            return Ok(Node::RepeatUntil(build_repeat_until_node(
-                py,
-                desc,
-                field_index,
-                expr_programs,
-                field_names,
-            )?));
-        }
-        // StopIfDescriptor → StopIfNode。
-        // 对应 Python construct `StopIf(condfunc)`（core.py L4079）。
-        // 条件分类：
-        //   - Python bool 常量（True / False）→ StopIfCondition::Always / Never
-        //   - FieldRef/ExprRef → StopIfCondition::Expr，从 expr_programs[field_index]["cond"]
-        //     取 ExprOp 列表（与 ComputedDescriptor 的 "func" 同模式）。
-        "StopIfDescriptor" => {
-            return Ok(Node::StopIf(build_stop_if_node(
-                py,
-                desc,
-                field_index,
-                expr_programs,
-            )?));
-        }
+        // BL-07c-2：GreedyRange/PrefixedArray/Index/Element/RepeatUntil/StopIf 类名臂已删除
+        //（由 ConstructorId "arrays.*" 分派）。
         // 内置 Adapter 系列（Subconstruct/Peek/RawCopy/Rebuild/Pass）。
         //
         // SubconstructDescriptor → SubstructNode（纯转发）。
@@ -1025,41 +953,7 @@ fn build_node_legacy(
         // SeekDescriptor → SeekNode（流定位）。
         // at 可为 int 常量或 FieldRef/ExprRef 表达式（与 StopIf condfunc 同模式）。
         // whence 是 int 0/1/2，编译期翻译为 Whence enum。
-        "SeekDescriptor" => {
-            return Ok(Node::Seek(build_seek_node(
-                py,
-                desc,
-                field_index,
-                expr_programs,
-            )?));
-        }
-        // PointerDescriptor → PointerNode（绝对偏移读写）。
-        // offset 可为 int 或 FieldRef/ExprRef（与 Seek at 同模式）。
-        // relativeOffset 是 bool。
-        // stream 参数非 None 时编译期拒绝（已知限制：换流不支持）。
-        // subcon 递归编译（沿用 field_index，与 BitwiseDescriptor 同模式；已知限制：
-        // subcon 不支持含表达式的子描述符）。
-        "PointerDescriptor" => {
-            return Ok(Node::Pointer(build_pointer_node(
-                py,
-                desc,
-                field_index,
-                expr_programs,
-                field_names,
-            )?));
-        }
-        // PrefixedDescriptor → PrefixedNode（长度前缀子流）。
-        // lengthfield + subcon 双重递归编译（与 PascalString 同模式）。
-        // includelength 是 bool。
-        "PrefixedDescriptor" => {
-            return Ok(Node::Prefixed(build_prefixed_node(
-                py,
-                desc,
-                field_index,
-                expr_programs,
-                field_names,
-            )?));
-        }
+        // BL-07c-2：Seek/Pointer/Prefixed 类名臂已删除（由 ConstructorId "streams.*" 分派）。
         // === Const / Default / Check ===
         // ConstDescriptor → ConstNode（常量校验 + 值匹配）。
         // value 是任意 Python 对象；subcon 由 Python 层在缺省时推断为 Bytes(len)。
@@ -1767,197 +1661,6 @@ fn build_padding_node(
     }
 }
 
-/// 从 `GreedyRangeDescriptor` 构建 `GreedyRangeNode`。
-///
-/// 编译路径：
-///
-/// 1. 从 desc 读取 subcon / discard。
-/// 2. 递归编译 subcon（沿用同一个 field_index 和 expr_programs 切片，
-///    与 BitwiseDescriptor / BytewiseDescriptor / ArrayDescriptor 同模式）。
-/// 3. 提取 discard 标志（默认 false）。
-///
-/// # 嵌套表达式（v0.1.1 起）
-///
-/// inner subcon 支持含表达式的子描述符（如 `GreedyRange(Bytes(m))`，递归收集）。
-fn build_greedy_range_node(
-    py: Python<'_>,
-    desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
-    field_names: &[String],
-) -> Result<GreedyRangeNode, ConstructError> {
-    // 1. 递归编译 subcon（沿用 field_index；与 BitwiseDescriptor 同模式）。
-    let subcon_desc = desc
-        .getattr("subcon")
-        .map_err(|e| ConstructError::Compilation {
-            message: format!(
-                "GreedyRangeDescriptor missing 'subcon' attribute: {} (field index {})",
-                e, field_index
-            ),
-        })?;
-    let inner_node = build_node_from_descriptor(
-        py,
-        &subcon_desc,
-        field_index,
-        expr_programs,
-        field_names,
-        false,
-    )?;
-
-    // 2. discard 标志（默认 false）。
-    let discard: bool = desc
-        .getattr("discard")
-        .and_then(|d| compile_bool(&d))
-        .unwrap_or(false);
-
-    Ok(GreedyRangeNode::new(inner_node, discard))
-}
-
-/// 从 `PrefixedArrayDescriptor` 构建 `PrefixedArrayNode`。
-///
-/// 编译路径：
-///
-/// 1. 从 desc 读取 countfield / subcon。
-/// 2. 递归编译 countfield：作为独立的 Node 子树（沿用同一个 field_index 和
-///    expr_programs 切片，与 BitwiseDescriptor / ArrayDescriptor 同模式）。
-/// 3. 递归编译 subcon（inner）：同上。
-/// 4. 组装为 `PrefixedArrayNode { countfield, inner }`。
-///
-/// # 嵌套表达式（v0.1.1 起）
-///
-/// countfield 与 inner subcon 均支持含表达式的子描述符（递归收集）；
-/// 同字段内同名参数不同表达式报 Compilation。
-fn build_prefixed_array_node(
-    py: Python<'_>,
-    desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
-    field_names: &[String],
-) -> Result<PrefixedArrayNode, ConstructError> {
-    // 1. 递归编译 countfield（沿用 field_index）。
-    let countfield_desc = desc
-        .getattr("countfield")
-        .map_err(|e| ConstructError::Compilation {
-            message: format!(
-                "PrefixedArrayDescriptor missing 'countfield' attribute: {} (field index {})",
-                e, field_index
-            ),
-        })?;
-    let countfield_node = build_node_from_descriptor(
-        py,
-        &countfield_desc,
-        field_index,
-        expr_programs,
-        field_names,
-        false,
-    )?;
-
-    // 2. 递归编译 subcon（沿用 field_index）。
-    let subcon_desc = desc
-        .getattr("subcon")
-        .map_err(|e| ConstructError::Compilation {
-            message: format!(
-                "PrefixedArrayDescriptor missing 'subcon' attribute: {} (field index {})",
-                e, field_index
-            ),
-        })?;
-    let inner_node = build_node_from_descriptor(
-        py,
-        &subcon_desc,
-        field_index,
-        expr_programs,
-        field_names,
-        false,
-    )?;
-
-    Ok(PrefixedArrayNode::new(countfield_node, inner_node))
-}
-
-/// 从 `StopIfDescriptor` 构建 `StopIfNode`。
-///
-/// 编译路径（参照 ComputedDescriptor 的 "func" 模式）：
-///
-/// 1. 从 desc 读取 `condfunc` 属性。
-/// 2. 分类：
-///    - Python `True` / `False`（或 int 1/0）→ [`StopIfCondition::Always`] / [`StopIfCondition::Never`]。
-///    - 其他（FieldRef/ExprRef 等）→ 从 `expr_programs[field_index]["cond"]` 取
-///      ExprOp 列表 → [`StopIfCondition::Expr`]。
-///
-/// # 嵌套表达式（v0.1.1 起）
-///
-/// StopIf 表达式从 `expr_programs[field_index]["cond"]` 取，任意嵌套位置
-/// （含包装型描述符的 inner 子描述符）均支持（递归收集）。
-fn build_stop_if_node(
-    py: Python<'_>,
-    desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
-) -> Result<StopIfNode, ConstructError> {
-    let cond_obj = desc
-        .getattr("condfunc")
-        .map_err(|e| ConstructError::Compilation {
-            message: format!(
-                "StopIfDescriptor missing 'condfunc' attribute: {} (field index {})",
-                e, field_index
-            ),
-        })?;
-
-    // 1. 尝试常量分类：True → Always，False → Never。
-    //    Python 的 True/False 在 extract::<bool>() 时与 1/0 等价；这里严格区分
-    //    bool 与 int 表达式：先用 is_true/is_none 检查 PyLong，避免把表达式误判为常量。
-    //    实际上 Python 侧 IndexDescriptor/StopIfDescriptor 的 condfunc 是 bool 时
-    //    一定是常量；FieldRef/ExprRef 不是 bool/int。
-    if let Ok(b) = compile_bool(&cond_obj) {
-        let cond = if b {
-            StopIfCondition::Always
-        } else {
-            StopIfCondition::Never
-        };
-        return Ok(StopIfNode::new(cond));
-    }
-
-    // 2. 表达式路径：从 expr_programs[field_index]["cond"] 取 ExprOp 列表。
-    //    与 ComputedDescriptor 的 "func" / ArrayDescriptor 的 "count" 同模式。
-    let field_exprs = expr_programs
-        .get(field_index)
-        .and_then(Option::as_ref)
-        .ok_or_else(|| ConstructError::Compilation {
-            message: format!(
-                "StopIf field has non-constant condfunc but no expression program was provided \
-                 (field index {})",
-                field_index
-            ),
-        })?;
-
-    let field_exprs_dict =
-        field_exprs
-            .bind(py)
-            .downcast::<PyDict>()
-            .map_err(|_| ConstructError::Compilation {
-                message: "StopIf expression program must be a dict".to_string(),
-            })?;
-
-    let ops_list = field_exprs_dict
-        .get_item("cond")
-        .map_err(|e| ConstructError::Compilation {
-            message: format!(
-                "failed to get 'cond' from StopIf expression programs: {} (field index {})",
-                e, field_index
-            ),
-        })?
-        .ok_or_else(|| ConstructError::Compilation {
-            message: format!(
-                "StopIf field has non-constant condfunc but 'cond' key missing in expression \
-                 program (field index {})",
-                field_index
-            ),
-        })?;
-
-    let ops = parse_expr_ops_from_py(&ops_list)?;
-    let program = ExprProgram::new(ops);
-    Ok(StopIfNode::new(StopIfCondition::Expr(program)))
-}
-
 // ---------------------------------------------------------------------------
 // Conditional：Descriptor → Node 编译辅助函数
 //
@@ -2355,163 +2058,6 @@ fn build_focused_seq_node(
     Ok(FocusedSeqNode::new(fields, focus_idx, has_expressions))
 }
 
-/// 从 `RepeatUntilDescriptor` 构建 `RepeatUntilNode`。
-///
-/// # 编译路径
-///
-/// 1. 从 desc 读取 terminator / subcon / discard
-/// 2. 递归编译 subcon（沿用 field_index，与 BitwiseDescriptor 同模式）
-/// 3. 从 `expr_programs[field_index]["terminator"]` 取 ExprOp 列表 → ExprProgram
-/// 4. 从 `expr_programs[field_index]["element_field_idx"]` 取 Element 字段索引
-/// 5. 从 `field_names[element_field_idx]` 取 Element 字段名（intern PyString）
-///
-/// 不接收 callable predicate；终止表达式编译在 Python 侧 `_compile_expr_tree`
-/// 完成（与其他表达式字段同模式）。
-fn build_repeat_until_node(
-    py: Python<'_>,
-    desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
-    field_names: &[String],
-) -> Result<RepeatUntilNode, ConstructError> {
-    // 1. 递归编译 subcon（沿用 field_index；与 BitwiseDescriptor 同模式）。
-    let subcon_desc = desc
-        .getattr("subcon")
-        .map_err(|e| ConstructError::Compilation {
-            message: format!(
-                "RepeatUntilDescriptor missing 'subcon' attribute: {} (field index {})",
-                e, field_index
-            ),
-        })?;
-    let inner_node = build_node_from_descriptor(
-        py,
-        &subcon_desc,
-        field_index,
-        expr_programs,
-        field_names,
-        false,
-    )?;
-
-    // 2. 从 expr_programs[field_index] 取终止表达式 + Element 字段索引。
-    //    Python 侧 _mixin._compile_expressions 通过 RepeatUntilDescriptor
-    //    .set_compiled_expr_params(ops, element_field_idx) 注入。
-    let field_exprs = expr_programs
-        .get(field_index)
-        .and_then(Option::as_ref)
-        .ok_or_else(|| ConstructError::Compilation {
-            message: format!(
-                "RepeatUntil field has no expression program (field index {}); \
-                 terminator expression is required",
-                field_index
-            ),
-        })?;
-    let field_exprs_dict =
-        field_exprs
-            .bind(py)
-            .downcast::<PyDict>()
-            .map_err(|_| ConstructError::Compilation {
-                message: "RepeatUntil expression program must be a dict".to_string(),
-            })?;
-
-    // 2a. 取终止表达式 ExprOp 列表（必填）。
-    let ops_obj = field_exprs_dict
-        .get_item("terminator")
-        .map_err(|e| ConstructError::Compilation {
-            message: format!(
-                "failed to get 'terminator' from RepeatUntil expression programs: {} (field index {})",
-                e, field_index
-            ),
-        })?
-        .ok_or_else(|| ConstructError::Compilation {
-            message: format!(
-                "RepeatUntil missing 'terminator' in expression programs (field index {})",
-                field_index
-            ),
-        })?;
-    let ops = parse_expr_ops_from_py(&ops_obj)?;
-    let terminator = ExprProgram::new(ops);
-
-    // 2b. 取 Element 字段索引（必填，编译期由 Python 侧从终止表达式引用的
-    // Element 字段推导）。
-    let element_field_idx_obj = field_exprs_dict
-        .get_item("element_field_idx")
-        .map_err(|e| ConstructError::Compilation {
-            message: format!(
-                "failed to get 'element_field_idx' from RepeatUntil expression programs: {} (field index {})",
-                e, field_index
-            ),
-        })?
-        .ok_or_else(|| ConstructError::Compilation {
-            message: format!(
-                "RepeatUntil missing 'element_field_idx' in expression programs (field index {})",
-                field_index
-            ),
-        })?;
-    let element_field_idx: usize = compile_int(&element_field_idx_obj)
-        .map(|v| v as usize)
-        .map_err(|_| ConstructError::Compilation {
-            message: format!(
-                "RepeatUntil 'element_field_idx' must be int (field index {})",
-                field_index
-            ),
-        })?;
-
-    // 2c. 取 Index 字段索引列表（可选，默认空 Vec）。终止表达式中引用的 Index 字段
-    // 索引（不含 element_field_idx），每次迭代同步为当前下标。
-    let index_field_indices: Vec<usize> = match field_exprs_dict
-        .get_item("index_field_indices")
-        .map_err(|e| ConstructError::Compilation {
-            message: format!(
-                "failed to get 'index_field_indices' from RepeatUntil expression programs: {} (field index {})",
-                e, field_index
-            ),
-        })? {
-        Some(obj) => {
-            if obj.is_none() {
-                Vec::new()
-            } else {
-                compile_vec(&obj, |it| exact_int(it).map(|v| v as usize)).map_err(|_| {
-                    ConstructError::Compilation {
-                        message: format!(
-                            "RepeatUntil 'index_field_indices' must be list of int (field index {})",
-                            field_index
-                        ),
-                    }
-                })?
-            }
-        }
-        None => Vec::new(),
-    };
-
-    // 3. 取 Element 字段名（intern PyString，set_field_at 的 key 参数）。
-    let element_field_name_str =
-        field_names
-            .get(element_field_idx)
-            .ok_or_else(|| ConstructError::Compilation {
-                message: format!(
-                    "RepeatUntil element_field_idx {} out of range (field_names len {})",
-                    element_field_idx,
-                    field_names.len()
-                ),
-            })?;
-    let element_field_name = crate::instance::intern_pystring(py, element_field_name_str);
-
-    // 4. discard 标志（默认 false）。
-    let discard: bool = desc
-        .getattr("discard")
-        .and_then(|d| compile_bool(&d))
-        .unwrap_or(false);
-
-    Ok(RepeatUntilNode::new(
-        inner_node,
-        terminator,
-        element_field_idx,
-        element_field_name,
-        index_field_indices,
-        discard,
-    ))
-}
-
 /// 从 `RebuildDescriptor` 构建 `RebuildNode`。
 ///
 /// 对应 Python construct `Rebuild(subcon, func)`（core.py L2975）。
@@ -2699,7 +2245,7 @@ fn build_adapter_callback_node(
 ///
 /// - Python int 常量 → `SeekOffset::Const` / `PointerOffset::Const`
 /// - FieldRef/ExprRef → 从 `expr_programs[field_index][param_name]` 取 ExprOp 列表
-fn build_seek_or_pointer_offset(
+pub(crate) fn build_seek_or_pointer_offset(
     py: Python<'_>,
     desc: &Bound<'_, PyAny>,
     param_name: &str,
@@ -2757,199 +2303,6 @@ fn build_seek_or_pointer_offset(
             Ok((None, Some(ExprProgram::new(ops))))
         }
     }
-}
-
-/// 从 `SeekDescriptor` 构建 [`SeekNode`]。
-///
-/// 编译路径（参照 StopIfDescriptor 的 "condfunc" 模式 + BytesDescriptor 的 length 模式）：
-/// 1. 从 desc 读取 `at`：
-///    - Python int 常量 → [`SeekOffset::Const`]
-///    - FieldRef/ExprRef → 从 `expr_programs[field_index]["at"]` 取 ExprOp 列表 →
-///      [`SeekOffset::Expr`]
-/// 2. 从 desc 读取 `whence`（int 0/1/2）→ [`Whence::from_python_int`]
-fn build_seek_node(
-    py: Python<'_>,
-    desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
-) -> Result<SeekNode, ConstructError> {
-    let (const_at, expr_at) =
-        build_seek_or_pointer_offset(py, desc, "at", field_index, expr_programs)?;
-    let at = match (const_at, expr_at) {
-        (Some(n), None) => SeekOffset::Const(n),
-        (None, Some(prog)) => SeekOffset::Expr(prog),
-        _ => {
-            return Err(ConstructError::Compilation {
-                message: format!(
-                    "SeekDescriptor 'at' resolution failed (field index {})",
-                    field_index
-                ),
-            });
-        }
-    };
-
-    // whence：默认 0（Start）。Python int → Whence enum。
-    let __v_whence_val = desc
-        .getattr("whence")
-        .map_err(|e| ConstructError::Compilation {
-            message: format!(
-                "SeekDescriptor missing 'whence' attribute: {} (field index {})",
-                e, field_index
-            ),
-        })?;
-    let whence_val: i64 =
-        compile_int(&__v_whence_val).map_err(|_| ConstructError::Compilation {
-            message: format!(
-                "SeekDescriptor 'whence' attribute must be int 0/1/2 (field index {})",
-                field_index
-            ),
-        })?;
-    let whence = Whence::from_python_int(whence_val)?;
-
-    Ok(SeekNode::new(at, whence))
-}
-
-/// 从 `PointerDescriptor` 构建 [`PointerNode`]`。
-///
-/// 编译路径（参照 PascalStringDescriptor lengthfield 递归 + StopIf condfunc 表达式）：
-/// 1. 从 desc 读取 `offset`：常量 → Const；表达式 → 从 expr_programs[field_index]["offset"] 取
-/// 2. 从 desc 读取 `relativeOffset`（bool，默认 False）
-/// 3. 递归编译 `subcon`（沿用 field_index，与 BitwiseDescriptor 同模式；嵌套表达式递归收集）
-/// 4. 校验 `stream` 属性为 None（非 None 编译期拒绝，文档化已知限制）
-fn build_pointer_node(
-    py: Python<'_>,
-    desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
-    field_names: &[String],
-) -> Result<PointerNode, ConstructError> {
-    // 1. offset（常量或表达式）
-    let (const_off, expr_off) =
-        build_seek_or_pointer_offset(py, desc, "offset", field_index, expr_programs)?;
-    let offset = match (const_off, expr_off) {
-        (Some(n), None) => PointerOffset::Const(n),
-        (None, Some(prog)) => PointerOffset::Expr(prog),
-        _ => {
-            return Err(ConstructError::Compilation {
-                message: format!(
-                    "PointerDescriptor 'offset' resolution failed (field index {})",
-                    field_index
-                ),
-            });
-        }
-    };
-
-    // 2. relativeOffset（bool，默认 False）
-    let relative: bool = match desc.getattr("relativeOffset") {
-        Ok(v) => compile_bool(&v).map_err(|_| ConstructError::Compilation {
-            message: format!(
-                "PointerDescriptor 'relativeOffset' attribute must be bool (field index {})",
-                field_index
-            ),
-        })?,
-        Err(_) => false,
-    };
-
-    // 3. 递归编译 subcon（沿用 field_index，与 BitwiseDescriptor 同模式）。
-    let subcon_desc = desc
-        .getattr("subcon")
-        .map_err(|e| ConstructError::Compilation {
-            message: format!(
-                "PointerDescriptor missing 'subcon' attribute: {} (field index {})",
-                e, field_index
-            ),
-        })?;
-    let subcon_node = build_node_from_descriptor(
-        py,
-        &subcon_desc,
-        field_index,
-        expr_programs,
-        field_names,
-        false,
-    )?;
-
-    // 4. 校验 stream 参数为 None（换流不支持，已知限制）
-    //    若 Python 描述符没有 stream 属性，跳过校验（兼容旧版）。
-    if let Ok(stream_attr) = desc.getattr("stream") {
-        if !stream_attr.is_none() {
-            return Err(ConstructError::Compilation {
-                message: format!(
-                    "PointerDescriptor 'stream' parameter (stream switching) is not supported \
-                     in neoconstruct (field index {}). Use the default stream (stream=None).",
-                    field_index
-                ),
-            });
-        }
-    }
-
-    Ok(PointerNode::new(offset, relative, subcon_node))
-}
-
-/// 从 `PrefixedDescriptor` 构建 [`PrefixedNode`]`。
-///
-/// 编译路径（参照 PascalStringDescriptor，双重子描述符递归）：
-/// 1. 递归编译 `lengthfield`（沿用 field_index，与 PascalString 同模式）
-/// 2. 递归编译 `subcon`（同上）
-/// 3. 读取 `includelength`（bool，默认 False）
-fn build_prefixed_node(
-    py: Python<'_>,
-    desc: &Bound<'_, PyAny>,
-    field_index: usize,
-    expr_programs: &[Option<Py<PyAny>>],
-    field_names: &[String],
-) -> Result<PrefixedNode, ConstructError> {
-    // 1. 递归编译 lengthfield（沿用 field_index）。
-    let lengthfield_desc =
-        desc.getattr("lengthfield")
-            .map_err(|e| ConstructError::Compilation {
-                message: format!(
-                    "PrefixedDescriptor missing 'lengthfield' attribute: {} (field index {})",
-                    e, field_index
-                ),
-            })?;
-    let lengthfield_node = build_node_from_descriptor(
-        py,
-        &lengthfield_desc,
-        field_index,
-        expr_programs,
-        field_names,
-        false,
-    )?;
-
-    // 2. 递归编译 subcon（同上）。
-    let subcon_desc = desc
-        .getattr("subcon")
-        .map_err(|e| ConstructError::Compilation {
-            message: format!(
-                "PrefixedDescriptor missing 'subcon' attribute: {} (field index {})",
-                e, field_index
-            ),
-        })?;
-    let subcon_node = build_node_from_descriptor(
-        py,
-        &subcon_desc,
-        field_index,
-        expr_programs,
-        field_names,
-        false,
-    )?;
-
-    // 3. includelength（bool，默认 False）。
-    let includelength: bool = match desc.getattr("includelength") {
-        Ok(v) => compile_bool(&v).map_err(|_| ConstructError::Compilation {
-            message: format!(
-                "PrefixedDescriptor 'includelength' attribute must be bool (field index {})",
-                field_index
-            ),
-        })?,
-        Err(_) => false,
-    };
-
-    Ok(PrefixedNode::new(
-        lengthfield_node,
-        subcon_node,
-        includelength,
-    ))
 }
 
 /// 将 Python 侧的 ExprOp 元组列表解析为 `Vec<ExprOp>`。

@@ -375,9 +375,250 @@ const PASCAL_STRING: ConstructorEntry = entry(
     super::family_c1::build_pascal_string,
 );
 
+// ---------------------------------------------------------------------------
+// BL-07c-2：arrays 其余族
+// ---------------------------------------------------------------------------
+
+/// `arrays.element`：无参数。
+const ELEMENT: ConstructorEntry = no_params(
+    "arrays.element",
+    Family::Arrays,
+    super::family_c2::build_element,
+);
+
+/// `arrays.greedy_range`：subcon 子槽位 + discard（静态可选）。
+const GREEDY_RANGE: ConstructorEntry = entry(
+    "arrays.greedy_range",
+    Family::Arrays,
+    &[
+        ParamSpec {
+            name: "subcon",
+            kind: ParamKind::Child,
+            required: true,
+        },
+        ParamSpec {
+            name: "discard",
+            kind: ParamKind::Static,
+            required: false,
+        },
+    ],
+    &[],
+    &[ChildSlotSpec {
+        attr: "subcon",
+        shape: ChildShape::Single,
+    }],
+    super::family_c2::build_greedy_range,
+);
+
+/// `arrays.index`：无参数（循环虚拟槽位由宿主 RepeatUntil 声明）。
+const INDEX: ConstructorEntry = no_params(
+    "arrays.index",
+    Family::Arrays,
+    super::family_c2::build_index,
+);
+
+/// `arrays.prefixed_array`：countfield + subcon 双子槽位。
+const PREFIXED_ARRAY: ConstructorEntry = entry(
+    "arrays.prefixed_array",
+    Family::Arrays,
+    &[
+        ParamSpec {
+            name: "countfield",
+            kind: ParamKind::Child,
+            required: true,
+        },
+        ParamSpec {
+            name: "subcon",
+            kind: ParamKind::Child,
+            required: true,
+        },
+    ],
+    &[],
+    &[
+        ChildSlotSpec {
+            attr: "countfield",
+            shape: ChildShape::Single,
+        },
+        ChildSlotSpec {
+            attr: "subcon",
+            shape: ChildShape::Single,
+        },
+    ],
+    super::family_c2::build_prefixed_array,
+);
+
+/// `arrays.repeat_until`：subcon 子槽位 + terminator 站点（精确 int 也编为 Const 程序）+ discard；
+/// `loop_slots = [Index, Element]`（仅声明，BL-08 消费）。
+const REPEAT_UNTIL: ConstructorEntry = entry_with_loop(
+    "arrays.repeat_until",
+    Family::Arrays,
+    &[
+        ParamSpec {
+            name: "terminator",
+            kind: ParamKind::StaticOrExprSite {
+                int_literal_is_expr: true,
+            },
+            required: true,
+        },
+        ParamSpec {
+            name: "subcon",
+            kind: ParamKind::Child,
+            required: true,
+        },
+        ParamSpec {
+            name: "discard",
+            kind: ParamKind::Static,
+            required: false,
+        },
+    ],
+    &[ExprSiteSpec {
+        site_id: "terminator",
+        param: "terminator",
+        expected_type: ExprTypeRef::Bool,
+    }],
+    &[ChildSlotSpec {
+        attr: "subcon",
+        shape: ChildShape::Single,
+    }],
+    &[LoopSlot::Index, LoopSlot::Element],
+    super::family_c2::build_repeat_until,
+);
+
+/// `arrays.stop_if`：condfunc（bool 常量静态；否则站点 cond，精确 int 也编为 Const 程序）。
+const STOP_IF: ConstructorEntry = entry(
+    "arrays.stop_if",
+    Family::Arrays,
+    &[ParamSpec {
+        name: "condfunc",
+        kind: ParamKind::StaticOrExprSite {
+            int_literal_is_expr: true,
+        },
+        required: true,
+    }],
+    &[ExprSiteSpec {
+        site_id: "cond",
+        param: "condfunc",
+        expected_type: ExprTypeRef::Bool,
+    }],
+    &[],
+    super::family_c2::build_stop_if,
+);
+
+// ---------------------------------------------------------------------------
+// BL-07c-2：streams 族
+// ---------------------------------------------------------------------------
+
+/// `streams.pointer`：offset（静态或站点）+ relativeOffset + subcon 子槽位 + stream（静态，须 None）。
+const POINTER: ConstructorEntry = entry(
+    "streams.pointer",
+    Family::Streams,
+    &[
+        ParamSpec {
+            name: "offset",
+            kind: ParamKind::StaticOrExprSite {
+                int_literal_is_expr: false,
+            },
+            required: true,
+        },
+        ParamSpec {
+            name: "subcon",
+            kind: ParamKind::Child,
+            required: true,
+        },
+        ParamSpec {
+            name: "relativeOffset",
+            kind: ParamKind::Static,
+            required: false,
+        },
+        ParamSpec {
+            name: "stream",
+            kind: ParamKind::Static,
+            required: false,
+        },
+    ],
+    &[ExprSiteSpec {
+        site_id: "offset",
+        param: "offset",
+        expected_type: ExprTypeRef::Int,
+    }],
+    &[ChildSlotSpec {
+        attr: "subcon",
+        shape: ChildShape::Single,
+    }],
+    super::family_c2::build_pointer,
+);
+
+/// `streams.prefixed`：lengthfield + subcon 双子槽位 + includelength（静态可选）。
+const PREFIXED: ConstructorEntry = entry(
+    "streams.prefixed",
+    Family::Streams,
+    &[
+        ParamSpec {
+            name: "lengthfield",
+            kind: ParamKind::Child,
+            required: true,
+        },
+        ParamSpec {
+            name: "subcon",
+            kind: ParamKind::Child,
+            required: true,
+        },
+        ParamSpec {
+            name: "includelength",
+            kind: ParamKind::Static,
+            required: false,
+        },
+    ],
+    &[],
+    &[
+        ChildSlotSpec {
+            attr: "lengthfield",
+            shape: ChildShape::Single,
+        },
+        ChildSlotSpec {
+            attr: "subcon",
+            shape: ChildShape::Single,
+        },
+    ],
+    super::family_c2::build_prefixed,
+);
+
+/// `streams.seek`：at（静态或站点）+ whence（静态）。
+const SEEK: ConstructorEntry = entry(
+    "streams.seek",
+    Family::Streams,
+    &[
+        ParamSpec {
+            name: "at",
+            kind: ParamKind::StaticOrExprSite {
+                int_literal_is_expr: false,
+            },
+            required: true,
+        },
+        ParamSpec {
+            name: "whence",
+            kind: ParamKind::Static,
+            required: true,
+        },
+    ],
+    &[ExprSiteSpec {
+        site_id: "at",
+        param: "at",
+        expected_type: ExprTypeRef::Int,
+    }],
+    &[],
+    super::family_c2::build_seek,
+);
+
 /// 全量注册表（**必须**按 `ConstructorId.as_str()` 字典序排列，`lookup` 依赖此不变量）。
 pub static REGISTRY: &[ConstructorEntry] = &[
     ARRAY,
+    ELEMENT,
+    GREEDY_RANGE,
+    INDEX,
+    PREFIXED_ARRAY,
+    REPEAT_UNTIL,
+    STOP_IF,
     BITS_INTEGER,
     BYTES,
     BYTES_INTEGER,
@@ -385,6 +626,9 @@ pub static REGISTRY: &[ConstructorEntry] = &[
     GREEDY_BYTES,
     VARINT,
     ZIGZAG,
+    POINTER,
+    PREFIXED,
+    SEEK,
     CSTRING,
     GREEDY_STRING,
     NULL_STRIPPED,
@@ -814,13 +1058,13 @@ mod tests {
         );
         // 生产 lookup/all 不受影响。
         assert!(lookup("wrappers.custom").is_none());
-        assert_eq!(all().len(), 14);
+        assert_eq!(all().len(), 23);
         // lookup_with / all_with 看见 overlay；同 ID 覆盖以 overlay 为准。
         assert!(lookup_with(Some(&overlay), "wrappers.custom").is_some());
         assert!(lookup_with(Some(&overlay), "primitive.bytes").is_some());
         assert!(lookup_with(None, "wrappers.custom").is_none());
         let all_o = all_with(Some(&overlay));
-        assert_eq!(all_o.len(), 15);
+        assert_eq!(all_o.len(), 24);
         check_entries(all_o).expect("overlay entries consistent");
         overlay.insert(
             "primitive.bytes",
@@ -921,8 +1165,15 @@ mod tests {
         assert_eq!(LoopSlot::Index.as_str(), "index");
         assert_eq!(LoopSlot::Element.as_str(), "element");
         assert_eq!(ExprTypeRef::Object.as_str(), "object");
-        // 生产条目 loop_slots 均为空（RepeatUntil 07c-2 迁移时声明 [Index, Element]）。
-        assert!(all().iter().all(|e| e.spec.loop_slots.is_empty()));
+        // 07c-2：RepeatUntil 声明 [Index, Element]；其余为空。
+        assert_eq!(
+            lookup("arrays.repeat_until").unwrap().spec.loop_slots,
+            &[LoopSlot::Index, LoopSlot::Element]
+        );
+        assert!(all()
+            .iter()
+            .filter(|e| e.spec.id.as_str() != "arrays.repeat_until")
+            .all(|e| e.spec.loop_slots.is_empty()));
     }
 
     /// 07b：生产条目 builder 必须全部为 `Some`（07a 占位出口已翻转）。

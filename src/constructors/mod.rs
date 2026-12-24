@@ -10,6 +10,7 @@
 #![allow(clippy::missing_const_for_thread_local)]
 
 pub mod family_c1;
+pub mod family_c2;
 pub mod pilot;
 pub mod registry;
 pub mod spec;

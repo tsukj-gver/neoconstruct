@@ -32,14 +32,25 @@ SHADOW_NAME_TO_ID = {
     "PascalStringDescriptor": "strings.pascal_string",  # 07c-1
     "NullTerminatedDescriptor": "strings.null_terminated",  # 07c-1
     "NullStrippedDescriptor": "strings.null_stripped",  # 07c-1
+    "GreedyRangeDescriptor": "arrays.greedy_range",  # 07c-2
+    "PrefixedArrayDescriptor": "arrays.prefixed_array",  # 07c-2
+    "IndexDescriptor": "arrays.index",  # 07c-2
+    "ElementDescriptor": "arrays.element",  # 07c-2
+    "RepeatUntilDescriptor": "arrays.repeat_until",  # 07c-2
+    "StopIfDescriptor": "arrays.stop_if",  # 07c-2
+    "SeekDescriptor": "streams.seek",  # 07c-2
+    "PointerDescriptor": "streams.pointer",  # 07c-2
+    "PrefixedDescriptor": "streams.prefixed",  # 07c-2
 }
 
 # BL-07a 已声明 ID 的公开描述符类（按名排序）。
 DECLARED = [
     "ArrayDescriptor", "BitsIntegerDescriptor", "BytesDescriptor", "BytesIntegerDescriptor",
-    "CStringDescriptor", "FormatFieldDescriptor", "GreedyBytesDescriptor", "GreedyStringDescriptor",
-    "NullStrippedDescriptor", "NullTerminatedDescriptor", "PaddedStringDescriptor",
-    "PascalStringDescriptor", "VarIntDescriptor", "ZigZagDescriptor",
+    "CStringDescriptor", "ElementDescriptor", "FormatFieldDescriptor", "GreedyBytesDescriptor",
+    "GreedyRangeDescriptor", "GreedyStringDescriptor", "IndexDescriptor", "NullStrippedDescriptor",
+    "NullTerminatedDescriptor", "PaddedStringDescriptor", "PascalStringDescriptor", "PointerDescriptor",
+    "PrefixedArrayDescriptor", "PrefixedDescriptor", "RepeatUntilDescriptor", "SeekDescriptor",
+    "StopIfDescriptor", "VarIntDescriptor", "ZigZagDescriptor",
 ]
 
 
@@ -59,6 +70,8 @@ def test_constructor_ids_sorted_unique_and_match_registry():
         "primitive.bits_integer", "primitive.bytes_integer", "primitive.greedy_bytes", "primitive.varint",
         "primitive.zigzag", "strings.cstring", "strings.greedy_string", "strings.null_stripped",
         "strings.null_terminated", "strings.padded_string", "strings.pascal_string",
+        "arrays.element", "arrays.greedy_range", "arrays.index", "arrays.prefixed_array", "arrays.repeat_until",
+        "arrays.stop_if", "streams.pointer", "streams.prefixed", "streams.seek",
     }
     for i in ids:
         assert i.count(".") == 1 and i.split(".")[0] in {
@@ -82,7 +95,9 @@ def test_spec_view_schema_is_fixed_shape():
         view = C.spec_of(_cls_by_id(cid))
         C.validate_view(view)
         assert view.id == cid and view.id.startswith(view.family + ".")
-        assert len(view.params) >= 1 or cid in ("primitive.greedy_bytes", "primitive.varint", "primitive.zigzag")
+        assert len(view.params) >= 1 or cid in (
+            "primitive.greedy_bytes", "primitive.varint", "primitive.zigzag", "arrays.element", "arrays.index",
+        )
         names = [p[0] for p in view.params]
         assert len(names) == len(set(names))
         for site_id, param, _ in view.expr_sites:
@@ -141,7 +156,7 @@ def test_id_is_class_level_and_factory_results_resolve():
     assert C.spec_of(type(neoconstruct.Bytes(2))).id == "primitive.bytes"
     # 未迁移 / 非描述符类 → LookupError。
     with pytest.raises(LookupError):
-        C.spec_of(type(neoconstruct.GreedyRange(neoconstruct.Byte)))
+        C.spec_of(type(neoconstruct.Aligned(4, neoconstruct.Byte)))
     with pytest.raises(LookupError):
         C.spec_of(int)
 
@@ -165,8 +180,8 @@ def test_zero_behavior_change_compile_parse_build_pilot():
 def test_unmigrated_public_descriptor_classes_snapshot():
     """BL-07a 覆盖边界（如实）：未声明 ID 的公开描述符类快照。07b/07c 迁移时必须同步更新。"""
     unmigrated = [n for n, cls in _public_descriptor_classes() if not hasattr(cls, "__constructor_id__")]
-    assert len(unmigrated) == 43, unmigrated
-    assert "GreedyRangeDescriptor" in unmigrated and "SwitchDescriptor" in unmigrated
+    assert len(unmigrated) == 34, unmigrated
+    assert "AlignedDescriptor" in unmigrated and "SwitchDescriptor" in unmigrated
 
 
 # ---------------------------------------------------------------------------
@@ -178,7 +193,10 @@ def test_loop_slots_in_view_and_only_arrays():
     for cid in C.constructor_ids():
         view = C.spec_of(_cls_by_id(cid))
         C.validate_view(view)
-        assert view.loop_slots == ()  # 07a 无 RepeatUntil 条目
+        if cid == "arrays.repeat_until":
+            assert view.loop_slots == ("index", "element")  # BL-07 v4：仅声明，BL-08 消费
+        else:
+            assert view.loop_slots == ()
     with pytest.raises(AssertionError):
         C.validate_view(C.SpecView("primitive.t", "primitive", (), (), (), ("index",)))
     with pytest.raises(AssertionError):
@@ -241,7 +259,7 @@ def test_instance_attribute_cannot_override_class_id():
 def test_no_builder_placeholder_set_is_explicit():
     """Rust 单测 no_builder_is_only_an_07a_placeholder 守护：07b 切分派时必须翻转。"""
     # Python 侧只能观察 ID 集合；占位集合在 Rust 测试中显式列出。
-    assert len(C.constructor_ids()) == 14
+    assert len(C.constructor_ids()) == 23
 
 
 # ---------------------------------------------------------------------------
@@ -552,3 +570,102 @@ def test_07c1_renamed_subclassed_strings_dispatch_by_id():
         @dataclass
         class Q(StructMixin):
             x: Any = field(type("NullStrippedDescriptor", (), {"__init__": lambda s: None})())
+
+
+# ---------------------------------------------------------------------------
+# BL-07c-2：arrays 其余族 + streams 族
+# ---------------------------------------------------------------------------
+
+
+def test_07c2_specs_declare_params_sites_children_loop_slots():
+    ru = C.spec_of(_cls_by_id("arrays.repeat_until"))
+    assert ru.params[0] == ("terminator", "static_or_expr_site", True, True)  # 精确 int 也编 Const 程序
+    assert ru.params[1] == ("subcon", "child", True, False) and ru.params[2] == ("discard", "static", False, False)
+    assert ru.expr_sites == (("terminator", "terminator", "bool"),) and ru.children == (("subcon", "single"),)
+    assert ru.loop_slots == ("index", "element")
+    si = C.spec_of(_cls_by_id("arrays.stop_if"))
+    assert si.params == (("condfunc", "static_or_expr_site", True, True),) and si.expr_sites == (("cond", "condfunc", "bool"),)
+    pa = C.spec_of(_cls_by_id("arrays.prefixed_array"))
+    assert [p[:2] for p in pa.params] == [("countfield", "child"), ("subcon", "child")]
+    assert pa.children == (("countfield", "single"), ("subcon", "single"))
+    for cid in ("streams.seek", "streams.pointer"):
+        v = C.spec_of(_cls_by_id(cid))
+        assert v.params[0][1] == "static_or_expr_site" and v.params[0][3] is False
+        assert v.expr_sites[0][1] == v.params[0][0]
+    pt = C.spec_of(_cls_by_id("streams.pointer"))
+    assert pt.children == (("subcon", "single"),) and [p[0] for p in pt.params] == ["offset", "subcon", "relativeOffset", "stream"]
+    pf = C.spec_of(_cls_by_id("streams.prefixed"))
+    assert pf.children == (("lengthfield", "single"), ("subcon", "single")) and pf.params[2][:2] == ("includelength", "static")
+
+
+def test_07c2_arrays_and_streams_roundtrip_and_legacy_quirks():
+    from dataclasses import dataclass
+    from typing import Any
+
+    from neoconstruct import Byte, Bytes, GreedyRange, Int8ub, Prefixed, PrefixedArray, Pointer, Seek, StructMixin, field
+
+    @dataclass
+    class A(StructMixin):
+        n: int = field(Int8ub)
+        pa: Any = field(PrefixedArray(Int8ub, Byte))
+        pf: Any = field(Prefixed(Int8ub, Bytes(2)))
+        gr: Any = field(GreedyRange(Byte))  # 读到流结束（须放最后）
+
+    data = bytes([1, 2, 3, 4, 2, 0xAA, 0xBB, 5, 6])
+    pkt = A.parse(data)
+    assert pkt.n == 1 and pkt.pa == [3, 4] and pkt.pf == b"\xaa\xbb" and pkt.gr == [5, 6]
+    assert pkt.build() == data
+
+    @dataclass
+    class S(StructMixin):
+        a: int = field(Int8ub)
+        p: Any = field(Pointer(2, Byte))
+        k: Any = field(Seek(4))
+        t: int = field(Int8ub)
+
+    # Pointer 绝对偏移 2 读一字节；Seek(4) 默认绝对定位（whence=0）到第 4 字节。
+    sdata = bytes([0, 0, 0x7F, 0x55, 0x66])
+    sp = S.parse(sdata)
+    assert sp.p == 0x7F and sp.t == 0x66
+    # build 既有怪癖（与 43ac8f6 一致）：Pointer 写回偏移处，Seek 跳过的字节保持 0。
+    assert sp.build() == bytes([0, 0, 0x7F, 0x00, 0x66])
+
+
+def test_07c2_repeat_until_loop_slots_declared_but_behavior_unchanged():
+    """`loop_slots=[Index, Element]` 仅声明：循环/终止表达式/Element 写入行为不变（BL-08 前无 GetLoop）。"""
+    from dataclasses import dataclass
+
+    from neoconstruct import Element, Int16ub, RepeatUntil, StructMixin, field, rfield
+
+    @dataclass
+    class P(StructMixin):
+        e: int = rfield(Element())
+        payload: list = field(RepeatUntil(e > 300, Int16ub))
+
+    data = bytes([0, 1, 0, 2, 1, 0x2D])  # 1, 2, 301 → 终止
+    pkt = P.parse(data)
+    assert pkt.payload == [1, 2, 301] and pkt.build() == data
+    assert C.spec_of(_cls_by_id("arrays.repeat_until")).loop_slots == ("index", "element")
+
+
+def test_07c2_pointer_stream_and_missing_subcon_error_texts_locked():
+    from dataclasses import dataclass
+    from typing import Any
+
+    from neoconstruct import Byte, CompilationError, Pointer, StructMixin, field
+    from neoconstruct._descriptors import PrefixedDescriptor
+
+    with pytest.raises(CompilationError, match="PointerDescriptor 'stream' parameter \\(stream switching\\) is not supported"):
+
+        @dataclass
+        class Bad(StructMixin):
+            p: Any = field(Pointer(0, Byte, stream=object()))
+
+    class NoSub(PrefixedDescriptor):
+        def __init__(self):  # 跳过父类 __init__：无 subcon 属性
+            pass
+
+    with pytest.raises(CompilationError, match="PrefixedDescriptor missing 'lengthfield' attribute:"):
+        @dataclass
+        class Bad2(StructMixin):
+            p: Any = field(NoSub())

@@ -3044,7 +3044,7 @@ fn compile_bits_swapped_end_to_end_round_trip() {
 fn make_greedy_range_descriptor(py: Python<'_>, subcon: Py<PyAny>, discard: bool) -> Py<PyAny> {
     let globals = PyDict::new_bound(py);
     let code = concat!(
-            "class GreedyRangeDescriptor:\n",
+            "class GreedyRangeDescriptor:\n", "    __constructor_id__ = \'arrays.greedy_range\'\n",
             "    __slots__ = ('subcon', 'discard')\n",
             "    def __init__(self, subcon, discard):\n",
             "        self.subcon = subcon\n",
