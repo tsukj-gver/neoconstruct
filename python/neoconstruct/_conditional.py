@@ -2,7 +2,7 @@
 """Conditional 构造器（If / IfThenElse / Switch / Select / FocusedSeq）。
 
 本模块提供 5 个 Conditional 构造器的 Python 用户面 + Descriptor 类。
-Rust 侧通过 type name 识别 Descriptor，构建对应的 Node。
+Rust 侧按 Descriptor 的构造器 ID 经注册表分派并构建对应 Node。
 
 **If macro**：Python macro（不新增 Rust Node），等价 IfThenElse(cond, sub, Pass)。
 
@@ -19,7 +19,7 @@ Select / Peek 不吞 ExplicitError，直接传播。
 
 from ._descriptors import Pass, Renamed
 from ._errors import CompilationError
-from ._mixin import _FieldDescriptor, _ExprRef
+from ._expr import _FieldDescriptor, _ExprRef
 from ._normalize import Mismatch, to_mapping
 
 

@@ -221,8 +221,10 @@ def test_every_exported_name_resolves():
 # 显式 allowlist：允许出现在包命名空间、但不属于 ``__all__`` 的公共名。
 # - ``lib``：parity 子包 ``neoconstruct.lib``（Hex/HexDump 显示类，Rust 按名导入
 #   ``neoconstruct.lib.hex``；55a75ef），首次 Hex 导入后作为模块属性出现，不是 API 导出。
+# - ``constructors``：构造器族包骨架；import 其 ``_params`` 时 Python 会挂载该子包，
+#   它不是顶层 ``__all__`` 导出。
 # 任何其它公共名（含未来新增的公共模块）都必须失败：新增导出请走文件头的维护流程。
-ALLOWED_PUBLIC_SUBPACKAGES = {"lib"}
+ALLOWED_PUBLIC_SUBPACKAGES = {"lib", "constructors"}
 
 
 def _public_names():
@@ -245,14 +247,17 @@ def test_dir_public_names_equal_all():
 
 
 def test_allowlist_entries_are_known_subpackages_only():
-    """自检：allowlist 只含 ``lib``（compat 子包，不在 __all__）；其它公共模块名不在其中。"""
+    """自检：allowlist 只含已知子包（compat/lib 与 constructors），均不在 __all__。"""
     import types
 
-    assert ALLOWED_PUBLIC_SUBPACKAGES == {"lib"}
+    assert ALLOWED_PUBLIC_SUBPACKAGES == {"lib", "constructors"}
     assert "lib" not in neoconstruct.__all__
+    assert "constructors" not in neoconstruct.__all__
     # 若 lib 已被导入（Hex 用例先跑时），它必须是 module；未导入时也不得到处出现非模块同名属性。
     lib = getattr(neoconstruct, "lib", None)
     assert lib is None or isinstance(lib, types.ModuleType)
+    constructors = getattr(neoconstruct, "constructors", None)
+    assert constructors is None or isinstance(constructors, types.ModuleType)
 
 
 def test_all_matches_expected_snapshot():

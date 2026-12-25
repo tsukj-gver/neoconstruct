@@ -286,3 +286,35 @@ def test_conditional_imports_pass_and_renamed_unconditionally_at_top_level():
     assert {"Pass", "Renamed"} <= top_level_names, (
         "_conditional 必须在模块顶层无条件从 _descriptors 导入 Pass、Renamed"
     )
+
+
+def test_conditional_expression_types_come_from_expr_not_mixin():
+    """表达式类型归 _expr 所有；_conditional 不再依赖 _mixin 模块。"""
+    source = Path(_conditional.__file__).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    top_level_expr = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            assert node.module != "_mixin", (
+                "_conditional 不得从 _mixin 导入表达式类型"
+            )
+        if isinstance(node, ast.ImportFrom) and node.module == "_expr":
+            if node in tree.body:
+                top_level_expr.update(alias.name for alias in node.names)
+    assert {"_FieldDescriptor", "_ExprRef"} <= top_level_expr, (
+        "_conditional 必须从 _expr 顶层导入 _FieldDescriptor/_ExprRef"
+    )
+
+
+def test_descriptors_do_not_import_mixin_for_expression_detection():
+    """_descriptors 的表达式识别经 _params/_expr，不依赖 _mixin 模块。"""
+    source = Path(_descriptors.__file__).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            assert node.module != "_mixin", (
+                "_descriptors 不得从 _mixin 导入表达式识别"
+            )
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                assert alias.name != "neoconstruct._mixin"
