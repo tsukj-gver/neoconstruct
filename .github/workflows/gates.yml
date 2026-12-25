@@ -1,8 +1,10 @@
 name: P0 regression gates
 
-# Named gates that must block merges: (1) the static L5/L6/L7 boundary gate
-# (DEC-18 / AC-ARCH-11 / FR-IFC, scripts/check_boundary.py) and (2) the P0
-# regressions (DEC-17 / QA-03 / AC-ARCH-03): GC weakref class reclamation,
+# Named gates that must block merges: (1) the static boundary gate
+# (DEC-18 / AC-ARCH-11 / FR-IFC, scripts/check_boundary.py) covering the
+# value/callback gates, constructor ownership, dispatch rules, and the
+# CompiledSchema owner constructor, and (2) the P0 regressions
+# (DEC-17 / QA-03 / AC-ARCH-03): GC weakref class reclamation,
 # declaration protocol validation, EnumInteger single-source identity, and
 # constant integer parameter handling.
 #
@@ -37,7 +39,7 @@ concurrency:
 
 jobs:
   boundary-gate:
-    name: Static boundary gate (R-a/R-b/R-c)
+    name: Static boundary gate (R-a through R-g)
     # Stdlib-only script; no build, no Rust toolchain needed.
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -48,7 +50,7 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Check L5/L6/L7 boundary rules
+      - name: Check boundary, ownership, dispatch, and construction rules
         run: python scripts/check_boundary.py
 
   p0-regression-gates:
