@@ -102,7 +102,7 @@ neoconstruct 的 Rust 内核在每次 `parse`/`build` 中创建、读写和丢�
 | FR-OWN-04 | 若实现 `EvalView`：它必须是只读、借用当前调用栈临时值的瞬时 overlay，不得存入计划/节点/Context/缓存或 Python 对象，不得逃逸本次求值；正确性不得依赖它，必须保留 owned 写入回退。 | 可选优化不能削弱安全性 | 中 | 借用/生命周期审查；无 overlay 回退测试 |
 | FR-OWN-05 | Rust→Python 强引用不得与 Python 属性边组成 GC 不可见环：执行计划必须不持有用户类强引用；类→句柄强、句柄→类弱或由入口传入类令牌；嵌套引用经 `SchemaResolver` 弱解析/缓存；无法拆环的 pyclass 必须实现 `__traverse__`/`__clear__`，且不得随意清空共享不可变计划。 | PyO3 pyclass 默认不被 GC 跟踪；环导致类/schema 泄漏 | 高 | `weakref` + `gc.collect()` 生命周期测试；GC 边/缓存审查；多持有者测试 |
 | FR-OWN-06 | 执行入口必须使用不可变计划（目标共享用 `Arc<ExecutionPlan>`）；`CompiledSchema` 句柄必须绑定计划并安全关联类；计划发布后不可变；缓存不得成为新的强根或改变执行语义；嵌套类型通过 `SchemaResolver` 解析。 | 可重复执行/并发共享/GC | 高 | 句柄/解析器测试；计划只读审查；嵌套/类型引用解析测试 |
-| FR-OWN-07 | FFI 入口必须限于：`compile_schema`、`CompiledSchema._parse_raw(data)`、`_build_raw(obj)`、`_init_defaults()`（及版本/调试辅助）；公共 `parse`/`build` 只调用扩展入口一次；输入借用仅限调用，返回值 owned；编译不调用用户回调、不解析字节。 | 清晰边界与可审查的数据所有权 | 高 | 入口审查；借用/返回所有权审查；调用路径测试 |
+| FR-OWN-07 | FFI 入口必须限于：`compile_schema`、`CompiledSchema._parse_raw(data, cls=None)`、`_build_raw(obj, cls=None)`、`_init_defaults()`（及版本/调试辅助）；公共 `parse`/`build` 只调用扩展入口一次；`cls` 为可选调用期强保活/令牌；输入借用仅限调用，返回值 owned；编译不调用用户回调、不解析字节。 | 清晰边界与可审查的数据所有权 | 高 | 入口审查；借用/返回所有权审查；调用路径测试；令牌/重编译测试 |
 | FR-OWN-08 | 所有显式用户回调的 Rust→Python 调用必须经唯一的 `call_user(py, site, path, f)`；隐式 Python 数据模型协议不属于回调清单，非精确值只经 L7 归一化门（`normalize`）；按 Python `isinstance`/子类型语义（而非精确类指针/消息子串）识别 `ExplicitError`/`CancelParsing` 及其用户子类并保真；`BaseException`（`KeyboardInterrupt`、`SystemExit` 等非 `Exception` 派生）原样传播、不包装、不参与重试；其他 `Exception` 包装为带 `CallSite`/path 的构造错误并保留原始异常为 `__cause__`。覆盖 Adapter、`__post_init__`、hashfunc、factory、EnumInteger、Hex/HexDump、用户实例属性读取（`AttributeRead`，唯一允许对 opaque 用户实例 `getattr` 的站点）、Probe print 等所有显式回调点。隐式数据模型协议（`__index__`/`__float__`/buffer/`__iter__`/`__hash__`/`__eq__`/`__repr__` 等）不属于回调清单：Rust 不探测、不执行；非精确值只能经 L7 归一化门，其异常按同一分类表处理（见 FR-OWN-16 与[接口契约设计](interface-contract.md)）。 | 控制流异常不能被子类/精确类型判断/BaseException 处理破坏；原因可追踪；协议适配进 Rust 使入口清单开放 | 高 | 参数化回调清单覆盖测试（子类/KBI/SystemExit/普通异常/`__cause__`）；`CallSite` 集合与参数化行相等门禁；Select/Peek/Cancel/Explicit 回归；归一化门参数化测试 |
 | FR-OWN-09 | 顶层返回策略必须集中：parse 顶层 `CancelParsing` 返回 `None`；build 不转 `None`、按异常传播。`Select`/`Peek` 只重试 DataMismatch 类候选错误；Program/Control/Host/User 类错误不得被吞/重试；`SelectError` 默认只携带 base message、path 与 DataMismatch 类别，**不收集候选链**（产品决定；如需候选诊断须显式 opt-in，当前不承诺）。策略不得散落到各节点。 | 公开控制流语义一致；错误对象轻量 | 高 | parse/build 顶层语义测试；Select/Peek 负例回归；`SelectError` 契约测试；入口审查 |
 | FR-OWN-10 | 正常错误路径不得 panic：用户输入/回调返回/`getattr`/dict/数值转换返回 `Err`；不得对可能变化的数据做“先查后 `expect`”；`Drop` 中不调用可能失败的 Python API（仅引用计数）；Rust panic 不作为 API 错误语义。 | 防止崩溃/UB/不可恢复状态 | 高 | 对抗性用户对象/异常/变更 hash/eq 测试；错误路径审查；fuzz 候选 |
@@ -287,8 +287,8 @@ enum ErrorCategory {               // L7 唯一分类表（DEC-09）
 fn compile_schema_py(py, cls, field_names, descriptors, modes, bitwise, site_programs)
     -> PyResult<CompiledSchema>;
 impl CompiledSchema {
-    fn _parse_raw(&self, py, data: &Bound<PyBytes>) -> PyResult<Py<PyAny>>;
-    fn _build_raw(&self, py, obj: &Bound<PyAny>) -> PyResult<Bound<PyBytes>>;
+    fn _parse_raw(&self, py, data: &Bound<PyBytes>, cls: Option<&Bound<PyType>>) -> PyResult<Py<PyAny>>;
+    fn _build_raw(&self, py, obj: &Bound<PyAny>, cls: Option<&Bound<PyType>>) -> PyResult<Bound<PyBytes>>;
     fn _init_defaults(&self, py) -> Vec<(Py<PyAny>, Option<Py<PyAny>>)>; // 标签字符串 + 默认值
 }
 
@@ -324,7 +324,7 @@ fn user_pyerr_to_user_error(e: PyErr, py: Python<'_>, site: CallSite, path: &Pat
 }
 ```
 
-- **FFI 入口契约**：`compile_schema` 校验并编译计划，不解析字节/不调用用户回调；`_parse_raw`/`_build_raw` 使用已发布计划，不重新编译；返回 owned 对象/bytes；输入 `Bound` 只在调用内有效。`_parse_raw` 的顶层 `CancelParsing` 返回 `None`；`_build_raw` 不捕获为 `None`。入口对 Host 异常（`UserCallError::Host`）直接还原为原 `PyErr`/traceback，不转为 `ConstructError`。
+- **FFI 入口契约**：`compile_schema` 校验并编译计划，不解析字节/不调用用户回调；`_parse_raw`/`_build_raw` 使用已发布计划，不重新编译；返回 owned 对象/bytes；输入 `Bound` 只在调用内有效。`_parse_raw`/`_build_raw` 可选 `cls` 为调用期强保活令牌：非 PyType/异类（含基类/子类）→`TypeError`；同类重编译后旧句柄→`CompilationError`（stale）；`_construct_compiled` 为 None/非句柄时不判 stale，旧无 `cls` 内部调用兼容。`_parse_raw` 的顶层 `CancelParsing` 返回 `None`；`_build_raw` 不捕获为 `None`。入口对 Host 异常（`UserCallError::Host`）直接还原为原 `PyErr`/traceback，不转为 `ConstructError`。
 - **归一化门契约**：`normalize` 只调用包内 Python 归一化函数；输入借用仅限调用；返回规范值（owned）或 Mismatch；函数内异常按 `call_user` 同一分类表处理（`call_site="value_normalize"`）。L6 必须先做精确类型判断，只有非精确对象才调用；不得以 `hasattr`/协议字符串探测对象。
 - **`call_user` 前置/后置：`f` 只包含一次用户 Python 调用；`site` 必须准确标明类别；`path` 为当前字段/索引路径。`ExplicitError`/`CancelParsing` 必须按 `isinstance`/子类型（含用户子类）保真，不得包装为其他错误或重试；`BaseException` 必须走 Host 直通，不包装、不吞；其他 `Exception` 必须包装为带 `CallSite`/path 的构造错误并把原异常保存为 `__cause__`（traceback 可追溯）。`call_user` 不保存 `f` 的调用期借用到返回之后。
 - **错误分类与候选策略**：`UserCallError` 进入统一的分类表（DataMismatch/Program/Control/Host/User）；`Select`/`Peek` 只对 DataMismatch 重试/返回空，Program/Control/Host/User 传播；`SelectError` 默认只报告 base message/path/类别，不保留每个候选的错误（DEC-09）。

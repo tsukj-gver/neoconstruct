@@ -46,7 +46,9 @@ use crate::nodes::struct_node::InitDefault;
 use crate::nodes::{Construct, Node};
 use crate::path::Path;
 use crate::plan::ExecutionPlan;
+use crate::resolver;
 use crate::stream::{BuildStream, ParseStream};
+use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::pyclass::{PyTraverseError, PyVisit};
 use pyo3::types::{PyAny, PyBytes, PyString, PyType};
@@ -95,6 +97,8 @@ pub(crate) struct PlanSummary {
 pub struct CompiledSchema {
     plan: std::sync::Arc<ExecutionPlan>,
     cls: WeakClass,
+    /// 本句柄的 PyObject 地址，供入口令牌快路径同址判定（不创建 owned 引用）。
+    self_ptr: std::sync::atomic::AtomicUsize,
 }
 
 impl CompiledSchema {
@@ -108,13 +112,19 @@ impl CompiledSchema {
     ) -> PyResult<Py<CompiledSchema>> {
         let plan = std::sync::Arc::new(ExecutionPlan::new(root, py, init_defaults, summary));
         let cls_weak = WeakClass::new(py, cls)?;
-        Py::new(
+        let handle = Py::new(
             py,
             CompiledSchema {
                 plan,
                 cls: cls_weak,
+                self_ptr: std::sync::atomic::AtomicUsize::new(0),
             },
-        )
+        )?;
+        handle.bind(py).get().self_ptr.store(
+            handle.as_ptr() as usize,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        Ok(handle)
     }
 
     /// 句柄对应的执行计划。
@@ -125,6 +135,68 @@ impl CompiledSchema {
     /// 句柄所属用户类的弱引用。
     pub(crate) fn cls(&self) -> &WeakClass {
         &self.cls
+    }
+
+    /// 入口类令牌校验；返回的 `Bound<PyType>` 在方法栈上保活到调用结束。
+    #[inline]
+    pub(crate) fn check_token<'py>(
+        &self,
+        py: Python<'py>,
+        cls: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Option<Bound<'py, PyType>>> {
+        let Some(cls) = cls else {
+            return Ok(None);
+        };
+        let cls = match cls.downcast::<PyType>() {
+            Ok(cls) => cls,
+            Err(_) => {
+                let type_name = cls
+                    .get_type()
+                    .name()
+                    .map(|name| name.to_string())
+                    .unwrap_or_else(|_| "<unknown>".to_string());
+                return Err(PyTypeError::new_err(format!(
+                    "schema token must be the owner class (a type), got {}",
+                    type_name
+                )));
+            }
+        };
+        let owner_ptr = self.cls().target_ptr();
+        if owner_ptr.is_none() {
+            return Err(PyTypeError::new_err(
+                "CompiledSchema owner class is no longer alive",
+            ));
+        }
+        if owner_ptr != Some(cls.as_ptr() as usize) {
+            let cls_name = cls
+                .name()
+                .map(|name| name.to_string())
+                .unwrap_or_else(|_| "<unknown>".to_string());
+            return Err(PyTypeError::new_err(format!(
+                "CompiledSchema does not belong to class '{}'",
+                cls_name
+            )));
+        }
+        let self_ptr = self.self_ptr.load(std::sync::atomic::Ordering::Relaxed);
+        let current_ptr = resolver::current_handle_ptr(py, cls);
+        if !current_ptr.is_null() && current_ptr as usize != self_ptr {
+            if let Some(handle) = resolver::current_handle(py, cls) {
+                if !std::sync::Arc::ptr_eq(handle.get().plan(), &self.plan) {
+                    let cls_name = cls
+                        .name()
+                        .map(|name| name.to_string())
+                        .unwrap_or_else(|_| "<unknown>".to_string());
+                    return Err(ConstructError::Compilation {
+                        message: format!(
+                            "stale CompiledSchema for class '{}': class was recompiled; use cls._construct_compiled",
+                            cls_name
+                        ),
+                    }
+                    .into());
+                }
+            }
+        }
+        Ok(Some(cls.clone()))
     }
 }
 
@@ -186,7 +258,7 @@ impl CompiledSchema {
     ///
     /// Python 可见签名：
     /// ```python
-    /// _parse_raw(self, data: bytes) -> Any
+    /// _parse_raw(self, data: bytes, cls: type | None = None) -> Any
     /// ```
     ///
     /// # 内部流程（借用实例 `__dict__）
@@ -198,12 +270,14 @@ impl CompiledSchema {
     /// 4. StructNode.parse 内部完整构造用户类实例（create_class → getattr
     ///    `__dict__` → 填充 dict → 可选 `__post_init__`），无需 `force_setattr`。
     /// 5. 直接返回实例（不跨 FFI 返回 dict）。
-    #[pyo3(signature = (data))]
+    #[pyo3(signature = (data, cls=None))]
     pub fn _parse_raw<'py>(
         &self,
         py: Python<'py>,
         data: &Bound<'py, PyBytes>,
+        cls: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Py<PyAny>> {
+        let _token = Self::check_token(self, py, cls)?;
         // 直接访问 PyBytesObject.ob_sval 字段，绕过
         // `PyBytes_AsStringAndSize` 函数调用 + 内部 type check。data 类型由 pyo3
         // 参数签名 &Bound<PyBytes> 在入口处保证（成功才进入此函数）。
@@ -258,7 +332,7 @@ impl CompiledSchema {
     ///
     /// Python 可见签名：
     /// ```python
-    /// _build_raw(self, obj: Any) -> bytes
+    /// _build_raw(self, obj: Any, cls: type | None = None) -> bytes
     /// ```
     ///
     /// # 内部流程
@@ -267,11 +341,14 @@ impl CompiledSchema {
     /// 2. 根据 root 是否含表达式选择 Context（同 `_parse_raw`）。
     /// 3. 调用 `self.root.build(obj, ...)`——遍历执行树，通过 C API 读取属性。
     /// 4. 将 `BuildStream` 的字节缓冲转为 `PyBytes` 返回。
+    #[pyo3(signature = (obj, cls=None))]
     pub fn _build_raw<'py>(
         &self,
         py: Python<'py>,
         obj: &Bound<'py, PyAny>,
+        cls: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyBytes>> {
+        let _token = Self::check_token(self, py, cls)?;
         // 对无表达式的结构（sizeof 可计算），预分配 BuildStream 容量
         // 避免 Vec 扩容 realloc。`static_size` 在创建时缓存（一次 sizeof 调用），
         // 消除每次 build 的 sizeof 递归遍历。含表达式结构 static_size 为 None，
@@ -529,7 +606,7 @@ mod tests {
             // 5 字节输入，schema 只消费 1（剩余忽略）
             let input: &[u8] = &[0xAA, 0xBB, 0xCC, 0xDD, 0xEE];
             let data = PyBytes::new_bound(py, input);
-            let result = schema._parse_raw(py, &data).expect("parse");
+            let result = schema._parse_raw(py, &data, None).expect("parse");
             let inst = result.bind(py);
             let x: i64 = inst.getattr("x").unwrap().extract().unwrap();
             assert_eq!(x, 0xAA, "ob_sval direct read should give correct value");
@@ -557,7 +634,7 @@ mod tests {
             .expect("new_owner");
             let schema = schema_py.bind(py).get();
             let data = PyBytes::new_bound(py, b"");
-            let result = schema._parse_raw(py, &data).expect("parse ok");
+            let result = schema._parse_raw(py, &data, None).expect("parse ok");
             // 空 schema 返回实例（不是 None），验证返回路径正常
             assert!(
                 !result.is_none(py),
@@ -586,7 +663,7 @@ mod tests {
             .expect("new_owner");
             let schema = schema_py.bind(py).get();
             let data = PyBytes::new_bound(py, b"");
-            let _ = schema._parse_raw(py, &data).expect("parse empty ok");
+            let _ = schema._parse_raw(py, &data, None).expect("parse empty ok");
         });
     }
 }

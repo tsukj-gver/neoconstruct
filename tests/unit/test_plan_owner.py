@@ -1,4 +1,4 @@
-"""BL-10 10a owner/resolver Python-facing smoke and Plan B write-point checks."""
+"""Owner/resolver Python-facing smoke and write-point checks."""
 
 import gc
 import weakref
@@ -67,3 +67,19 @@ def test_struct_ref_node_source_has_no_once_lock_cache():
     ).read_text(encoding="utf-8")
     assert "OnceLock" not in source
     assert "root_cache" not in source
+
+
+def test_set_compiled_helper_writes_directly_without_metaclass_setattr():
+    from neoconstruct import _mixin
+
+    sentinel = object()
+
+    class Meta(type):
+        def __setattr__(cls, name, value):
+            raise AssertionError("metaclass __setattr__ must not be called")
+
+    class Host(metaclass=Meta):
+        pass
+
+    _mixin._set_compiled(Host, sentinel)
+    assert Host.__dict__["_construct_compiled"] is sentinel

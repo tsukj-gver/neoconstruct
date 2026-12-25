@@ -16,7 +16,7 @@ use crate::plan::ExecutionPlan;
 use crate::schema::CompiledSchema;
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyString, PyType};
+use pyo3::types::{PyString, PyType};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -74,6 +74,7 @@ fn class_name(cls: &Bound<'_, PyType>) -> String {
         .unwrap_or_else(|_| "<unknown>".to_string())
 }
 
+#[inline(always)]
 fn compiled_attr_key<'py>(py: Python<'py>) -> &'py Bound<'py, PyString> {
     static KEY: OnceLock<Py<PyString>> = OnceLock::new();
     let key = KEY.get_or_init(|| PyString::intern_bound(py, "_construct_compiled").unbind());
@@ -81,17 +82,28 @@ fn compiled_attr_key<'py>(py: Python<'py>) -> &'py Bound<'py, PyString> {
 }
 
 /// 读取类自身 `tp_dict` 中的当前 `_construct_compiled`（不触发描述符/元类）。
+#[inline(always)]
+pub(crate) fn current_handle_ptr<'py>(
+    py: Python<'py>,
+    cls: &Bound<'py, PyType>,
+) -> *mut pyo3::ffi::PyObject {
+    let tp_dict = unsafe { (*cls.as_type_ptr()).tp_dict };
+    if tp_dict.is_null() {
+        return std::ptr::null_mut();
+    }
+    unsafe { pyo3::ffi::PyDict_GetItem(tp_dict, compiled_attr_key(py).as_ptr()) }
+}
+
+/// 读取类自身 `tp_dict` 中的当前 `_construct_compiled`（不触发描述符/元类）。
 pub(crate) fn current_handle<'py>(
     py: Python<'py>,
     cls: &Bound<'py, PyType>,
 ) -> Option<Bound<'py, CompiledSchema>> {
-    let tp_dict = unsafe { (*cls.as_type_ptr()).tp_dict };
-    if tp_dict.is_null() {
+    let value_ptr = current_handle_ptr(py, cls);
+    if value_ptr.is_null() {
         return None;
     }
-    let dict_bound = unsafe { Bound::from_borrowed_ptr(py, tp_dict) };
-    let dict = dict_bound.downcast::<PyDict>().ok()?;
-    let value = dict.get_item(compiled_attr_key(py)).ok().flatten()?;
+    let value = unsafe { Bound::from_borrowed_ptr(py, value_ptr) };
     value.downcast_into::<CompiledSchema>().ok()
 }
 

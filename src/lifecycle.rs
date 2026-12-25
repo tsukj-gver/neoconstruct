@@ -92,9 +92,11 @@ impl WeakPy {
     }
 
     /// 目标对象地址（无新引用；调用方必须已有目标强引用或只需瞬时判定）。
-    #[allow(deprecated)]
+    #[inline(always)]
     pub(crate) fn target_ptr(&self) -> Option<usize> {
-        let obj_ptr = unsafe { ffi::PyWeakref_GetObject(self.weak.as_ptr()) };
+        // SAFETY: weak 由本模块经 PyWeakref_NewRef 创建；CPython 3.10–3.13 的
+        // weakref 对象布局以 wr_object 保存目标（目标回收时由 GC 清为 NULL/None）。
+        let obj_ptr = unsafe { (*(self.weak.as_ptr() as *const ffi::_PyWeakReference)).wr_object };
         if obj_ptr.is_null() || obj_ptr == unsafe { ffi::Py_None() } {
             None
         } else {
@@ -188,7 +190,7 @@ impl WeakClass {
     }
 
     /// 目标类当前地址（不新建强引用；已回收返回 None）。
-    #[allow(deprecated)]
+    #[inline(always)]
     pub(crate) fn target_ptr(&self) -> Option<usize> {
         self.weak.as_ref()?.target_ptr()
     }

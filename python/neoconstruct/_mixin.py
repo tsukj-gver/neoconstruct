@@ -692,12 +692,27 @@ def _apply_dataclass_field_config(cls, descriptors, schema=None):
 # ---------------------------------------------------------------------------
 
 
+def _set_compiled(cls, schema):
+    """写入类级已编译句柄的唯一直调用入口（不经用户元类 __setattr__）。"""
+    type.__setattr__(cls, "_construct_compiled", schema)
+
+
+def _restore_after_failed_recompile(cls, old, error):
+    """重编译失败恢复旧句柄并重新登记；恢复失败挂到原错误的 __cause__。"""
+    try:
+        type.__setattr__(cls, "_construct_compiled", old)
+        _core.publish_schema(cls, old)
+    except BaseException as restore_error:
+        error.__cause__ = restore_error
+
+
 def _compile_schema_for_class(cls):
     """为 StructMixin 子类编译 schema。
 
     在 ``__init_subclass__`` 中调用。收集字段 → 编译表达式 → 调用 Rust
     ``compile_schema`` → 注入 dataclass 配置 → 存储编译产物。前向引用未解析时
-    安装延迟桩，其他错误 fail fast。
+    安装延迟桩，其他错误 fail fast。已编译类重编译时先 unpublish；成功赋值后
+    publish，失败恢复旧句柄、旧计划并原样重抛（首次失败保持 None）。
 
     流程：
     1. 收集 descriptors（已有）
@@ -743,7 +758,10 @@ def _compile_schema_for_class(cls):
     # 缓存 descriptors 供延迟桩重试编译使用。
     cls._cached_descriptors = descriptors
 
+    old = cls.__dict__.get("_construct_compiled")
     try:
+        if old is not None:
+            _core.unpublish_schema(cls)
         schema = _compile_schema(
             cls,
             field_names,
@@ -752,9 +770,12 @@ def _compile_schema_for_class(cls):
             site_programs=site_programs_list,
             bitwise=bitwise,
         )
-        cls._construct_compiled = schema
+        _set_compiled(cls, schema)
         _core.publish_schema(cls, schema)
-    except UnresolvedReferenceError:
+    except UnresolvedReferenceError as error:
+        if old is not None:
+            _restore_after_failed_recompile(cls, old, error)
+            raise
         # 仅"前向引用未解析"这一专门异常才安装延迟桩；其他异常
         # （包括消息里恰好含 "unresolved"/"未解析" 的异常）一律重抛，
         # 不能按错误消息子串猜测错误类型。
@@ -764,6 +785,12 @@ def _compile_schema_for_class(cls):
         # _FieldDescriptor 有 __hash__=None（表达式系统），若不替换为
         # dataclasses.field()，@dataclass 会拒绝。
         _install_lazy_stubs(cls)
+    except BaseException as error:
+        if old is not None:
+            _restore_after_failed_recompile(cls, old, error)
+        else:
+            type.__setattr__(cls, "_construct_compiled", None)
+        raise
 
     # 编译成功：注入 dataclass 字段配置（在编译后、@dataclass 执行前）。
     # init_defaults 三态由编译产物提供（单一事实源＝Rust 侧分类）。
@@ -840,10 +867,14 @@ def _install_lazy_stubs(cls):
                 bitwise=getattr(cls, "_construct_bitwise", False),
             )
             # 编译成功：注入 dataclass 配置（编译产物提供 init_defaults），
-            # 存储产物，删除桩
-            _apply_dataclass_field_config(cls, descriptors, schema=schema)
-            cls._construct_compiled = schema
-            _core.publish_schema(cls, schema)
+            # 存储产物，删除桩；失败时保持延迟桩的 None 状态。
+            try:
+                _apply_dataclass_field_config(cls, descriptors, schema=schema)
+                _set_compiled(cls, schema)
+                _core.publish_schema(cls, schema)
+            except BaseException:
+                type.__setattr__(cls, "_construct_compiled", None)
+                raise
             _remove_lazy_stubs(cls)
 
     @classmethod
@@ -857,7 +888,7 @@ def _install_lazy_stubs(cls):
                 "{} 尚未完成编译（延迟编译失败）".format(cls_.__name__)
             )
         # Rust 内部直接构造实例（与 StructMixin.parse 一致）
-        return schema._parse_raw(data)
+        return schema._parse_raw(data, cls_)
 
     def _lazy_build(self):
         """延迟 build 桩：首次调用时重试编译，然后执行 build。"""
@@ -868,7 +899,7 @@ def _install_lazy_stubs(cls):
             raise ConstructError(
                 "{} 尚未完成编译（延迟编译失败）".format(type(self).__name__)
             )
-        return schema._build_raw(self)
+        return schema._build_raw(self, type(self))
 
     cls.parse = _lazy_parse
     cls.build = _lazy_build
@@ -1010,7 +1041,7 @@ def _fast_parse(cls, data):
     if type(data) is not bytes:
         data = _normalize_parse_data(cls, data)
     # Rust 内部直接构造实例，不再 cls(**raw_fields)
-    return schema._parse_raw(data)
+    return schema._parse_raw(data, cls)
 
 
 def _fast_build(self):
@@ -1019,7 +1050,7 @@ def _fast_build(self):
     schema = cls._construct_compiled
     if schema is None:
         raise ConstructError("{} 尚未完成编译".format(cls.__name__))
-    return schema._build_raw(self)
+    return schema._build_raw(self, cls)
 
 
 _fast_build._neoconstruct_fast_path = "build"
@@ -1315,7 +1346,7 @@ def _make_fast_parse(cls):
             )
         if type(data) is not bytes:
             data = _normalize_parse_data(cls, data)
-        return schema._parse_raw(data)
+        return schema._parse_raw(data, cls)
 
     parse.__name__ = "_fast_parse"
     parse.__qualname__ = "_fast_parse"

@@ -503,7 +503,10 @@ fn end_to_end_compile_and_parse_single_field() {
 
         // _parse_raw 返回用户类实例
         let data = PyBytes::new_bound(py, &[0x42u8]);
-        let instance = schema._parse_raw(py, &data).expect("parse").into_bound(py);
+        let instance = schema
+            ._parse_raw(py, &data, None)
+            .expect("parse")
+            .into_bound(py);
         // 验证是 cls 的实例
         assert!(
             instance.is_instance(&cls).expect("is_instance"),
@@ -548,7 +551,10 @@ fn end_to_end_compile_and_parse_multi_field() {
 
         // 数据：a=0x01, b=0x0203
         let data = PyBytes::new_bound(py, &[0x01, 0x02, 0x03]);
-        let instance = schema._parse_raw(py, &data).expect("parse").into_bound(py);
+        let instance = schema
+            ._parse_raw(py, &data, None)
+            .expect("parse")
+            .into_bound(py);
         // 通过 getattr 读字段
         let a: i64 = instance.getattr("a").unwrap().extract().unwrap();
         let b: i64 = instance.getattr("b").unwrap().extract().unwrap();
@@ -574,7 +580,7 @@ fn end_to_end_parse_insufficient_bytes_returns_error_with_path() {
 
         // 只提供 2 字节，但 Int32ub 需要 4 字节
         let data = PyBytes::new_bound(py, &[0x01, 0x02]);
-        let err = schema._parse_raw(py, &data).expect_err("should fail");
+        let err = schema._parse_raw(py, &data, None).expect_err("should fail");
         let msg = format!("{}", err);
         assert!(
             msg.contains("Error in path") || msg.contains("root"),
@@ -611,7 +617,7 @@ fn end_to_end_compile_and_build_single_field() {
         let obj = py
             .eval_bound("type('O', (), {'x': 0x42})()", None, None)
             .expect("obj");
-        let result = schema._build_raw(py, &obj).expect("build");
+        let result = schema._build_raw(py, &obj, None).expect("build");
         assert_eq!(result.as_bytes(), &[0x42]);
     });
 }
@@ -658,13 +664,16 @@ fn end_to_end_round_trip_parse_build_consistency() {
                 None,
             )
             .expect("obj");
-        let built = schema._build_raw(py, &obj).expect("build");
+        let built = schema._build_raw(py, &obj, None).expect("build");
         let built_bytes = built.as_bytes().to_vec();
         assert_eq!(built_bytes, vec![0x01, 0x02, 0x03, 0x04, 0x05]);
 
         // parse 回来（返回实例）
         let data = PyBytes::new_bound(py, &built_bytes);
-        let parsed = schema._parse_raw(py, &data).expect("parse").into_bound(py);
+        let parsed = schema
+            ._parse_raw(py, &data, None)
+            .expect("parse")
+            .into_bound(py);
         let a: i64 = parsed.getattr("a").unwrap().extract().unwrap();
         let b: i64 = parsed.getattr("b").unwrap().extract().unwrap();
         let c_binding = parsed.getattr("c").unwrap();
@@ -686,7 +695,10 @@ fn end_to_end_empty_schema_parse_returns_empty_instance() {
         let schema = compile_schema_test(py, &cls, vec![], vec![], None, false).expect("compile");
 
         let data = PyBytes::new_bound(py, b"");
-        let result = schema._parse_raw(py, &data).expect("parse").into_bound(py);
+        let result = schema
+            ._parse_raw(py, &data, None)
+            .expect("parse")
+            .into_bound(py);
         // 返回 cls 的空实例
         assert!(
             result.is_instance(&cls).expect("is_instance"),
@@ -708,7 +720,7 @@ fn end_to_end_empty_schema_build_returns_empty_bytes() {
         let schema = compile_schema_test(py, &cls, vec![], vec![], None, false).expect("compile");
 
         let obj = py.eval_bound("object()", None, None).expect("obj");
-        let result = schema._build_raw(py, &obj).expect("build");
+        let result = schema._build_raw(py, &obj, None).expect("build");
         assert!(result.as_bytes().is_empty());
     });
 }
@@ -750,7 +762,10 @@ fn end_to_end_bytes_and_greedy_bytes() {
 
         // parse: tag=0xAA, len_bytes=b'\x01\x02', rest=b'\x03\x04\x05'
         let data = PyBytes::new_bound(py, &[0xAA, 0x01, 0x02, 0x03, 0x04, 0x05]);
-        let parsed = schema._parse_raw(py, &data).expect("parse").into_bound(py);
+        let parsed = schema
+            ._parse_raw(py, &data, None)
+            .expect("parse")
+            .into_bound(py);
         let tag: i64 = parsed.getattr("tag").unwrap().extract().unwrap();
         let lb_binding = parsed.getattr("len_bytes").unwrap();
         let len_bytes: &[u8] = lb_binding.extract().unwrap();
@@ -768,7 +783,7 @@ fn end_to_end_bytes_and_greedy_bytes() {
                     None,
                 )
                 .expect("obj");
-        let built = schema._build_raw(py, &obj).expect("build");
+        let built = schema._build_raw(py, &obj, None).expect("build");
         assert_eq!(built.as_bytes(), &[0xAA, 0x01, 0x02, 0x03, 0x04, 0x05]);
     });
 }
@@ -835,7 +850,7 @@ fn end_to_end_nested_structref_parse_and_build() {
         // parse 返回 Outer 类实例（不是 dict）
         let data = PyBytes::new_bound(py, &[0xAA, 0x05]);
         let parsed = outer_schema
-            ._parse_raw(py, &data)
+            ._parse_raw(py, &data, None)
             .expect("parse")
             .into_bound(py);
         // 验证是 Outer 实例
@@ -866,7 +881,9 @@ fn end_to_end_nested_structref_parse_and_build() {
         outer_obj
             .setattr("inner", inner_instance.clone().unbind())
             .expect("set inner");
-        let built = outer_schema._build_raw(py, &outer_obj).expect("build");
+        let built = outer_schema
+            ._build_raw(py, &outer_obj, None)
+            .expect("build");
         assert_eq!(built.as_bytes(), &[0xAA, 0x05]);
     });
 }
@@ -1754,7 +1771,7 @@ fn compile_bytes_expr_end_to_end_round_trip() {
         let parse_data = b"\x03ABCDEF";
         let data_binding = PyBytes::new_bound(py, parse_data);
         let parsed = schema
-            ._parse_raw(py, &data_binding)
+            ._parse_raw(py, &data_binding, None)
             .expect("parse")
             .into_bound(py);
         let count_val: i64 = parsed
@@ -1778,7 +1795,7 @@ fn compile_bytes_expr_end_to_end_round_trip() {
             .set_item("data", PyBytes::new_bound(py, b"ABCDEF"))
             .expect("set data");
         let obj = cls.call((), Some(&kwargs)).expect("create obj");
-        let built = schema._build_raw(py, &obj).expect("build");
+        let built = schema._build_raw(py, &obj, None).expect("build");
         assert_eq!(built.as_bytes(), parse_data);
     });
 }
@@ -2013,7 +2030,10 @@ fn compile_tell_and_computed_mixed_end_to_end() {
         // parse: b'\x05' → start=0, count=5, end=1, size=1
         let parse_data = b"\x05";
         let data = PyBytes::new_bound(py, parse_data);
-        let parsed = schema._parse_raw(py, &data).expect("parse").into_bound(py);
+        let parsed = schema
+            ._parse_raw(py, &data, None)
+            .expect("parse")
+            .into_bound(py);
         let start: i64 = parsed.getattr("start").unwrap().extract().unwrap();
         let count: i64 = parsed.getattr("count").unwrap().extract().unwrap();
         let end: i64 = parsed.getattr("end").unwrap().extract().unwrap();
@@ -2027,7 +2047,7 @@ fn compile_tell_and_computed_mixed_end_to_end() {
         let kwargs = pyo3::types::PyDict::new_bound(py);
         kwargs.set_item("count", 5).expect("set count");
         let obj = cls.call((), Some(&kwargs)).expect("create obj");
-        let built = schema._build_raw(py, &obj).expect("build");
+        let built = schema._build_raw(py, &obj, None).expect("build");
         assert_eq!(built.as_bytes(), parse_data);
     });
 }
@@ -2495,7 +2515,10 @@ fn compile_bitstruct_mixin_end_to_end_round_trip() {
 
         // parse b'\xA5'
         let data = pyo3::types::PyBytes::new_bound(py, &[0xA5]);
-        let instance = schema._parse_raw(py, &data).expect("parse").into_bound(py);
+        let instance = schema
+            ._parse_raw(py, &data, None)
+            .expect("parse")
+            .into_bound(py);
         let a: i64 = instance.getattr("a").unwrap().extract().unwrap();
         let b: i64 = instance.getattr("b").unwrap().extract().unwrap();
         assert_eq!(a, 0xA);
@@ -2506,7 +2529,7 @@ fn compile_bitstruct_mixin_end_to_end_round_trip() {
         kwargs.set_item("a", 0xA).unwrap();
         kwargs.set_item("b", 0x5).unwrap();
         let obj = cls.call((), Some(&kwargs)).expect("create obj");
-        let built = schema._build_raw(py, &obj).expect("build");
+        let built = schema._build_raw(py, &obj, None).expect("build");
         assert_eq!(built.as_bytes(), &[0xA5]);
     });
 }
@@ -2530,7 +2553,7 @@ fn compile_bitstruct_mixin_unaligned_inner_returns_bitfield_error() {
 
         // parse 应失败（BitField 错误）
         let data = pyo3::types::PyBytes::new_bound(py, &[0xFF]);
-        let err = schema._parse_raw(py, &data).expect_err("should fail");
+        let err = schema._parse_raw(py, &data, None).expect_err("should fail");
         let msg = err.to_string();
         assert!(
             msg.contains("not byte-aligned") || msg.contains("BitField"),
@@ -2764,7 +2787,10 @@ fn compile_padding_end_to_end_byte_domain_round_trip() {
 
         // parse b'\xAA\x00\x00\x00\x00' → tag=0xAA
         let data = pyo3::types::PyBytes::new_bound(py, &[0xAA, 0, 0, 0, 0]);
-        let parsed = schema._parse_raw(py, &data).expect("parse").into_bound(py);
+        let parsed = schema
+            ._parse_raw(py, &data, None)
+            .expect("parse")
+            .into_bound(py);
         let tag: i64 = parsed.getattr("tag").unwrap().extract().unwrap();
         assert_eq!(tag, 0xAA);
 
@@ -2773,7 +2799,7 @@ fn compile_padding_end_to_end_byte_domain_round_trip() {
         kwargs.set_item("tag", 0xAA).unwrap();
         kwargs.set_item("reserved", py.None()).unwrap();
         let obj = cls.call((), Some(&kwargs)).expect("obj");
-        let built = schema._build_raw(py, &obj).expect("build");
+        let built = schema._build_raw(py, &obj, None).expect("build");
         assert_eq!(built.as_bytes(), &[0xAA, 0, 0, 0, 0]);
     });
 }
@@ -2800,7 +2826,10 @@ fn compile_padding_end_to_end_bit_domain_round_trip() {
 
         // parse b'\xA5' → a=0xA
         let data = pyo3::types::PyBytes::new_bound(py, &[0xA5]);
-        let parsed = schema._parse_raw(py, &data).expect("parse").into_bound(py);
+        let parsed = schema
+            ._parse_raw(py, &data, None)
+            .expect("parse")
+            .into_bound(py);
         let a: i64 = parsed.getattr("a").unwrap().extract().unwrap();
         assert_eq!(a, 0xA);
 
@@ -2809,7 +2838,7 @@ fn compile_padding_end_to_end_bit_domain_round_trip() {
         kwargs.set_item("a", 0xA).unwrap();
         kwargs.set_item("reserved", py.None()).unwrap();
         let obj = cls.call((), Some(&kwargs)).expect("obj");
-        let built = schema._build_raw(py, &obj).expect("build");
+        let built = schema._build_raw(py, &obj, None).expect("build");
         assert_eq!(built.as_bytes(), &[0xA0]);
     });
 }
@@ -2875,7 +2904,10 @@ fn compile_bytewise_inside_bitstruct_end_to_end() {
 
         // parse [0xA5, 0xF0] → a=0xA, b=0x5F, c=0x0
         let data = pyo3::types::PyBytes::new_bound(py, &[0xA5, 0xF0]);
-        let parsed = schema._parse_raw(py, &data).expect("parse").into_bound(py);
+        let parsed = schema
+            ._parse_raw(py, &data, None)
+            .expect("parse")
+            .into_bound(py);
         let a: i64 = parsed.getattr("a").unwrap().extract().unwrap();
         let b: i64 = parsed.getattr("b").unwrap().extract().unwrap();
         let c: i64 = parsed.getattr("c").unwrap().extract().unwrap();
@@ -2966,7 +2998,10 @@ fn compile_byte_swapped_end_to_end_round_trip() {
 
         // parse [0x78, 0x56, 0x34, 0x12] → ByteSwap → 0x12345678
         let data = pyo3::types::PyBytes::new_bound(py, &[0x78, 0x56, 0x34, 0x12]);
-        let parsed = schema._parse_raw(py, &data).expect("parse").into_bound(py);
+        let parsed = schema
+            ._parse_raw(py, &data, None)
+            .expect("parse")
+            .into_bound(py);
         let v: i64 = parsed.getattr("v").unwrap().extract().unwrap();
         assert_eq!(v, 0x12345678);
 
@@ -2974,7 +3009,7 @@ fn compile_byte_swapped_end_to_end_round_trip() {
         let kwargs = pyo3::types::PyDict::new_bound(py);
         kwargs.set_item("v", 0x12345678).unwrap();
         let obj = cls.call((), Some(&kwargs)).expect("obj");
-        let built = schema._build_raw(py, &obj).expect("build");
+        let built = schema._build_raw(py, &obj, None).expect("build");
         assert_eq!(built.as_bytes(), &[0x78, 0x56, 0x34, 0x12]);
     });
 }
@@ -2994,7 +3029,10 @@ fn compile_bits_swapped_end_to_end_round_trip() {
 
         // parse [0xF0, 0x0F] → BitSwap → [0x0F, 0xF0] → Bytes(2) → b"\x0F\xF0"
         let data = pyo3::types::PyBytes::new_bound(py, &[0xF0, 0x0F]);
-        let parsed = schema._parse_raw(py, &data).expect("parse").into_bound(py);
+        let parsed = schema
+            ._parse_raw(py, &data, None)
+            .expect("parse")
+            .into_bound(py);
         let v_binding = parsed.getattr("v").unwrap();
         let v: &[u8] = v_binding
             .downcast::<pyo3::types::PyBytes>()
@@ -3157,7 +3195,10 @@ fn compile_greedy_range_end_to_end_round_trip() {
         // parse 5 字节 → items = [1, 2, 3, 4, 5]
         let parse_data = &[0x01, 0x02, 0x03, 0x04, 0x05];
         let data = pyo3::types::PyBytes::new_bound(py, parse_data);
-        let parsed = schema._parse_raw(py, &data).expect("parse").into_bound(py);
+        let parsed = schema
+            ._parse_raw(py, &data, None)
+            .expect("parse")
+            .into_bound(py);
         let items_binding = parsed.getattr("items").unwrap();
         let items = items_binding.downcast::<pyo3::types::PyList>().unwrap();
         assert_eq!(items.len(), 5);
@@ -3172,7 +3213,7 @@ fn compile_greedy_range_end_to_end_round_trip() {
             .set_item("items", pyo3::types::PyList::new_bound(py, [1, 2, 3, 4, 5]))
             .unwrap();
         let obj = cls.call((), Some(&kwargs)).expect("obj");
-        let built = schema._build_raw(py, &obj).expect("build");
+        let built = schema._build_raw(py, &obj, None).expect("build");
         assert_eq!(built.as_bytes(), parse_data);
     });
 }
@@ -3193,7 +3234,10 @@ fn compile_greedy_range_end_to_end_partial_fallback() {
         // 5 字节：0x0102, 0x0304, 0x05（残留）
         let parse_data = &[0x01, 0x02, 0x03, 0x04, 0x05];
         let data = pyo3::types::PyBytes::new_bound(py, parse_data);
-        let parsed = schema._parse_raw(py, &data).expect("parse").into_bound(py);
+        let parsed = schema
+            ._parse_raw(py, &data, None)
+            .expect("parse")
+            .into_bound(py);
         let items_binding = parsed.getattr("items").unwrap();
         let items = items_binding.downcast::<pyo3::types::PyList>().unwrap();
         // 应得到 2 个元素（前 4 字节），第 5 字节回退
@@ -3219,7 +3263,10 @@ fn compile_greedy_range_end_to_end_discard_returns_empty_list() {
 
         let parse_data = &[0x01, 0x02, 0x03];
         let data = pyo3::types::PyBytes::new_bound(py, parse_data);
-        let parsed = schema._parse_raw(py, &data).expect("parse").into_bound(py);
+        let parsed = schema
+            ._parse_raw(py, &data, None)
+            .expect("parse")
+            .into_bound(py);
         let items_binding = parsed.getattr("items").unwrap();
         let items = items_binding.downcast::<pyo3::types::PyList>().unwrap();
         // discard=True：返回空 list

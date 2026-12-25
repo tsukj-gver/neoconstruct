@@ -60,7 +60,15 @@ impl StructRefNode {
         {
             std::mem::forget(cls);
         }
-        Self { cls: cls_weak }
+        let node = Self { cls: cls_weak };
+        Python::with_gil(|py| node.precheck_links(py));
+        node
+    }
+
+    /// 发布链条预检：只确认目标类弱引用可升级，不读注册表/当前句柄，也不报错。
+    /// 未解析目标留到运行期以 `UnresolvedReference` 报告。
+    pub(crate) fn precheck_links(&self, py: Python<'_>) {
+        let _ = self.cls.upgrade(py);
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -704,6 +712,21 @@ class {name}:
             let _keep = install_schema_for_class(py, &cls, vec![("x".to_string(), u8_node())]);
             let node = StructRefNode::new(cls);
             assert_eq!(sizeof_of(&node, py).expect("static size"), 1);
+        });
+    }
+
+    #[test]
+    fn precheck_links_accepts_unpublished_target_without_error() {
+        with_py(|py| {
+            let cls = define_test_class(py, "PrecheckUnpublished", &["x"]);
+            let node = StructRefNode::new(cls.clone_ref(py));
+            node.precheck_links(py);
+            let error = node.resolve_plan(py).expect_err("no current handle");
+            assert!(
+                matches!(error, ConstructError::UnresolvedReference { .. }),
+                "expected UnresolvedReference, got {:?}",
+                error
+            );
         });
     }
 

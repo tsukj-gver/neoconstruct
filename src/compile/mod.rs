@@ -274,6 +274,8 @@ pub fn compile_schema_py(
         claimed_sites: plan_claimed.into(),
         static_size: None,
     };
+    // 链接预检已由新树中每个 StructRefNode 构造时的 precheck_links 完成：
+    // 只确认目标类弱引用可升级，不读注册表/当前句柄、不报错；未解析留运行期。
     CompiledSchema::new_owner(py, cls, root, init_defaults, summary)
 }
 

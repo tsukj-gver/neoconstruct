@@ -85,7 +85,7 @@ parse 直接填充实例，随后**无参**调用 `__post_init__()`；`@dataclas
 
 `CompiledSchema` 计划对用户类持有弱引用并实现 CPython GC 遍历协议（`gc.is_tracked(schema)` 为真）；未实现 `__clear__`，以保护共享计划。已验收行为：动态定义的 `StructMixin` 类、`AlignedStruct` 生成的类、含 Adapter 字段的类、嵌套/自引用/互相引用的类，以及计划持有任意 Python 对象回指类形成的环，在没有外部强引用时经 `gc.collect()` 可被回收；类仍有实例或子类等引用时不会被提前回收。
 
-**限制**：仅持有 `CompiledSchema`（类已回收）时，内部 `_parse_raw`/`_build_raw` 与嵌套 `StructRef` 抛 `UnresolvedReferenceError`（结构化错误），不会访问悬空对象。不可变 `ExecutionPlan`、唯一 owner 句柄与 `SchemaResolver` 弱解析已落地；发布/重编译写点已接入，但并发/重入与完整重编译回滚事务仍待后续门禁。`_construct_compiled` 是编译器内部属性：直接 `setattr`/删除不属于受支持写点，不保证立即生效（请通过正常类定义或重编译发布计划）。见 [architecture-evidence.md](../architecture-evidence.md)。测试：`tests/unit/test_gc_class_reclamation.py`、`tests/unit/test_plan_owner.py`。
+**限制**：仅持有 `CompiledSchema`（类已回收）时，内部 `_parse_raw`/`_build_raw` 与嵌套 `StructRef` 抛 `UnresolvedReferenceError`（结构化错误），不会访问悬空对象。不可变 `ExecutionPlan`、唯一 owner 句柄与 `SchemaResolver` 弱解析已落地；发布/重编译写点在成功后发布新计划、失败时恢复旧句柄并重新发布；入口可选类令牌拒绝异类/已重编译旧句柄。并发/重入门禁与共享计划完整 GC 门禁仍待后续补齐。`_construct_compiled` 是编译器内部属性：直接 `setattr`/删除不属于受支持写点，不保证立即生效（请通过正常类定义或重编译发布计划）。见 [architecture-evidence.md](../architecture-evidence.md)。测试：`tests/unit/test_gc_class_reclamation.py`、`tests/unit/test_plan_owner.py`、`tests/unit/test_plan_token.py`、`tests/unit/test_plan_recompile.py`。
 
 <a id="not-bugs"></a>
 ## 7. 不属于缺陷的已文档化行为
