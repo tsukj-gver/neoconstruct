@@ -59,6 +59,85 @@ impl VarIntNode {
     }
 }
 
+/// 解码一个 LEB128 VarInt（VarIntNode 与 ZigZagNode 共用，不创建子节点）。
+pub(crate) fn parse_varint(
+    py: Python<'_>,
+    stream: &mut ParseStream<'_>,
+    path: &mut Path,
+) -> Result<Py<PyAny>, ConstructError> {
+    // LEB128 解码循环（对齐 Python core.py:1608-1618 顺序）
+    let mut result: u64 = 0;
+    let mut shift: u32 = 0;
+    loop {
+        let byte_chunk = stream.read(1, path)?;
+        let b = byte_chunk[0];
+        result |= ((b & 0x7F) as u64) << shift;
+        if b & 0x80 == 0 {
+            break;
+        }
+        shift += 7;
+        // 防御：u64 最多 10 字节（70 位），超过则溢出（对齐 Python 无限精度差异）
+        if shift >= 64 {
+            return Err(ConstructError::Integer {
+                message: "VarInt overflow: exceeds 64 bits".into(),
+                path: path.to_string(),
+            });
+        }
+    }
+    Ok(result.into_py(py))
+}
+
+/// 编码一个整数为 LEB128 VarInt（VarIntNode 与 ZigZagNode 共用，不创建子节点）。
+pub(crate) fn build_varint(
+    py: Python<'_>,
+    obj: &Bound<'_, PyAny>,
+    stream: &mut BuildStream,
+    path: &mut Path,
+) -> Result<(), ConstructError> {
+    // Python VarInt._build 顺序（core.py:1632-1636）：
+    //   1. not isinstance(obj, int) → IntegerError "value {obj} is not an integer"
+    //   2. obj < 0                  → IntegerError "VarInt cannot build from negative number {obj}"
+    //   3. LEB128 编码（任意大小，无上限）
+    // Rust 分三段处理（顺序对齐 Python 语义）：
+    //   a. extract i64 成功 → 负数检查 → fast-path（v as u64，覆盖 i64 非负范围）
+    //   b. extract i64 失败但 extract u64 成功 → fast-path（i64::MAX < v <= u64::MAX）
+    //   c. 两者皆失败 → 若 obj 是 Python int 走大整数 slow-path，否则 IntegerError
+    // BL-03a：精确 int 直接用；非精确值交 normalize(Int)（__index__ 在 Python 内执行，
+    // 异常按 Host/Control/User 传播）；Mismatch → 走下方 IntegerError。
+    let indexed_obj = normalize_int_or_none(py, obj, path)?;
+    let obj: &Bound<'_, PyAny> = match indexed_obj.as_ref() {
+        Some(v) => v.bind(py),
+        None => obj,
+    };
+    if let Some(v) = exact_int_as_i64(obj) {
+        if v < 0 {
+            return Err(ConstructError::Integer {
+                message: format!("VarInt cannot build from negative number {}", v),
+                path: path.to_string(),
+            });
+        }
+        let mut buf = [0u8; U64_VARINT_MAX_BYTES];
+        let len = varint_encode_u64(v as u64, &mut buf);
+        stream.write(&buf[..len]);
+        return Ok(());
+    }
+    if let Some(v) = exact_int_as_u64(obj) {
+        let mut buf = [0u8; U64_VARINT_MAX_BYTES];
+        let len = varint_encode_u64(v, &mut buf);
+        stream.write(&buf[..len]);
+        return Ok(());
+    }
+    if obj.is_instance_of::<pyo3::types::PyLong>() {
+        // Python int 但 extract u64/i64 失败 → 大整数（> 2^64）走 slow-path
+        return build_varint_bigint(py, obj, stream, path);
+    }
+    // 非 Python int（str/float/list 等）→ 与 Python "value {obj} is not an integer" 对齐
+    Err(ConstructError::Integer {
+        message: format!("value {} is not an integer", obj),
+        path: path.to_string(),
+    })
+}
+
 impl super::Construct for VarIntNode {
     fn parse(
         &self,
@@ -67,26 +146,7 @@ impl super::Construct for VarIntNode {
         _ctx: &mut Context<'_>,
         path: &mut Path,
     ) -> Result<Py<PyAny>, ConstructError> {
-        // LEB128 解码循环（对齐 Python core.py:1608-1618 顺序）
-        let mut result: u64 = 0;
-        let mut shift: u32 = 0;
-        loop {
-            let byte_chunk = stream.read(1, path)?;
-            let b = byte_chunk[0];
-            result |= ((b & 0x7F) as u64) << shift;
-            if b & 0x80 == 0 {
-                break;
-            }
-            shift += 7;
-            // 防御：u64 最多 10 字节（70 位），超过则溢出（对齐 Python 无限精度差异）
-            if shift >= 64 {
-                return Err(ConstructError::Integer {
-                    message: "VarInt overflow: exceeds 64 bits".into(),
-                    path: path.to_string(),
-                });
-            }
-        }
-        Ok(result.into_py(py))
+        parse_varint(py, stream, path)
     }
 
     fn build(
@@ -97,48 +157,7 @@ impl super::Construct for VarIntNode {
         _ctx: &mut Context<'_>,
         path: &mut Path,
     ) -> Result<(), ConstructError> {
-        // Python VarInt._build 顺序（core.py:1632-1636）：
-        //   1. not isinstance(obj, int) → IntegerError "value {obj} is not an integer"
-        //   2. obj < 0                  → IntegerError "VarInt cannot build from negative number {obj}"
-        //   3. LEB128 编码（任意大小，无上限）
-        // Rust 分三段处理（顺序对齐 Python 语义）：
-        //   a. extract i64 成功 → 负数检查 → fast-path（v as u64，覆盖 i64 非负范围）
-        //   b. extract i64 失败但 extract u64 成功 → fast-path（i64::MAX < v <= u64::MAX）
-        //   c. 两者皆失败 → 若 obj 是 Python int 走大整数 slow-path，否则 IntegerError
-        // BL-03a：精确 int 直接用；非精确值交 normalize(Int)（__index__ 在 Python 内执行，
-        // 异常按 Host/Control/User 传播）；Mismatch → 走下方 IntegerError。
-        let indexed_obj = normalize_int_or_none(py, obj, path)?;
-        let obj: &Bound<'_, PyAny> = match indexed_obj.as_ref() {
-            Some(v) => v.bind(py),
-            None => obj,
-        };
-        if let Some(v) = exact_int_as_i64(obj) {
-            if v < 0 {
-                return Err(ConstructError::Integer {
-                    message: format!("VarInt cannot build from negative number {}", v),
-                    path: path.to_string(),
-                });
-            }
-            let mut buf = [0u8; U64_VARINT_MAX_BYTES];
-            let len = varint_encode_u64(v as u64, &mut buf);
-            stream.write(&buf[..len]);
-            return Ok(());
-        }
-        if let Some(v) = exact_int_as_u64(obj) {
-            let mut buf = [0u8; U64_VARINT_MAX_BYTES];
-            let len = varint_encode_u64(v, &mut buf);
-            stream.write(&buf[..len]);
-            return Ok(());
-        }
-        if obj.is_instance_of::<pyo3::types::PyLong>() {
-            // Python int 但 extract u64/i64 失败 → 大整数（> 2^64）走 slow-path
-            return build_varint_bigint(py, obj, stream, path);
-        }
-        // 非 Python int（str/float/list 等）→ 与 Python "value {obj} is not an integer" 对齐
-        Err(ConstructError::Integer {
-            message: format!("value {} is not an integer", obj),
-            path: path.to_string(),
-        })
+        build_varint(py, obj, stream, path)
     }
 
     fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {

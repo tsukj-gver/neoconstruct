@@ -5,8 +5,11 @@ use pyo3::prelude::*;
 use pyo3::types::PyType;
 
 use crate::nodes::bitwise::BitwiseNode;
-use crate::nodes::struct_node::{StructField, StructNode};
+use crate::nodes::struct_node::{StructField, StructNode, ValueKind};
+use crate::nodes::struct_ref::StructRefNode;
 use crate::nodes::Node;
+
+use super::{BuiltNode, NodeMeta};
 
 /// 根节点构造的输入（字段循环与 PlanSummary 留在 compile 入口）。
 pub(crate) struct StructRootInput<'a> {
@@ -37,5 +40,15 @@ pub(crate) fn build_struct_root(input: StructRootInput<'_>) -> Node {
         Node::Bitwise(BitwiseNode::new(struct_root))
     } else {
         struct_root
+    }
+}
+
+/// 构造 StructMixin 类引用的 StructRef 节点（未声明 constructor_id 的窄例外）。
+pub(crate) fn build_struct_ref(cls: Py<PyType>) -> BuiltNode {
+    BuiltNode {
+        node: Node::StructRef(StructRefNode::new(cls)),
+        meta: NodeMeta::from(ValueKind::Instance {
+            expr_derived: false,
+        }),
     }
 }

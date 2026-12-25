@@ -51,11 +51,11 @@ def _registry_source(entries: int = 60, overlay_none: bool = False) -> str:
 
 
 def test_gate_clean_on_current_tree():
-    """当前仓库树必须 0 violations；既有/新增精确 allow 共 5 条 allowlisted。[文档]"""
+    """当前仓库树必须 0 violations；R-a/R-b/R-d 精确 allow 共 7 条 allowlisted。[文档]"""
     code, out = _run(REPO_ROOT)
     assert code == 0, f"boundary gate reported violations:\n{out}"
     assert "0 violation(s)" in out
-    assert "5 allowlisted" in out
+    assert "7 allowlisted" in out
 
 
 def test_gate_registry_invariants_hold():
@@ -283,3 +283,142 @@ def test_gate_registry_production_builder_none_flagged():
         assert code != 0
         assert "builder:None=1" in out
         assert "entries=60" in out
+
+
+def test_gate_r_e_family_only_construction_and_allow_marker():
+    """R-e: Node/Node::new 仅 family/自身 impl/cfg(test) 可通过；别名也追踪。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for d in ("src/compile", "src/nodes", "src/constructors"):
+            (root / d).mkdir(parents=True)
+        (root / "src/constructors/registry.rs").write_text(
+            _registry_source(), encoding="utf-8",
+        )
+        fixtures = {
+            "src/nodes/legacy_probe.rs":
+                "fn f() { let _ = Node::Pass(PassNode::new()); }\n",
+            "src/compile/mod.rs":
+                "fn f() { let _ = Node::Bytes(BytesNode::new_const(1)); }\n",
+            "src/constructors/pilot.rs":
+                "fn f() { let _ = Node::Array(ArrayNode::new(1, 2, 3)); }\n",
+            "src/compile/alias.rs":
+                "use crate::nodes::Node as N;\n"
+                "fn f() { let _ = N::Bytes(BytesNode::new_const(1)); }\n",
+            "src/compile/ctor.rs":
+                "fn f() { let _ = BytesNode::new(); }\n",
+        }
+        for rel, source in fixtures.items():
+            (root / rel).write_text(source, encoding="utf-8")
+        code, out = _run(root)
+        assert code != 0
+        for rel, line in (
+            ("legacy_probe.rs", 1),
+            ("compile/mod.rs", 1),
+            ("constructors/pilot.rs", 1),
+            ("alias.rs", 2),
+            ("ctor.rs", 1),
+        ):
+            assert f"{rel}:{line}" in out, out
+        assert "[R-e]" in out
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for d in ("src/compile", "src/nodes", "src/constructors"):
+            (root / d).mkdir(parents=True)
+        (root / "src/constructors/registry.rs").write_text(
+            _registry_source(), encoding="utf-8",
+        )
+        (root / "src/constructors/family_c1.rs").write_text(
+            "fn f() { let _ = Node::Bytes(BytesNode::new_const(1)); "
+            "let _ = BytesNode::new(); }\n",
+            encoding="utf-8",
+        )
+        (root / "src/nodes/foo.rs").write_text(
+            "impl FooNode { fn new() -> Self { Self } "
+            "fn make() -> Node { FooNode::new() } }\n"
+            "impl Construct for FooNode { fn f() { let _ = FooNode::new(); } }\n",
+            encoding="utf-8",
+        )
+        (root / "src/nodes/patterns.rs").write_text(
+            "fn a(n: &Node) -> bool { matches!(n, Node::Bytes(_)) }\n"
+            "fn b(n: &Node) -> bool { match n { Node::Bytes(_) => true, _ => false } }\n"
+            "fn c(n: &Node) { if let Node::Bytes(_) = n { } }\n",
+            encoding="utf-8",
+        )
+        (root / "src/nodes/cfg_test.rs").write_text(
+            "fn prod() {}\n"
+            "#[cfg(test)]\n"
+            "mod tests { fn t() { let _ = Node::Bytes(BytesNode::new_const(1)); } }\n",
+            encoding="utf-8",
+        )
+        code, out = _run(root)
+        assert code == 0, out
+        assert "0 violation(s)" in out
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "src/compile").mkdir(parents=True)
+        (root / "src/constructors").mkdir(parents=True)
+        (root / "src/constructors/registry.rs").write_text(
+            _registry_source(), encoding="utf-8",
+        )
+        (root / "src/compile/mod.rs").write_text(
+            "fn f() { let _ = Node::Bytes(BytesNode::new_const(1)); }"
+            " // boundary-allow(R-e): test-only fixture\n",
+            encoding="utf-8",
+        )
+        code, out = _run(root)
+        assert code == 0, out
+        assert "1 allowlisted" in out
+
+
+def test_gate_r_d_name_dispatch_and_descriptor_extract():
+    """R-d: 名称分派/ Descriptor extract 命中；错误文案 .name() 与非 Descriptor 放行。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for d in ("src/compile", "src/constructors"):
+            (root / d).mkdir(parents=True)
+        (root / "src/constructors/registry.rs").write_text(
+            _registry_source(), encoding="utf-8",
+        )
+        (root / "src/compile/mod.rs").write_text(
+            "fn a(x: &PyAny) -> bool { x.get_type().name().unwrap() == \"Bytes\" }\n"
+            "fn b(x: &PyAny) -> &'static str { type(x).__name__ }\n"
+            "fn c(x: &PyAny) -> bool { match x.get_type().name().unwrap() "
+            "{ \"Bytes\" => true, _ => false } }\n",
+            encoding="utf-8",
+        )
+        (root / "src/constructors/family_c1.rs").write_text(
+            "fn f(x: &PyAny) { let _ = x.extract::<BytesDescriptor>(); }\n",
+            encoding="utf-8",
+        )
+        code, out = _run(root)
+        assert code != 0
+        assert "[R-d]" in out
+        assert "src/compile/mod.rs:1" in out
+        assert "src/compile/mod.rs:2" in out
+        assert "src/compile/mod.rs:3" in out
+        assert "src/constructors/family_c1.rs:1" in out
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for d in ("src/compile", "src/constructors"):
+            (root / d).mkdir(parents=True)
+        (root / "src/constructors/registry.rs").write_text(
+            _registry_source(), encoding="utf-8",
+        )
+        (root / "src/compile/mod.rs").write_text(
+            "fn diag(x: &PyAny) -> String { "
+            "format!(\"got {}\", x.get_type().name().unwrap_or_default()) }\n"
+            "fn value(x: &PyAny) -> String { "
+            "format!(\"{}\", x.extract::<Py<String>>().unwrap()) }\n",
+            encoding="utf-8",
+        )
+        (root / "src/constructors/family_c1.rs").write_text(
+            "fn f(x: &PyAny) { let _ = x.extract::<Py<BytesDescriptor>>(); }"
+            " // boundary-allow(R-d): pyclass field\n",
+            encoding="utf-8",
+        )
+        code, out = _run(root)
+        assert code == 0, out
+        assert "1 allowlisted" in out

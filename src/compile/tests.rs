@@ -7,6 +7,7 @@ use crate::constructors::shared::collect_local_names;
 use crate::descriptors::{BytesDescriptor, FormatFieldDescriptor, GreedyBytesDescriptor};
 use crate::expr::ExprOp;
 use crate::nodes::format_field::PythonFormat;
+use crate::nodes::Node;
 use pyo3::types::{PyBytes, PyDict, PyList, PyString, PyTuple};
 use std::collections::HashMap;
 

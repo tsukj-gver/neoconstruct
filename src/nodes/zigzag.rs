@@ -12,15 +12,15 @@
 //!
 //! ## 设计选择
 //!
-//! 不通过组合 VarIntNode 实现（避免 Box<Node> 间接），而是直接复用 VarIntNode
-//! 的 parse/build 方法。ZigZag 仅多一次 XOR + shift，组合 Node
+//! 不通过组合 VarIntNode 实现（避免 Box<Node> 间接），而是直接共享 VarInt
+//! 的 LEB128 编解码 helper。ZigZag 仅多一次 XOR + shift，组合 Node
 //! 会引入额外 dispatch 开销。
 
 use super::common::obj_type_name;
 use super::{PyTraverseError, PyVisit};
 use crate::context::Context;
 use crate::error::ConstructError;
-use crate::nodes::varint::VarIntNode;
+use crate::nodes::varint::{build_varint, parse_varint};
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use crate::value_gate::{exact_int, exact_int_as_u64, normalize_int_or_none};
@@ -59,12 +59,11 @@ impl super::Construct for ZigZagNode {
         &self,
         py: Python<'py>,
         stream: &mut ParseStream<'_>,
-        ctx: &mut Context<'py>,
+        _ctx: &mut Context<'py>,
         path: &mut Path,
     ) -> Result<Py<PyAny>, ConstructError> {
-        // 复用 VarIntNode 解码（得到无符号 zz 值），再做 ZigZag 反变换
-        let zz_node = VarIntNode::new();
-        let zz_py = zz_node.parse(py, stream, ctx, path)?;
+        // 共享 VarInt 解码 helper（得到无符号 zz 值），再做 ZigZag 反变换
+        let zz_py = parse_varint(py, stream, path)?;
         // VarInt 解码结果是精确 int（内核自建）；越界是内部不变量，不丢 PyErr 文本。
         let zz: u64 = exact_int_as_u64(zz_py.bind(py)).ok_or_else(|| {
             crate::error::invariant(pyo3::exceptions::PyTypeError::new_err(
@@ -83,7 +82,7 @@ impl super::Construct for ZigZagNode {
         py: Python<'_>,
         obj: &Bound<'_, PyAny>,
         stream: &mut BuildStream,
-        ctx: &mut Context<'_>,
+        _ctx: &mut Context<'_>,
         path: &mut Path,
     ) -> Result<(), ConstructError> {
         // BL-03a：精确 int 直接 C 级；否则 normalize(Int)。非 int 或超 i64 都归
@@ -101,10 +100,9 @@ impl super::Construct for ZigZagNode {
         // val >> 63：i64 算术右移，负数为 -1（all-ones），正数为 0。
         // XOR 等价于"负数时翻转所有位"。结果 as u64 提供无符号位模式给 VarInt 编码。
         let zz: u64 = ((val << 1) ^ (val >> 63)) as u64;
-        // 复用 VarIntNode build（fast-path + slow-path）
+        // 共享 VarInt 编码 helper（fast-path + slow-path）
         let zz_obj = zz.into_py(py);
-        let zz_node = VarIntNode::new();
-        zz_node.build(py, zz_obj.bind(py), stream, ctx, path)
+        build_varint(py, zz_obj.bind(py), stream, path)
     }
 
     fn sizeof(&self, _py: Python<'_>, _ctx: &Context<'_>) -> Result<usize, ConstructError> {

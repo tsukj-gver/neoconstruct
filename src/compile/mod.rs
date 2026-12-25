@@ -30,11 +30,10 @@
 // clippy 对带文档注释的 thread_local! 宏误报 missing_const_for_thread_local（初始化器已是 const）。
 #![allow(clippy::missing_const_for_thread_local)]
 
-use crate::constructors::{BuilderFrame, BuiltNode, NodeMeta};
+use crate::constructors::{BuilderFrame, BuiltNode};
 use crate::error::ConstructError;
 use crate::nodes::struct_node::{FieldMode, InitDefault, StructField, ValueKind};
-use crate::nodes::struct_ref::StructRefNode;
-use crate::nodes::{Construct, Node};
+use crate::nodes::Construct;
 use crate::schema::CompiledSchema;
 use crate::value_gate::{repr_user, type_dict_lookup};
 use pyo3::prelude::*;
@@ -423,12 +422,7 @@ fn build_node_struct_ref_or_unknown(
     if let Ok(cls_type) = desc.downcast::<PyType>() {
         if is_structmixin_subclass(cls_type) {
             let cls: Py<PyType> = cls_type.clone().unbind();
-            return Ok(BuiltNode {
-                node: Node::StructRef(StructRefNode::new(cls)),
-                meta: NodeMeta::from(crate::nodes::struct_node::ValueKind::Instance {
-                    expr_derived: false,
-                }),
-            });
+            return Ok(crate::constructors::family_struct::build_struct_ref(cls));
         }
     }
     // 全部失败 → Compilation error

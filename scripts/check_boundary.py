@@ -23,6 +23,19 @@ R-b  No ``impl From<PyErr> for ConstructError`` anywhere in ``src/`` (implicit
      ``src/nodes/**``.
 R-c  No quoted protocol-name string literals (``"__index__"`` etc.) anywhere
      in ``src/`` — runtime probing of user protocols by name is banned.
+R-d  ``src/compile/**`` and ``src/constructors/**`` must not dispatch by
+     type name (``type(x).__name__`` / ``.name()`` comparisons or match
+     arms) or read Descriptor classes via ``extract::<*Descriptor>``.
+     Diagnostic-only ``.name()`` formatting is not a dispatch. Descriptor
+     pyclass field reads need a precise same-line ``boundary-allow(R-d)``
+     marker.
+R-e  Production ``Node`` construction is family-only: ``Node::Variant(``
+     and ``XxxNode::new(`` are allowed only in
+     ``src/constructors/family_*.rs``, in a node's own ``impl`` block
+     (``XxxNode::new`` only), in ``#[cfg(test)]`` blocks or under ``tests/``.
+     Patterns (``match``/``if let``/``matches!``) are not constructions;
+     ``use ...Node as Alias`` aliases are tracked. Same-line
+     ``boundary-allow(R-e)`` markers are counted (expected count: 0).
 R-07d  BL-07d deletion regression gate (constructor dispatch stays ID/spec-
      based): deleted adapter-duck/legacy symbols (``is_adapter_like``,
      ``build_node_legacy``, ``STRUCTMIXIN_COMPILED_ATTR``,
@@ -36,14 +49,13 @@ R-07d  BL-07d deletion regression gate (constructor dispatch stays ID/spec-
      the registry must hold exactly EXPECTED_REGISTRY_IDS entries with no
      production ``builder: None``. NOT gated (open by decision): the
      classify definition / SequenceField internal use, the Python-side
-     collector mirror in ``python/neoconstruct``, the compile family-file
-     split, R-d/R-e.
+     collector mirror in ``python/neoconstruct``.
 
 Exceptions must be explicit, fixed and documented:
 - File-level: only ``src/value_gate.rs`` and ``src/call_user.rs`` (excluded
   from the R-a scope above; they ARE the two allowed L7 doors).
 - Line-level: a trailing comment ``// boundary-allow(R-a): <reason>`` (or
-  R-b / R-c) exempts exactly that line. Every such marker is reported so it
+  R-b / R-c / R-d / R-e) exempts exactly that line. Every such marker is reported so it
   stays reviewable.
 
 LIMITATIONS (by design, keep the script simple):
@@ -87,6 +99,8 @@ RA_EXEMPT_FILES = ("src/value_gate.rs", "src/call_user.rs")  # the L7 doors
 RB_SCOPE_DIRS = ("src",)  # From<PyErr> rule scans all of src/
 RB_MAP_ERR_SCOPE_DIRS = ("src/nodes",)
 RC_SCOPE_DIRS = ("src",)
+RD_SCOPE_DIRS = ("src/compile", "src/constructors")
+RE_FAMILY_FILE = re.compile(r"^src/constructors/family_[^/]+\.rs$")
 
 PROTOCOL_NAMES = (
     "index", "float", "int", "trunc", "buffer", "hash", "repr", "iter",
@@ -138,10 +152,10 @@ FN_ALLOWLIST = {
     ("src/nodes/hex.rs", "load_hex_display_classes"),
     ("src/nodes/hex.rs", "load_hexdump_display_classes"),
 }
-ALLOW_MARKER = re.compile(r"boundary-allow\((R-[abc])\)")
+ALLOW_MARKER = re.compile(r"boundary-allow\((R-[a-e])\)")
 # R-07d violations are NOT line-marker exemptible: the deleted-symbol and
 # name-dispatch bans are structural, so exceptions go through the fixed
-# allowlists above only. (ALLOW_MARKER deliberately covers R-a/R-b/R-c only;
+# allowlists above only. (ALLOW_MARKER covers R-a through R-e only;
 # "boundary-allow(R-07d)" is treated as plain text.)
 
 # --------------------------------------------------------------- R-07d ----
@@ -586,6 +600,213 @@ def check(rel: str, path: Path, hits: list[Hit], allowed: list[Hit]) -> None:
                     "name-based type dispatch literal (Renamed/__module__/"
                     "StructMixin/BitStructMixin)")
 
+    # R-d / R-e whole-file production checks (scan() has already dropped
+    # #[cfg(test)] blocks and test-only outline modules).
+    raw_by_line = {entry[0]: entry[3] for entry in scan_lines}
+    code_by_line = {entry[0]: entry[1] for entry in scan_lines}
+    aux_seen: set[tuple[str, int]] = set()
+
+    def record_aux(rule: str, line_no: int, reason: str) -> None:
+        if (rule, line_no) in aux_seen:
+            return
+        aux_seen.add((rule, line_no))
+        raw = raw_by_line.get(line_no, "")
+        code = code_by_line.get(line_no, "")
+        hit = Hit(rule, rel, line_no, raw.strip(), reason)
+        if rule in ALLOW_MARKER.findall(raw):
+            allowed.append(hit)
+        else:
+            hits.append(hit)
+
+    if rel.startswith(RD_SCOPE_DIRS):
+        for m in re.finditer(r"\.__name__\b", depth_full):
+            record_aux("R-d", line_of(m.start()),
+                       "type-name string dispatch (.__name__)")
+
+        def name_call_is_dispatch(pos: int) -> bool:
+            line_start = depth_full.rfind("\n", 0, pos) + 1
+            line_end = depth_full.find("\n", pos)
+            if line_end < 0:
+                line_end = len(depth_full)
+            before_line = depth_full[line_start:pos]
+            after_line = depth_full[pos:line_end]
+            string_lit = r"""(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')"""
+            if re.search(r"(?:==|!=)", after_line) and re.search(string_lit, after_line):
+                return True
+            if re.search(r"(?:==|!=)", before_line) and re.search(string_lit, before_line):
+                return True
+            if re.search(r"\bmatch\b", before_line):
+                brace = depth_full.find("{", pos)
+                semi = depth_full.find(";", pos)
+                if brace != -1 and (semi == -1 or brace < semi):
+                    depth = 0
+                    k = brace
+                    while k < len(depth_full):
+                        if depth_full[k] == "{":
+                            depth += 1
+                        elif depth_full[k] == "}":
+                            depth -= 1
+                            if depth == 0:
+                                break
+                        k += 1
+                    block = depth_full[brace + 1:k]
+                    if re.search(
+                        r"""(?m)^\s*(?:\|\s*)*["'][^"']*["']\s*(?:\||=>)""",
+                        block,
+                    ):
+                        return True
+            return False
+
+        for m in re.finditer(r"\.name\(\)", depth_full):
+            if name_call_is_dispatch(m.start()):
+                record_aux("R-d", line_of(m.start()),
+                           "type-name .name() dispatch")
+
+        for m in re.finditer(
+            r"\.extract::<[^\n;]*?\b[A-Za-z_]\w*Descriptor\b", depth_full
+        ):
+            record_aux("R-d", line_of(m.start()),
+                       "Descriptor extract dispatch/parameter read")
+
+    family_file = bool(RE_FAMILY_FILE.match(rel))
+    if not family_file:
+        aliases: dict[str, str] = {}
+        for use in re.finditer(r"\buse\b[^;]+;", depth_full):
+            for am in re.finditer(
+                r"\b([A-Za-z_]\w*)\s+as\s+([A-Za-z_]\w*)", use.group(0)
+            ):
+                original, alias = am.group(1), am.group(2)
+                if original == "Node" or original.endswith("Node"):
+                    aliases[alias] = original
+
+        def impl_target(header: str) -> str | None:
+            h = re.split(r"\bwhere\b", header.strip())[0]
+            target = re.split(r"\bfor\b", h)[-1].strip()
+            target = re.sub(r"<[^<>]*>\s*$", "", target)
+            tm = re.search(r"([A-Za-z_]\w*)\s*$", target)
+            return tm.group(1) if tm else None
+
+        impl_ranges: list[tuple[int, int, str]] = []
+        for im in re.finditer(r"\bimpl\b", depth_full):
+            j = im.end()
+            while j < len(depth_full) and depth_full[j] not in "{;":
+                j += 1
+            if j >= len(depth_full) or depth_full[j] == ";":
+                continue
+            target = impl_target(depth_full[im.end():j])
+            if target is None:
+                continue
+            depth = 0
+            k = j
+            while k < len(depth_full):
+                if depth_full[k] == "{":
+                    depth += 1
+                elif depth_full[k] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                k += 1
+            impl_ranges.append((im.start(), k, target))
+
+        def inside_impl(pos: int) -> str | None:
+            for start, end, target in impl_ranges:
+                if start <= pos <= end:
+                    return target
+            return None
+
+        def inside_matches(pos: int, spans: list[tuple[int, int]]) -> bool:
+            return any(start <= pos <= end for start, end in spans)
+
+        matches_spans: list[tuple[int, int]] = []
+        for mm in re.finditer(r"\bmatches\s*!\s*\(", depth_full):
+            open_pos = mm.end() - 1
+            close = _matching_paren(depth_full, open_pos)
+            if close != -1:
+                matches_spans.append((mm.start(), close))
+
+        def let_pattern(pos: int) -> bool:
+            start = max(depth_full.rfind(ch, 0, pos) for ch in "\n;{}") + 1
+            if not re.search(r"\blet\b", depth_full[start:pos]):
+                return False
+            j = pos
+            while j < len(depth_full) and depth_full[j] not in ";{":
+                j += 1
+            tail = depth_full[pos:j]
+            return re.search(r"(?<![=!<>])=(?![=>])", tail) is not None
+
+        def match_pattern(pos: int) -> bool:
+            paren = bracket = brace = 0
+            j = pos
+            limit = min(len(depth_full), pos + 5000)
+            while j < limit:
+                if depth_full.startswith("=>", j) and paren == bracket == brace == 0:
+                    return True
+                ch = depth_full[j]
+                if ch in "([{":
+                    if ch == "(":
+                        paren += 1
+                    elif ch == "[":
+                        bracket += 1
+                    else:
+                        brace += 1
+                elif ch in ")]}":
+                    if ch == ")" and paren == 0:
+                        return False
+                    if ch == "]" and bracket == 0:
+                        return False
+                    if ch == "}" and brace == 0:
+                        return False
+                    if ch == ")":
+                        paren -= 1
+                    elif ch == "]":
+                        bracket -= 1
+                    else:
+                        brace -= 1
+                elif paren == bracket == brace == 0 and ch in ";,{":
+                    return False
+                j += 1
+            return False
+
+        node_path = (
+            r"(?P<path>[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*)"
+            r"\s*::\s*(?P<variant>[A-Z]\w*)\s*\("
+        )
+        for m in re.finditer(node_path, depth_full):
+            path_parts = [p.strip() for p in m.group("path").split("::")]
+            base = path_parts[-1]
+            canonical = aliases.get(base, base)
+            if canonical != "Node":
+                continue
+            pos = m.start()
+            if inside_matches(pos, matches_spans) or let_pattern(pos) or match_pattern(pos):
+                continue
+            record_aux(
+                "R-e",
+                line_of(pos),
+                f"Node::{m.group('variant')} construction outside family builder",
+            )
+
+        new_path = (
+            r"(?P<path>[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*)"
+            r"\s*::\s*new\s*\("
+        )
+        for m in re.finditer(new_path, depth_full):
+            path_parts = [p.strip() for p in m.group("path").split("::")]
+            base = path_parts[-1]
+            canonical = aliases.get(base, base)
+            if not (canonical == "Node" or canonical.endswith("Node")):
+                continue
+            pos = m.start()
+            if rel.startswith("src/nodes/") and canonical != "Node":
+                target = inside_impl(pos)
+                if target is not None and aliases.get(target, target) == canonical:
+                    continue
+            record_aux(
+                "R-e",
+                line_of(pos),
+                f"{canonical}::new construction outside family builder",
+            )
+
 
 # ------------------------------------------------------------------ main ---
 
@@ -613,7 +834,7 @@ def main(argv: list[str] | None = None) -> int:
             continue  # compiled only under #[cfg(test)] (see CFG_TEST_OUTLINE_MOD)
         check(rel.replace("\\", "/"), path, hits, allowed)
 
-    for rule in ("R-a", "R-b", "R-c", "R-07d"):
+    for rule in ("R-a", "R-b", "R-c", "R-d", "R-e", "R-07d"):
         rule_hits = [h for h in hits if h.rule == rule]
         rule_allowed = [h for h in allowed if h.rule == rule]
         status = "clean" if not rule_hits else f"{len(rule_hits)} violation(s)"
