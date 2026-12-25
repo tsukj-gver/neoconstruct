@@ -121,6 +121,9 @@ cargo test --release --test bench_context_ops -- --nocapture --ignored
 
 # Python 基准套件（neoconstruct vs construct 2.10.70）
 .venv/bin/python bench/bench_struct.py              # 其余脚本与参数见 bench/README.md
+
+# old→new 同语义普通路径回归门禁（两个 venv 需事先装好对应版本；协议见 performance.md）
+python bench/perf_gate.py --base-python <base>/.venv/bin/python --after-python <after>/.venv/bin/python --rounds 48
 ```
 
 结果写入 `bench/results/`（已 gitignore，不随仓库分发）。基准需要同时访问两个实现：`bench_struct.py` 与各集成基准脚本使用与 conftest 相同的 venv 解析顺序；`bench_expr` / `bench_bitstream` / `bench_stages` / `bench_breakdown` 仍要求主解释器同时安装两个实现。
@@ -173,7 +176,7 @@ npx commitlint --from origin/main --to HEAD --verbose
 3. **parity 是回归网，不是正确性的唯一来源。** parity 表示"与 `construct==2.10.70` 的观测行为一致"；neoconstruct 的自主语义（声明式 dataclass API、编译期 fail-fast、显式错误）由 integration / errors 测试锁定；与参考实现的有意差异写进 [limitations.md](limitations.md)。有意不比的维度用 `pytest.skip` 并写明原因；用 `check_parse=False` 之类的开关关闭某个维度时必须留下说明。
 4. **错误断言优先类型与 `path`，其次才是消息。** 用 `pytest.raises(StreamError)` 加 `exc_info.value.path == "root.items[2].b"`；消息子串只用于补充核对关键数值（如 `expected 4, got 3`），**不得**作为判断错误类型的依据。此前的教训：曾按消息子串（"unresolved" / "未解析"）猜测前向引用未解析来安装延迟编译桩，造成误判；已改为按 `UnresolvedReferenceError` 类型分派，并由 `tests/integration/test_python_contract_regressions.py` 锁定。消息文本不是稳定契约。
 5. **回归测试要越过实现内部的阈值。** 只在阈值内取值的用例可能"偶然通过"：CPython 小整数缓存上限 256 → 用 301 次迭代（`test_index_terminator_beyond_small_int_cache_parse_and_build`）；表达式槽位内联容量 16 → 用 20 个槽位；`PyLong_AsLongLong` 返回 `-1` 的歧义 → 单独用例；整数边界 0 / 最大值 / 超界各一。
-6. **性能与功能分开。** pytest 中不放时间断言；性能验证走 `bench/`（多次采样取中位数、Welch t 检验）与 ignored 的 Rust 微基准；perf 敏感改动附前后对比。`tests/integration/test_checksum_bench.py` 是开发自检脚本，pytest 不会从中收集用例，属历史遗留位置（见 §7）。
+6. **性能与功能分开。** pytest 中不放时间断言；性能验证走 `bench/`（相对 construct 的加速比：多次采样取中位数、Welch t 检验）与 ignored 的 Rust 微基准，old→new 回归用 `bench/perf_gate.py` 的门禁协议（逐轮交替、几何平均点值、log-ratio t 区间）；perf 敏感改动附前后对比。`tests/integration/test_checksum_bench.py` 是开发自检脚本，pytest 不会从中收集用例，属历史遗留位置（见 §7）。
 7. **Rust 侧约定。** `#[cfg(test)]` 与被测代码同文件；错误映射同时覆盖 fast path 与 slow path（`src/error.rs`）；每个 `unsafe` 块带 `SAFETY` 注释写明前置条件与借用对象的 owner / 保活窗口；涉及借用槽位的改动必须配第 5 条要求的回归。
 
 ## 7. 已知缺口与改进优先级
@@ -187,7 +190,7 @@ npx commitlint --from origin/main --to HEAD --verbose
 | 中 | Python 侧无 lint / type gate | 无 ruff / mypy / pyright 配置，CI 不运行 | 引入 ruff 与 mypy（或 pyright）检查 `python/`，加入 CI |
 | 中 | parity / system 环境缺失时不跳过 | 回退 `sys.executable` 后以失败收场，本地易误判为回归 | conftest 探测参考实现可导入性，缺失时 skip 并醒目提示；CI 用开关禁止 skip |
 | 中 | 无覆盖率度量 | 无 coverage 配置或上报 | 本地 `pytest-cov` 报告；新节点的覆盖率作为评审参考 |
-| 中 | 性能回归无阻断门禁 | `bench/results/` 不入库；[performance.md](performance.md) 的数字为历史快照。nightly.yml 已定时记录 Rust 微基准与 `bench_stages` / `bench_breakdown`（见 §4），但仅记录、无阈值：共享 runner 上无已批准预算，带加速比 gate 的 bench 脚本未在共享 runner 上验证，不接入 | bench 报告带版本与 commit；在专用/固定环境 runner 上验证现有加速比 gate 后接入定时阻断 |
+| 中 | 性能回归门禁的 CI 阻断 job 未激活 | old→new 同语义普通路径的门禁脚本 `bench/perf_gate.py` 已落地（固定用例、逐轮交替、点值/CI、JSON 审计留档；只有满足正式协议下限（轮次 ≥48 等）且环境一致/绑核生效的运行才是门禁证据，冒烟/诊断/错误一律退出码 2；决策与统计由 `tests/unit/test_perf_gate.py` 覆盖），但**没有 CI job 调用它**；`bench/results/` 不入库；[performance.md](performance.md) 的数字为手动对照快照；nightly.yml 仅记录 Rust 微基准与 `bench_stages` / `bench_breakdown`（见 §4）：共享 runner 上无已批准预算，带加速比 gate 的 bench 脚本未在共享 runner 上验证，不接入 | 在专用/固定环境 runner 上预注册 baseline 包并验证 `perf_gate.py` 的噪声与阈值后，接入阻断 job（需维护者决策）；报告作为 artifact 留档 |
 | 中 | 并发/重入与共享计划 GC 无独立 CI job | 已有 `tests/unit/test_plan_concurrency.py`、`test_plan_shared_gc.py`，随全量 `python-tests` 运行；仅覆盖 GIL 约束、非 free-threaded | 如需阻断，将两个文件纳入 `gates.yml` 具名 step |
 | 低 | 测试文件位置 / 自述不一致 | `test_checksum_bench.py` 是脚本却位于 `tests/integration/`；`test_repeat_until_descriptor.py` 自述"无 pytest"但由 pytest 收集 | 迁移到 `bench/` 或更正说明 |
 | 低 | Rust doc-tests 为空 | 仅一个 `sh` 代码块被忽略 | 为 Rust 公开 API 的 `///` 示例补 doctest |
