@@ -563,35 +563,6 @@ mod tests {
     }
 
     // ======================================================================
-    // StopField 携带 path（错误追踪）
-    // ======================================================================
-
-    #[test]
-    fn stop_field_carries_path_string() {
-        // StopField 错误携带 path 字段，便于追踪
-        with_py(|py| {
-            let node = StopIfNode::new(StopIfCondition::Always);
-            let mut stream = ParseStream::new(b"");
-            let mut ctx = Context::new_root(py).expect("ctx");
-            let mut path = Path::new();
-            path.push_field("stop_field");
-            let err = node
-                .parse(py, &mut stream, &mut ctx, &mut path)
-                .expect_err("StopField");
-            match err {
-                ConstructError::StopField { path: p } => {
-                    assert!(
-                        p.contains("stop_field"),
-                        "path should contain field name: {}",
-                        p
-                    );
-                }
-                other => panic!("expected StopField, got {:?}", other),
-            }
-        });
-    }
-
-    // ======================================================================
     // parse/build 对称性
     // ======================================================================
 

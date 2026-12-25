@@ -1,12 +1,12 @@
 //! 层/职责：L7 —— CPython 实例/dict 操作辅助（unsafe 集中点）。
-//! 实例构造辅助：[`create_class`] 与 [`force_setattr`]。
+//! 实例构造辅助：[`create_class`]。
 //!
-//! 参考：pydantic-core `validators/model.rs`（create_class / force_setattr）。
+//! 参考：pydantic-core `validators/model.rs`（create_class）。
 //!
 //! ## 设计动机
 //!
 //! 实例构造完整在 Rust 侧进行：通过 CPython C API 直接调用 `tp_new` 创建
-//! 空实例，再用 `PyObject_GenericSetAttr` 整体替换 `__dict__`。
+//! 空实例，parse 随后直接写入实例自带的 `__dict__`。
 //! 相比在 Python 侧执行 `cls(**dict)` 的方案，避免了 O(N²) kwargs
 //! unpacking 开销，且实例不跨 FFI 边界中转。
 //!
@@ -14,8 +14,6 @@
 //!
 //! - [`create_class`] 对应 `pydantic_core::validators::model::create_class`
 //!   （model.rs:348-365）：从类型对象读 `tp_new` 槽位调用。
-//! - [`force_setattr`] 对应 `pydantic_core::validators::model::force_setattr`
-//!   （model.rs:381-394）：直接调 `PyObject_GenericSetAttr` 绕过自定义 `__setattr__`。
 //!
 //! ## ABI 模式
 //!
@@ -94,53 +92,6 @@ pub fn create_class<'py>(cls: &Bound<'py, PyType>) -> PyResult<Bound<'py, PyAny>
     // 且 Python 异常已挂起——from_owned_ptr_or_err 会检测 null 并通过 PyErr::fetch
     // 取出异常转为 PyErr。成功时 instance_ptr 为新分配的 Python 对象，所有权移交给 Bound。
     unsafe { Bound::from_owned_ptr_or_err(py, instance_ptr) }
-}
-
-/// 强制设置属性，绕过自定义 `__setattr__`（直接调 `PyObject_GenericSetAttr`）。
-///
-/// 用于整体替换实例的 `__dict__`，兼容 frozen dataclass（其 `__setattr__` 会 raise
-/// `FrozenInstanceError`）。与 pydantic-core `force_setattr`
-/// （model.rs:381-394）语义一致。
-///
-/// # 参数
-///
-/// - `py`：GIL token。
-/// - `obj`：待设置属性的 Python 对象。
-/// - `attr_name`：属性名（实现 `IntoPy<Py<PyAny>>`，如 `&str`、`Py<PyString>`）。
-/// - `value`：属性值（实现 `IntoPy<Py<PyAny>>`）。
-///
-/// # 返回
-///
-/// 成功返回 `Ok(())`，失败返回 `PyErr`（C API 返回 -1 时取出挂起的异常）。
-///
-/// # 安全性
-///
-/// `PyObject_GenericSetAttr` 是 CPython 公开 C API（limited API 包含），等价
-/// `object.__setattr__`。调用前必须持有 GIL（由 `py: Python<'_>` 参数保证）。
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn force_setattr<N, V>(
-    py: Python<'_>,
-    obj: &Bound<'_, PyAny>,
-    attr_name: N,
-    value: V,
-) -> PyResult<()>
-where
-    N: pyo3::conversion::IntoPy<Py<PyAny>>,
-    V: pyo3::conversion::IntoPy<Py<PyAny>>,
-{
-    // into_py 返回 Py<PyAny>（拥有所有权的 Python 对象指针）。
-    let attr_name = attr_name.into_py(py);
-    let value = value.into_py(py);
-    // SAFETY: 持有 GIL（由 py 参数保证），obj.as_ptr / attr_name.as_ptr / value.as_ptr
-    // 均为有效的 Python 对象指针。PyObject_GenericSetAttr 是 CPython 标准 C API。
-    let result =
-        unsafe { ffi::PyObject_GenericSetAttr(obj.as_ptr(), attr_name.as_ptr(), value.as_ptr()) };
-    if result == -1 {
-        // C API 返回 -1 表示出错，Python 异常已挂起，fetch 取出转为 PyErr。
-        Err(PyErr::fetch(py))
-    } else {
-        Ok(())
-    }
 }
 
 /// 创建一个 interned `Py<PyString>`（供 [`crate::nodes::struct_node::FieldName`] 缓存使用）。
@@ -379,99 +330,6 @@ mod tests {
                 instance.is_instance(cls.bind(py)).expect("is_instance"),
                 "should be Point instance"
             );
-        });
-    }
-
-    // ======================================================================
-    // force_setattr
-    // ======================================================================
-
-    #[test]
-    fn force_setattr_writes_attribute() {
-        with_py(|py| {
-            let cls = make_simple_class(py, "Box");
-            let instance = create_class(&cls).expect("create_class");
-            let value = 42i64.into_py(py);
-            force_setattr(py, &instance, "x", value).expect("force_setattr");
-            let x: i64 = instance
-                .getattr("x")
-                .expect("getattr")
-                .extract()
-                .expect("extract");
-            assert_eq!(x, 42);
-        });
-    }
-
-    #[test]
-    fn force_setattr_replaces_dict() {
-        // 核心场景：整体替换 __dict__。
-        with_py(|py| {
-            let cls = make_simple_class(py, "Replaced");
-            let instance = create_class(&cls).expect("create_class");
-
-            // 构造独立 dict 并 set_item
-            let dict = PyDict::new_bound(py);
-            dict.set_item("a", 1i64).expect("set a");
-            dict.set_item("b", 2i64).expect("set b");
-
-            // 整体替换 __dict__
-            force_setattr(py, &instance, "__dict__", dict.into_any().unbind())
-                .expect("force_setattr __dict__");
-
-            // 验证属性可读
-            let a: i64 = instance
-                .getattr("a")
-                .expect("getattr a")
-                .extract()
-                .expect("extract a");
-            let b: i64 = instance
-                .getattr("b")
-                .expect("getattr b")
-                .extract()
-                .expect("extract b");
-            assert_eq!(a, 1);
-            assert_eq!(b, 2);
-        });
-    }
-
-    #[test]
-    fn force_setattr_bypasses_frozen_dataclass_setattr() {
-        // frozen dataclass 生成的 __setattr__ 会 raise FrozenInstanceError。
-        // force_setattr 走 PyObject_GenericSetAttr，应绕过拦截。
-        with_py(|py| {
-            let code = concat!(
-                "from dataclasses import dataclass\n",
-                "@dataclass(frozen=True)\n",
-                "class Frozen:\n",
-                "    x: int = 0\n",
-            );
-            let globals = PyDict::new_bound(py);
-            py.run_bound(code, Some(&globals), None)
-                .expect("define Frozen");
-            let cls = globals
-                .get_item("Frozen")
-                .expect("get_item ok")
-                .expect("Frozen exists")
-                .extract::<Py<PyType>>()
-                .expect("extract");
-
-            let instance = create_class(cls.bind(py)).expect("create_class");
-
-            // 普通 setattr 应失败（frozen）
-            let normal_result = instance.setattr("x", 100i64);
-            assert!(
-                normal_result.is_err(),
-                "normal setattr should fail on frozen dataclass"
-            );
-
-            // force_setattr 应成功
-            force_setattr(py, &instance, "x", 100i64.into_py(py)).expect("force_setattr on frozen");
-            let x: i64 = instance
-                .getattr("x")
-                .expect("getattr")
-                .extract()
-                .expect("extract");
-            assert_eq!(x, 100);
         });
     }
 

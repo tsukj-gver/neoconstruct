@@ -20,7 +20,7 @@
 //!
 //! ## 性能要点
 //!
-//! - **lazy path**：成功路径不调 `path.push_index/pop`，
+//! - **lazy path**：成功路径不维护可变 Path 栈，
 //!   子节点返回 Err 时通过 `ConstructError::push_path_index(i)` 重建索引段。
 //!   特殊：parse 的"吞错误回退"分支丢弃错误，不重建 path（对齐 Python `except Exception`）。
 //! - **PyList Vec 中转**：用 `Vec<Py<PyAny>>` 收集元素后一次性 `PyList::new_bound`。
@@ -52,7 +52,7 @@ use pyo3::types::PyList;
 /// 2. 保存外层 `ctx._index`（嵌套数组支持）
 /// 3. `loop`：
 ///    - 记录 `fallback = stream.tell()`
-///    - 设置 `ctx._index = i`、`path.push_index(i)`
+///    - 设置 `ctx._index = i`（Path 保持 root；错误路径由 `push_path_index` 重建）
 ///    - inner.parse：
 ///      - Ok(elem)：若 !discard，append 到 list；i += 1；继续
 ///      - Err(StopField)：seek 回 fallback，break
@@ -134,7 +134,7 @@ impl super::Construct for GreedyRangeNode {
             let fallback = stream.tell();
 
             ctx.set_index(i);
-            // lazy path：成功路径不调 path.push_index/pop。
+            // lazy path：成功路径不维护可变 Path 栈。
             //
             // BL-04b：每迭代 = 事务（CommitOnOkRollbackAll）：Ok → commit；任何 Err（含
             // StopField）→ 回滚本迭代（终止迭代不算成功元素）。
@@ -202,7 +202,7 @@ impl super::Construct for GreedyRangeNode {
 
         for (i, elem) in items.into_iter().enumerate() {
             ctx.set_index(i);
-            // lazy path：成功路径不调 path.push_index/pop。每迭代 = 事务（BL-04b）。
+            // lazy path：成功路径不维护可变 Path 栈。每迭代 = 事务。
             let elem_bound = elem.bind(py);
             let tx = ctx.run_transaction(py, TxPolicy::CommitOnOkRollbackAll, |ctx| {
                 self.inner.build(py, elem_bound, stream, ctx, path)

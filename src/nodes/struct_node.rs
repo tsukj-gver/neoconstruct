@@ -10,7 +10,7 @@
 //!   `instance.getattr("__dict__")` 借用实例的 dict → 逐字段解析并直接 `set_item`
 //!   写入实例 dict（不经过 `tp_setattro`，天然绕过 frozen 拦截）→ 可选调用
 //!   `__post_init__`。返回最终的用户类实例（不是 dict），消除 Python 侧
-//!   `cls(**dict)` O(N²) 开销，且无需 `force_setattr` 整体替换。
+//!   `cls(**dict)` O(N²) 开销，且无需额外整体替换实例 dict。
 //! - **build**：逐字段从 Python 对象 `getattr` 取值，递归子节点构建，写入 stream。
 //! - **sizeof**：累加所有字段 sizeof；任一字段返回 Err 则整体返回 Err。
 //!
@@ -18,12 +18,12 @@
 //!
 //! parse 借用实例自带的 `__dict__`（而非新建独立 dict 后整体替换）：
 //! 语义不变（parse 返回用户类实例、兼容 frozen dataclass、绕过自定义
-//! `__setattr__`），并消除中间 dict 创建与 `force_setattr` 固定开销
+//! `__setattr__`），并消除中间 dict 创建与整体替换的固定开销
 //! （合计 ~62-98ns/parse）。
 //!
 //! ## 路径追踪（成功路径零成本）
 //!
-//! 成功路径**不**调用 `path.push_field`/`path.pop`（消除每字段 `String` 堆分配）。
+//! 成功路径**不**维护可变 Path 栈（消除每字段 `String` 堆分配）。
 //! 子节点返回 `Err` 时，通过 [`ConstructError::push_path_segment`] 将当前字段名
 //! 插入错误路径，重建完整路径（仅错误路径开销，对齐 pydantic-core 的
 //! `validation_state.rs` 设计）。
@@ -325,7 +325,7 @@ struct LocalsByField(Vec<Option<std::sync::Arc<crate::compile::sites::LocalTable
 ///      - `Wo`：`drop(value)` —— 仅消费字节，不存入 dict
 ///    - 子节点 `Err` 时 `push_path_segment(rust_name)` 重建路径（仅错误路径）
 /// 4. 若 `has_post_init`：调用 `instance.__post_init__()`（dict 填充之后）。
-/// 5. 返回实例（无需 `force_setattr`——dict 本就是实例的 `__dict__`）。
+/// 5. 返回实例（dict 本就是实例的 `__dict__`）。
 ///
 /// `uses_expr` 控制 dict 填充方式：
 /// - `false`：直接 `dict.set_item`（不经过 context）。
@@ -857,7 +857,7 @@ impl Construct for StructNode {
             )?;
         }
 
-        // 步骤 5：返回实例（无需 force_setattr——dict 本就是实例的 __dict__）。
+        // 步骤 5：返回实例（dict 本就是实例的 __dict__）。
         Ok(instance.unbind())
     }
 

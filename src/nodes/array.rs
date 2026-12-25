@@ -15,7 +15,7 @@
 //!
 //! ## 性能要点
 //!
-//! - **lazy path**：成功路径不调 `path.push_index/pop`，
+//! - **lazy path**：成功路径不维护可变 Path 栈，
 //!   子节点返回 Err 时通过 `ConstructError::push_path_index(i)` 重建索引段。
 //! - **PyList Vec 中转**：用 `Vec<Py<PyAny>>` 收集元素后一次性 `PyList::new_bound`，
 //!   避免 `PyList::append` 慢路径（capacity 检查 + realloc）。
@@ -177,7 +177,7 @@ impl super::Construct for ArrayNode {
 
         for i in 0..count {
             ctx.set_index(i);
-            // lazy path：成功路径不调 path.push_index/pop。
+            // lazy path：成功路径不维护可变 Path 栈。
             // 子节点返回 Err 时通过 push_path_index 重建索引段。
             let elem = match self.inner.parse(py, stream, ctx, path) {
                 Ok(v) => v,
@@ -234,7 +234,7 @@ impl super::Construct for ArrayNode {
 
         for (i, elem) in items.into_iter().enumerate() {
             ctx.set_index(i);
-            // lazy path：成功路径不调 path.push_index/pop。
+            // lazy path：成功路径不维护可变 Path 栈。
             let elem_bound = elem.bind(py);
             if let Err(mut e) = self.inner.build(py, elem_bound, stream, ctx, path) {
                 e.push_path_index(i);

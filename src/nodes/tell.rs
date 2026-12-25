@@ -336,24 +336,6 @@ mod tests {
         });
     }
 
-    #[test]
-    fn parse_does_not_depend_on_path() {
-        // Path 内容不影响 parse 结果。
-        with_py(|py| {
-            let node = TellNode::new();
-            let mut stream = ParseStream::new(b"abc");
-            let _ = stream.read(1, &Path::new()).expect("read 1");
-            let mut ctx = Context::placeholder(py);
-            let mut path = Path::new();
-            path.push_field("outer");
-            let result = node
-                .parse(py, &mut stream, &mut ctx, &mut path)
-                .expect("parse");
-            let n: i64 = result.bind(py).extract().expect("extract");
-            assert_eq!(n, 1);
-        });
-    }
-
     // 让 _ 绑定避免 unused 警告
     #[test]
     fn debug_repr_format() {

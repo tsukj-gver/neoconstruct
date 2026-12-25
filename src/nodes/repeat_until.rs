@@ -27,7 +27,7 @@
 //! 1. 创建空 Vec（PyList Vec 中转模式）
 //! 2. 保存外层 `ctx._index`（嵌套数组支持）
 //! 3. `loop`：
-//!    - 设置 `ctx._index = i`（lazy path：成功路径不调 path.push_index/pop）
+//!    - 设置 `ctx._index = i`（lazy path：成功路径不维护可变 Path 栈）
 //!    - inner.parse → elem（失败直接上抛，不像 GreedyRange 回退）
 //!    - 若 `!discard`，push elem 到 Vec
 //!    - `ctx.set_expr_value_py(element_field_idx, &elem, py)` 写入 Element 槽位 owned clone
@@ -288,7 +288,7 @@ impl super::Construct for RepeatUntilNode {
         let mut i: usize = 0;
         loop {
             ctx.set_index(i);
-            // lazy path：成功路径不调 path.push_index/pop。
+            // lazy path：成功路径不维护可变 Path 栈。
 
             let elem = match self.inner.parse(py, stream, ctx, path) {
                 Ok(v) => v,
@@ -366,7 +366,7 @@ impl super::Construct for RepeatUntilNode {
         let mut matched = false;
         for (i, elem) in items.iter().enumerate() {
             ctx.set_index(i);
-            // lazy path：成功路径不调 path.push_index/pop。
+            // lazy path：成功路径不维护可变 Path 栈。
             let elem_bound = elem.bind(py);
             if let Err(mut e) = self.inner.build(py, elem_bound, stream, ctx, path) {
                 e.push_path_index(i);
