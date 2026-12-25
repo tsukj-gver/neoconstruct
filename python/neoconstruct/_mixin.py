@@ -1,4 +1,4 @@
-# 层/职责：L1/L2a/L3/L4/L5a（Python 半）同文件 —— StructMixin/parse·build 入口（L1）、field/rfield 与 dataclass 声明协议（L2a）、Tell/Computed 描述符（L3）、表达式编译与站点编译（L4）、`_compile_schema_for_class`（L5a）。
+# 层/职责：L1/L2a/L3/L4/L5a（Python 半）同文件 —— StructMixin/parse·build 入口（L1）、field/rfield 与 dataclass 声明协议（L2a）、Tell/Computed 旧名重导出（定义归 `constructors.readonly`）、表达式编译与站点编译（L4）、`_compile_schema_for_class`（L5a）。
 """StructMixin 基类、``field()``/``rfield()``/``wfield()`` 声明函数、
 表达式编译与 Schema 编译管线（纯 Python 实现；表达式类型定义见 ``_expr``）。
 
@@ -46,6 +46,7 @@ from . import _ops
 
 # 表达式类型由 _expr 定义；保留本模块旧私有别名，兼容已有导入/序列化路径。
 from ._expr import _ExprMixin, _FieldDescriptor, _ExprRef, _MISSING
+from .constructors.readonly import TellDescriptor, Tell, ComputedDescriptor, Computed
 
 
 # ---------------------------------------------------------------------------
@@ -107,100 +108,8 @@ def wfield(subcon, *, default=_MISSING, context=None):
     return _FieldDescriptor(subcon, mode="wo", default=default, context=context)
 
 
-# ---------------------------------------------------------------------------
-# Tell / Computed 描述符
-#
-# 这些描述符是纯 Python 类（不需要 Rust pyclass）；编译期按构造器 ID
-# 从注册表分派到对应 builder。
-# ---------------------------------------------------------------------------
+# Tell / Computed 描述符定义在 constructors.readonly；此处仅保留旧导出名。
 
-
-class TellDescriptor:
-    #: 构造器 ID：Rust 注册表 ``readonly.tell`` 的派生视图；分派只按此 ID。
-    __constructor_id__ = "readonly.tell"
-    """记录当前流位置的描述符。无参数。
-
-    使用方式：``rfield(Tell())``。
-
-    对应 Python construct 的 ``Tell``。parse 时返回当前流位置，
-    build 时位置由字段值 resolve 直接取流位置（不入流）。
-
-    ``_expr_params`` 协议返回空 dict：Tell 无表达式参数。
-    """
-
-    __slots__ = ()
-
-    # 类级别常量（协议实现：无表达式参数）。
-    _expr_params = {}
-
-    def __repr__(self):
-        return "Tell()"
-
-
-def Tell():
-    """创建一个 Tell 描述符。
-
-    使用方式::
-
-        @dataclass
-        class Packet(StructMixin):
-            start: int = rfield(Tell())
-            count: int = field(Int8ub)
-            end: int = rfield(Tell())
-
-    :return: ``TellDescriptor`` 实例。
-    """
-    return TellDescriptor()
-
-
-class ComputedDescriptor:
-    #: 构造器 ID：Rust 注册表 ``readonly.computed`` 的派生视图；分派只按此 ID。
-    __constructor_id__ = "readonly.computed"
-    """从表达式计算值的描述符。
-
-    使用方式：``rfield(Computed(end - start))``。
-
-    对应 Python construct 的 ``Computed``。parse 时通过表达式 VM 求值，
-    build 时由字段值 resolve 调用同样的求值逻辑。
-
-    ``_expr_params`` 协议返回 ``{"func": <expr>}``：编译期将 expr
-    （``_FieldDescriptor`` / ``_ExprRef``）翻译为 ExprOp 指令列表，
-    作为该描述符的 func 站点程序传给 Rust。
-    """
-
-    __slots__ = ("expr",)
-
-    def __init__(self, expr):
-        """初始化 Computed 描述符。
-
-        :param expr: 计算表达式（``_FieldDescriptor`` / ``_ExprRef``）。
-            必须是引用当前 Struct 前序字段的表达式，求值结果为整数。
-        """
-        self.expr = expr
-
-    @property
-    def _expr_params(self):
-        return {"func": self.expr}
-
-    def __repr__(self):
-        return "Computed({!r})".format(self.expr)
-
-
-def Computed(expr):
-    """创建一个 Computed 描述符。
-
-    使用方式::
-
-        @dataclass
-        class Packet(StructMixin):
-            start: int = rfield(Tell())
-            end: int = rfield(Tell())
-            size: int = rfield(Computed(end - start))
-
-    :param expr: 计算表达式（FieldRef/ExprRef）。
-    :return: ``ComputedDescriptor`` 实例。
-    """
-    return ComputedDescriptor(expr)
 
 
 # ---------------------------------------------------------------------------

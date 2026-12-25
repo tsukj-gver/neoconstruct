@@ -13,7 +13,7 @@ core.py L3478），而非模块顶部。原因：``_macros.py`` 是共享模块�
 from dataclasses import dataclass, make_dataclass
 from typing import Any
 
-from ._descriptors import Aligned
+from .constructors.wrappers import Aligned
 from ._errors import TimestampError
 from ._mixin import StructMixin, field
 
@@ -127,7 +127,7 @@ def Timestamp(subcon, unit, epoch):
             bases=(BitStructMixin,),
         )
 
-        from ._adapters import Adapter
+        from .constructors.adapter import Adapter
 
         # Container 是 dict 子类（neoconstruct 中用普通 dict 替代）
         def _make_container(year, month, day, hour, minute, second):
@@ -153,7 +153,7 @@ def Timestamp(subcon, unit, epoch):
     if isinstance(epoch, int):
         epoch = arrow.Arrow(epoch, 1, 1)
 
-    from ._adapters import Adapter
+    from .constructors.adapter import Adapter
 
     class EpochTimestampAdapter(Adapter):
         def _decode(self, obj, context, path):

@@ -2,11 +2,13 @@
 
 锁定契约：
 
-- ``Renamed`` 定义在 ``_descriptors``（无依赖的叶子类）；``UnionDescriptor`` /
-  ``SequenceDescriptor`` 直接使用它，不再局部 ``from ._conditional import``。
-- ``_conditional`` 顶层**无条件**从 ``_descriptors`` 导入 ``Pass``、``Renamed``，
+- ``Renamed`` 归 ``constructors.struct``、``Pass`` 归 ``constructors.wrappers``；
+  ``UnionDescriptor`` / ``SequenceDescriptor`` 直接使用 ``Renamed``，
+  不再局部 ``from ._conditional import``。
+- ``_conditional`` 顶层**无条件**从 family owner 导入 ``Pass``、``Renamed``，
   不再用 ``try/except ImportError`` 把真实错误掩成
-  ``"Pass descriptor is required ... (Rust extension not built)"``。
+  ``"Pass descriptor is required ... (Rust extension not built)"``；旧
+  ``_descriptors`` 兼容层不再参与该导入链。
 - 公开导出兼容：``neoconstruct.Renamed`` /
   ``neoconstruct._conditional.Renamed`` / ``neoconstruct._descriptors.Renamed``
   是同一个类。
@@ -215,36 +217,28 @@ def test_fresh_subprocess_descriptors_first_does_not_load_conditional():
     assert "descriptors-first-isolated-ok" in out
 
 
-def test_partial_descriptors_initialization_error_is_not_masked():
-    """模拟 ``_descriptors`` 尚未定义 ``Pass`` 时的导入：真实 ImportError 必须透出。
-
-    旧实现 ``try: from ._descriptors import Pass / except ImportError: Pass = None``
-    会把 "cannot import name 'Pass'" 吞掉，随后 ``If()`` 抛出误导性的
-    ``"Rust extension not built"``。现在 ``_conditional`` 顶层无条件导入，真实
-    错误直接暴露。
-    """
+def test_conditional_does_not_depend_on_descriptors_initialization():
+    """``_conditional`` 从 family owner 取 Pass/Renamed，不依赖 ``_descriptors`` 初始化。"""
     out = _run_fresh(
         _STUB_PACKAGE_PRELUDE
         + """
-    # 模拟 _descriptors 仍处于初始化中（尚未定义 Pass / Renamed）。
+    # 模拟 _descriptors 仍处于初始化中（空模块）；conditional 不应依赖它。
     sys.modules["neoconstruct._descriptors"] = types.ModuleType(
         "neoconstruct._descriptors"
     )
+    import neoconstruct._conditional as conditional
+    from neoconstruct.constructors.primitive import Int8ub
+    from neoconstruct.constructors.struct import Renamed
+    from neoconstruct.constructors.wrappers import Pass
 
-    try:
-        import neoconstruct._conditional  # noqa: F401
-    except ImportError as exc:
-        message = str(exc)
-        assert "Rust extension not built" not in message, message
-        assert "Pass" in message or "Renamed" in message, message
-        print("partial-init-honest-import-error")
-    else:
-        raise AssertionError(
-            "_conditional 不应在 _descriptors 缺少 Pass 时静默把 Pass 置 None"
-        )
+    assert conditional.Pass is Pass
+    assert conditional.Renamed is Renamed
+    if_desc = conditional.If(True, Int8ub)
+    assert if_desc.elsesubcon is Pass
+    print("conditional-independent-ok")
     """
     )
-    assert "partial-init-honest-import-error" in out
+    assert "conditional-independent-ok" in out
 
 
 # ---------------------------------------------------------------------------
@@ -276,15 +270,23 @@ def test_descriptors_module_has_no_conditional_imports():
 
 
 def test_conditional_imports_pass_and_renamed_unconditionally_at_top_level():
-    """源码级不变量：_conditional 顶层无条件导入 Pass、Renamed（无 try/except）。"""
+    """源码级不变量：_conditional 从 family owner 顶层导入 Pass、Renamed（无 try/except）。"""
     source = Path(_conditional.__file__).read_text(encoding="utf-8")
     tree = ast.parse(source)
-    top_level_names = set()
+    top_level_names = {}
     for node in tree.body:
-        if isinstance(node, ast.ImportFrom) and node.module == "_descriptors":
-            top_level_names.update(alias.name for alias in node.names)
-    assert {"Pass", "Renamed"} <= top_level_names, (
-        "_conditional 必须在模块顶层无条件从 _descriptors 导入 Pass、Renamed"
+        if isinstance(node, ast.ImportFrom):
+            top_level_names.setdefault(node.module, set()).update(
+                alias.name for alias in node.names
+            )
+    assert "Pass" in top_level_names.get("constructors.wrappers", set()), (
+        "_conditional 必须在模块顶层无条件从 constructors.wrappers 导入 Pass"
+    )
+    assert "Renamed" in top_level_names.get("constructors.struct", set()), (
+        "_conditional 必须在模块顶层无条件从 constructors.struct 导入 Renamed"
+    )
+    assert "_descriptors" not in top_level_names, (
+        "_conditional 不应再依赖旧 _descriptors 初始化"
     )
 
 
