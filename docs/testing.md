@@ -178,6 +178,8 @@ npx commitlint --from origin/main --to HEAD --verbose
 
 ## 7. 已知缺口与改进优先级
 
+与 construct 的已知差异（有意/非有意）统一登记在 [api/parity-divergences.md](api/parity-divergences.md)，由 [tests/unit/test_parity_divergences.py](../tests/unit/test_parity_divergences.py) 校验表结构、DEC/FR/AC 引用、链接/锚点与跳过集合覆盖；该测试只读文档/源码，不依赖 Rust 扩展，并作为 `gates.yml` “Python module graph and public export gates” 的具名 step 运行。
+
 | 优先级 | 缺口 | 现状 | 建议 |
 |--------|------|------|------|
 | 高 | 文档示例没有执行守卫 | `python/`、`src/` 的 docstring 与 README / docs 中的示例代码从不运行；已出现示例不可运行、参数说明与实现不符的情况（见 [acceptance-criteria.md](acceptance-criteria.md) §1） | 为 [API 参考](api/README.md)的代码块建立执行 harness（提取为 pytest 用例）；README 快速开始纳入 pytest；存量 docstring 清理后再考虑 `--doctest-modules` |

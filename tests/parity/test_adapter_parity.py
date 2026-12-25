@@ -15,8 +15,9 @@
 - AdapterCallback（用户面）：AC1（HexAdapter 嵌入 Struct）
 
 差异处理：
-- RC-build-1：RawCopy build 不返回带 data 的 Container（neoconstruct build 路径
-  无返回值）。parity 测试只对比 build 字节输出，跳过 build 返回值对比。
+- RC-build-1：RC2/RC3 是 build-only 用例（输入为 dict/Container，parse 不适用、
+  round-trip 不对称）。两个实现的 RawCopy.build 都返回 bytes，parity 只对比
+  build 字节输出；这是测试口径，不是行为分歧。
 - AC-FFI：用户面 Adapter 嵌入 Struct 有 2 次 FFI（已知折衷）。
   parity 仅对比功能，不测性能（不设硬门禁）。
 
@@ -59,8 +60,8 @@ _CRS_PYTHON_DIR = CRS_PYTHON_DIR
 # - Pass / Substruct / Peek / RawCopy 在 rs/py 两侧行为一致，parity 直接对比
 # - Rebuild：Python construct 用 ``len_`` 上下文函数取 items 长度；neoconstruct 用
 #   表达式（``items_count`` 字段引用）。两侧需用不同表达式但实现等价语义。
-# - RawCopy build：Python 返回 Container(data=...)，neoconstruct 不返回。
-#   parity 跳过 build 返回值对比，仅对比 build 字节输出。
+# - RawCopy build：两个实现的 build 都返回 bytes（输入为 dict/Container）。
+#   RC2/RC3 是 build-only 用例，parity 跳过 parse/roundtrip/fidelity，仅对比 build 字节。
 # - AdapterCallback：Python 用 ``Adapter`` 基类 + _decode/_encode；neoconstruct 同。
 _CASE_DEFINITIONS = '''
 def _make_case_rs(case_id):

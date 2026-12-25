@@ -17,6 +17,7 @@
 | [errors.md](errors.md) | 异常层次、触发场景、`path` / `message` / `str()`，以及 `CancelParsing` / `ExplicitError` |
 | [macros.md](macros.md) | `AlignedStruct`、`Timestamp`、`HashAlgo` 与用户 Adapter 扩展点 |
 | [compatibility.md](compatibility.md) | 支持/不支持矩阵、对应错误、测试证据和验收基线 |
+| [parity-divergences.md](parity-divergences.md) | 与 Python construct 2.10.70 的**已知差异唯一登记**：有意差异（DEC/FR/AC 依据）、已知限制/非有意差异、待裁决/待核实，以及 parity 跳过用例的测试口径说明 |
 | [input-types.md](input-types.md) | 输入类型的封闭接受范围：按构造器族的 exact/conv/opaque/Mismatch 矩阵（运行期值与声明期参数）、表外拒绝、`None` 语义 |
 | [known-issues.md](known-issues.md) | **⚠️ 已知问题（非承诺）**：当前确认的 VM 等行为偏差；已修复项（表达式站点/包装器 inner、错误边界、Context、声明协议、常量参数、内部类型单源、GC 回收）以 ✅ 标注并附测试证据 |
 

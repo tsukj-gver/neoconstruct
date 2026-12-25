@@ -1,6 +1,6 @@
 # 已知限制与当前行为偏差
 
-本页汇总使用者当前必须知道的限制。带 **⚠️** 的条目是已确认的当前实现偏差/已知问题，**不是长期 API 承诺**；详细现象、证据、规避方式与尚未覆盖的测试见 [API 已知问题页](api/known-issues.md)。功能范围见[功能覆盖](features.md)，接口契约见 [API 参考](api/README.md)。
+本页汇总使用者当前必须知道的限制。带 **⚠️** 的条目是已确认的当前实现偏差/已知问题，**不是长期 API 承诺**；详细现象、证据、规避方式与尚未覆盖的测试见 [API 已知问题页](api/known-issues.md)。功能范围见[功能覆盖](features.md)，接口契约见 [API 参考](api/README.md)；与 Python construct 的已知差异（有意/非有意）统一登记在 [parity-divergences.md](api/parity-divergences.md)。
 
 ## 作用域、表达式与字段值
 

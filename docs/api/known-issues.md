@@ -2,7 +2,7 @@
 
 [项目首页](../../README.md) · [功能](../features.md) · [已知限制](../limitations.md) · [性能](../performance.md) · [API 索引](README.md)
 
-本页记录当前实现中**已确认、但不应被当作长期 API 承诺**的行为：既有能力边界，也有会误导用户或丢失错误语义的已知缺陷。标记为 **⚠️ 已知问题（非承诺）** 的项目不是目标设计；修复后应同步更新本页、[limitations.md](../limitations.md)、[compatibility.md](compatibility.md) 与相应测试。标注 **✅ 已修复** 的小节保留编号以便追溯，描述当前已验收行为及其测试证据。输入值契约（声明期归一化、运行期归一化门、Mismatch 语义）见 §8。
+本页记录当前实现中**已确认、但不应被当作长期 API 承诺**的行为：既有能力边界，也有会误导用户或丢失错误语义的已知缺陷。标记为 **⚠️ 已知问题（非承诺）** 的项目不是目标设计；修复后应同步更新本页、[limitations.md](../limitations.md)、[compatibility.md](compatibility.md) 与相应测试。标注 **✅ 已修复** 的小节保留编号以便追溯，描述当前已验收行为及其测试证据。输入值契约（声明期归一化、运行期归一化门、Mismatch 语义）见 §8。与 Python construct 的差异（有意差异、已知限制、待裁决项）统一登记在 [parity-divergences.md](parity-divergences.md)。
 
 本页仅记录用户可观察的行为与当前应对方式；架构根因与目标设计由架构/设计文档负责。没有标为已知问题的行为，仍按 [struct.md](struct.md)、[descriptors.md](descriptors.md)、[expressions.md](expressions.md)、[errors.md](errors.md)、[macros.md](macros.md) 的契约理解。
 

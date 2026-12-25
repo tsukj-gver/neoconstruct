@@ -131,6 +131,7 @@ jobs:
             tests/unit/test_constructor_families.py \
             tests/unit/test_expr_types.py \
             tests/unit/test_public_exports.py \
+            tests/unit/test_parity_divergences.py \
             tests/integration/test_import_order_regressions.py \
             -q
 

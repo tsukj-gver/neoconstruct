@@ -2,7 +2,7 @@
 
 [项目首页](../../README.md) · [功能](../features.md) · [已知限制](../limitations.md) · [性能](../performance.md) · [API 索引](README.md)
 
-本页将支持范围、不支持边界、对应错误与测试证据汇总于同一张表，供实现评审、文档维护和迁移判断使用。具体参数和行为仍以 [struct.md](struct.md)、[descriptors.md](descriptors.md)、[expressions.md](expressions.md)、[errors.md](errors.md) 为准。**⚠️ 标记的是当前已确认偏差/缺陷（非承诺），完整证据见 [known-issues.md](known-issues.md)。**
+本页将支持范围、不支持边界、对应错误与测试证据汇总于同一张表，供实现评审、文档维护和迁移判断使用。与 Python construct 2.10.70 的行为差异（有意差异、已知限制、待裁决项与 parity 跳过口径）统一登记在 [parity-divergences.md](parity-divergences.md)。具体参数和行为仍以 [struct.md](struct.md)、[descriptors.md](descriptors.md)、[expressions.md](expressions.md)、[errors.md](errors.md) 为准。**⚠️ 标记的是当前已确认偏差/缺陷（非承诺），完整证据见 [known-issues.md](known-issues.md)。**
 
 ## 1. 支持 / 不支持契约矩阵
 
@@ -90,8 +90,9 @@
 2. 上表每行的测试文件存在且对应契约通过；改动异常映射、字段默认、表达式作用域或构造器参数时必须同步改表和测试。
 3. **构造器分派的用户可见变化（有意）**：编译器按 `ConstructorId` 注册表分派（不再按类名/属性猜测）。① 字段 `subcon` 只接受 `Adapter` 子类（含 `SymmetricAdapter`/`Validator`/`AdapterDescriptor` 与用户子类，经 MRO 继承根类 ID）或声明 `__constructor_id__` 的描述符；仅实现 `_decode/_encode` 的非 `Adapter` 对象 → `CompilationError`（未知描述符）。② `StructRef` 只按真实 `StructMixin`/`BitStructMixin` 类型身份（MRO）识别，不再按 `_construct_compiled` 属性/名称/module 猜测。③ 描述符类重命名、别名、子类经继承 ID 仍正确分派；与内置描述符同名的无关类不再被劫持。④ `Renamed`（含别名/子类）按 ID 与 `name` 识别，`Union`/`Sequence` 局部名收集不再用类名/`__module__` 判定。
 4. `neoconstruct.lib` 是 `Hex`/`HexDump` 运行期按名导入的兼容子包（parity `construct.lib`），不属于 `__all__`（195 为顶层 API 名），不应作为公开接口依赖；测试只允许引用该已知子包模块。
-5. 不将“未验证/已知缺陷”表述为支持：尤其是 `Timestamp` msdos build、`FlagsEnum` IntEnum merge、`Union parsefrom` 表达式、`AdapterDescriptor` 直接使用、`StringEncoded`，以及 [known-issues.md](known-issues.md) 中的 VM 深度、`sizeof` 等（错误边界、GC 回收、声明协议、常量参数、内部类型单源、Context 单权威/回滚/按名解析、表达式站点/包装器 inner 已修复并带回归测试）。
-6. 错误断言优先检查异常类和 `path`；完整错误文案不是稳定 API。新增/修复已知问题时，把当前探针场景转成回归测试。
+5. 与 construct 的已知差异必须在 [parity-divergences.md](parity-divergences.md) 登记：有意差异给 DEC/FR/AC 依据，非有意差异标为已知限制或待裁决，不得把未验证/已知缺陷写成有意差异；该表由 [test_parity_divergences.py](../../tests/unit/test_parity_divergences.py) 校验。
+6. 不将“未验证/已知缺陷”表述为支持：尤其是 `Timestamp` msdos build、`FlagsEnum` IntEnum merge、无后缀 UTF 编码拒绝、`StringEncoded`、`BitsSwapped` 动态子构造器、`AdapterDescriptor` 直接使用，以及 [known-issues.md](known-issues.md) 中的 VM 深度、`sizeof` 等（错误边界、GC 回收、声明协议、常量参数、内部类型单源、Context 单权威/回滚/按名解析、表达式站点/包装器 inner 已修复并带回归测试）。
+7. 错误断言优先检查异常类和 `path`；完整错误文案不是稳定 API。新增/修复已知问题时，把当前探针场景转成回归测试。
 
 ### 测试文件地图
 
@@ -115,6 +116,6 @@
 | `Timestamp` 缺 `arrow` | 当前环境已装 `arrow`，无法在本环境不改变依赖地执行；源码为函数内延迟导入 | 在无 arrow 的干净环境验证 `import neoconstruct` 与 `Timestamp()` 分别失败/可用 |
 | 互递归 `StructMixin` 结构 | 当前测试只有顺序嵌套和 monkeypatch 的延迟桩测试；没有公开的互递归声明验收 | 不写为支持；若产品确认支持，补真实两类循环引用、跨类字段表达式和错误路径测试 |
 | `SymmetricAdapter` / `Validator` / `AdapterDescriptor` 直接调用 | 独立 `parse`/`build` 无条件 `TypeError`；嵌入 `Validator` 的失败包装行为由 [test_adapter_standalone_rejected.py](../../tests/integration/test_adapter_standalone_rejected.py) 覆盖 | 修改这三者时同步该测试 |
-| `BitsSwapped` / `ByteSwapped` 变长/动态子构造器 | 直接实测 `BitsSwapped(GreedyBytes).parse`/`ByteSwapped(GreedyBytes).parse` 为 `GenericConstructError`（inner sizeof failed）；build 可成功但不可依赖；当前专项测试没有覆盖 | 不承诺动态支持；若需要支持动态长度，应先实现并补测试 |
+| `BitsSwapped` / `ByteSwapped` 变长/动态子构造器 | 直接实测 `BitsSwapped(GreedyBytes).parse`/`ByteSwapped(GreedyBytes).parse` 为 `SizeofError`（Transform 要求 fixed-sized subcon）；build 可成功但不可依赖；当前专项测试没有覆盖 | 不承诺动态支持；若需要支持动态长度，应先实现并补测试 |
 | `AlignedStruct` 与字段默认/表达式 modulus 的组合 | 已测常量 modulus、简单字段；未专门测默认值覆盖或字段表达式 modulus | 不写为支持路径；按 `Aligned` 和 `field` 的组合规则记录 |
 | `Timestamp` 非 `None` 非法 `subcon` | 已直接实测是在类编译时报 `CompilationError`，不是 `TimestampError`；无专门测试 | 文档已按实测写；若要统一为 `TimestampError`，属于行为变更 |

@@ -41,7 +41,7 @@ Bytes(2).parse(b"ab")          # AttributeError：没有 .parse
 - 除 `Checksum(hashfunc=...)` 的哈希函数和用户面 `Adapter` 的 `_decode`/`_encode`/`_validate` 外，不使用 Python `lambda` / 可调用对象充当“字段表达式”。各构造器对 callable 的拒绝时机可能在构造时或类编译时，均视为不支持。
 - 同一字段内嵌套的表达式消费者按**站点**（消费者描述符身份 + `site_id`）各自独立：`Select(Bytes(a), Bytes(b))`、`Select(Switch(a, ...), Switch(b, ...))` 的同名站点互不冲突。见 [expressions.md](expressions.md#limits)。
 - 包装器 inner 可使用表达式：`Enum` / `FlagsEnum` / `Mapping` / `OneOf` / `NoneOf` / `NamedTuple` 的 inner 站点被保留（如 `Enum(Bytes(n), A=1)`）。包装器内已命名成员还可以被表达式按局部名引用（`Sequence(Renamed("n", Int8ub), Bytes(Refs.n))`），规则见 [expressions.md](expressions.md#limits)。
-- 表达式 VM 固定 32 槽且只在运行期检查；更深的嵌套表达式可能类编译成功、首次求值才 `GenericConstructError`。见 [known-issues.md](known-issues.md#vm-and-declarations)。
+- 表达式 VM 固定 32 槽，栈深超限在类创建期抛带字段/站点的 `CompilationError`（32 操作数可编译，33/40 拒绝；左嵌套 64 操作数栈深浅仍通过；历史基线为首次求值 `GenericConstructError`）。见 [known-issues.md](known-issues.md#vm-and-declarations)。
 
 ### 消费至当前流末尾的构造器
 
@@ -174,7 +174,7 @@ ByteSwapped(subcon)   # ByteSwappedDescriptor(subcon)
 
 - `BitsSwapped(subcon)`：对子构造器编码的每个字节做 8 位 bit 反转（例如 `0xF0 → 0x0F`）。
 - `ByteSwapped(subcon)`：反转整个子构造器结果的字节顺序。
-- 实现按子构造器的静态尺寸工作；**变长/动态尺寸子构造器不在此契约支持范围内**。例如 `BitsSwapped(GreedyBytes)` 的 parse 会在 transform 处报 `GenericConstructError`（原因含 inner sizeof failed/GreedyBytes size undefined）；其 build 可能按给定 data 长度工作，但不可依赖。`BitsSwapped`/`ByteSwapped` 内部按字节域编译，不是 bit 域包装器。
+- 实现按子构造器的静态尺寸工作；**变长/动态尺寸子构造器不在此契约支持范围内**。例如 `BitsSwapped(GreedyBytes)`/`ByteSwapped(GreedyBytes)` 的 parse 会在 transform 处报 `SizeofError`（消息含 fixed-sized subcon）；其 build 可能按给定 data 长度工作，但不可依赖。`BitsSwapped`/`ByteSwapped` 内部按字节域编译，不是 bit 域包装器。
 - `Int24ul` ↔ `ByteSwapped(Int24ub)` ↔ `BytesInteger(3, swapped=True)` 是等价的字节序视角。
 
 <a id="arrays"></a>
