@@ -2,7 +2,7 @@
 
 已实现 **100 多个构造器**，覆盖：
 
-> 这是一份功能清单，不等于任意构造器组合都可嵌套。当前确认的已知缺陷和限制（VM 32 槽只在运行期报错等）见[已知问题](api/known-issues.md)与[已知限制](limitations.md)。
+> 这是一份功能清单，不等于任意构造器组合都可嵌套。当前确认的已知限制（如 `Union(parsefrom=表达式)` 不支持、嵌套 Struct 字段不可跨层引用）见[已知问题](api/known-issues.md)与[已知限制](limitations.md)。
 
 - **Primitives**：`Int8ub`~`Int64sl` / `Float16b`~`Float64l` / `Byte`/`Short`/`Int`/`Long` 别名 / `Bytes` / `GreedyBytes` / `BytesInteger` / `VarInt` / `ZigZag`
 - **Strings**：`CString` / `GreedyString` / `PaddedString` / `PascalString` / `NullTerminated` / `NullStripped`

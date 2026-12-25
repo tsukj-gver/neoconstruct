@@ -92,15 +92,15 @@ class Child(Base): ...
 
 常规表达式消费者可以放在 `Prefixed`、`PrefixedArray`、`Bitwise`、`Hex`、`Sequence`、`Union` 分支、`FocusedSeq` 等内部，引用仍指向外层 Struct 前序字段；`Union` **分支内部**的 `Bytes(n)` 当前可以读外层字段（旧说法“Union 内隔离、不能用”已过时），不支持的只是 `Union(parsefrom=表达式)`。
 
-**⚠️ 当前例外/缺口**：
+**当前边界**：
 
-- `Enum`、`FlagsEnum`、`Mapping`、`OneOf`、`NoneOf`、`NamedTuple` 编译 inner 时丢弃表达式程序；`Enum(Bytes(n))` 会报误导性的“Bytes field has non-constant length but no expression program was provided”。只有常量 inner（如 `Bytes(2)`）可用。见 [known-issues.md](../../../docs/api/known-issues.md#expr-forwarding)。
-- `Select` 能透传表达式，但同一字段树里两个同名不同 ops 的参数仍会冲突：`Select(Bytes(a), Bytes(b))` 报两个 `length`；`Select(Bytes(a), Byte)` 可用。这是通用的扁平参数限制。
-- 不要把“可以嵌套在包装器中”推广成任意深度/任意组合都可用；`Union(parsefrom=...)` 仍只收 `None`/非负 int/命名 str。
+- `Enum`、`FlagsEnum`、`Mapping`、`OneOf`、`NoneOf`、`NamedTuple` 的 inner 表达式站点已保留（如 `Enum(Bytes(n), A=1)` 可用）；仍不要假设任意嵌套组合都可用。
+- `Select` 的各候选/同名站点按消费者身份 + `site_id` 独立归属：`Select(Bytes(a), Bytes(b))`、`Select(Switch(a, ...), Switch(b, ...))` 可用；不再因同名 `length` 冲突。
+- `Union(parsefrom=...)` 仍只收 `None`/非负 int/命名 str，不接受表达式；包装器局部名表达式可引用已命名成员。
 
-### 2.5 ⚠️ 表达式 VM 的 32 槽上限只在运行期检查
+### 2.5 VM 32 槽上限在类创建期检查（已修复）
 
-表达式 VM 固定 32 个槽位，但编译器不在类创建时拒绝超限程序。很深的右结合表达式（例如 40 层 `1 + (1 + (... + x))` 交给 `Bytes(...)`）会**类定义成功**，首次 parse 才报 `GenericConstructError`，消息含 `max_stack ... exceeds VM_STACK_SLOTS 32`。不要写不必要的深层嵌套；需要复杂计算时拆成多个 `Computed` 字段或先确认深度。见 [known-issues.md](../../../docs/api/known-issues.md#vm-and-declarations)。
+表达式 VM 固定 32 个槽位；`load_site_program` 在类创建期检查 `max_stack`，超过（例如右结合 40 层 `1 + (1 + (... + x))` 交给 `Bytes(...)`）会抛带字段/站点的 `CompilationError`，不是运行期 `GenericConstructError`。32 操作数可编译运行，33/40 操作数拒绝；左嵌套 64 操作数栈深浅仍通过。历史基线：曾可编译成功、首次 parse 才报错。回归见 `tests/unit/test_bl08_sites.py`。仍建议避免不必要的深层嵌套。
 
 ## 3. 校验和、常量与默认值
 
@@ -205,10 +205,10 @@ crc: bytes = rfield(Checksum(Bytes(2), fn, start=body_start, end=body_end))
 
 ## 7. Enum / Mapping / Union / Select
 
-- **Enum**：未知整数 parse 返回整数 fallback（不报错），未知标签 build 抛 `MappingError`；**Mapping** 无 fallback，未知值/对象都抛 `MappingError`。**⚠️ `Enum`/`Mapping`（以及 `FlagsEnum`/`OneOf`/`NoneOf`/`NamedTuple`）的 inner 当前不能携带表达式**：`Enum(Bytes(n))` 会报误导性的“no expression program”；只能放常量 inner。内部 `EnumInteger*` 未导出，不要依赖。
-- **FlagsEnum**：parse 返回全键 bool dict；build 支持部分键 dict、整数或 `"A\|B"` 字符串；未知标签抛 `MappingError`。`*merge` 只展开 dict，传 IntEnum 类不会得到 flags（当前限制）；inner 表达式会丢失。
+- **Enum**：未知整数 parse 返回整数 fallback（不报错），未知标签 build 抛 `MappingError`；**Mapping** 无 fallback，未知值/对象都抛 `MappingError`。`Enum`/`Mapping`（以及 `FlagsEnum`/`OneOf`/`NoneOf`/`NamedTuple`）的 inner 表达式站点已保留（如 `Enum(Bytes(n), A=1)` 可用）。内部 `EnumInteger*` 未导出，不要依赖。
+- **FlagsEnum**：parse 返回全键 bool dict；build 支持部分键 dict、整数或 `"A\|B"` 字符串；未知标签抛 `MappingError`。`*merge` 只展开 dict，传 IntEnum 类不会得到 flags（当前限制）；inner 表达式站点已保留。
 - **Union**：parse 从回退点（fallback）对每个视角都尝试解析并把**所有命名视角**写入 dict；`parsefrom=None` 时流停在回退点（后续字段会从同一点继续读），`parsefrom=int`（视角索引）或 `str`（视角名）时流前进到该视角消费后的位置；越界/未知视角会 `UnionError`。build 接收 dict，按 dict 中第一个命中的命名 subcon 写出；没有命中名 `UnionError`。为让 parse→build 可预测，使用**关键字命名视角**（如 `Union(None, raw=Bytes(4), num=Int32ub)`）；匿名位置视角不会自动成为可寻址的名字。`Union` **分支内部**的表达式可以读外层字段；只有 `parsefrom` 不接受表达式。
-- **Select**：候选按顺序尝试，首个成功即返回；全部候选以 DataMismatch 失败时 `SelectError`（只含 base message 与 `path`，默认不保留候选链）。`ExplicitError`/`CancelParsing`（含子类）、普通异常、程序错误、`KeyboardInterrupt`/`SystemExit` 都透传，不会被当作候选失败吞掉。失败候选会回滚流与 Context 副作用；多个不同同名表达式消费者（如 `Select(Bytes(a), Bytes(b))`）会编译失败。要避免短候选（如单字节 `Byte`）抢先匹配，把更具体/更长的候选放前面。见 [known-issues.md](../../../docs/api/known-issues.md#exceptions)。
+- **Select**：候选按顺序尝试，首个成功即返回；全部候选以 DataMismatch 失败时 `SelectError`（只含 base message 与 `path`，默认不保留候选链）。`ExplicitError`/`CancelParsing`（含子类）、普通异常、程序错误、`KeyboardInterrupt`/`SystemExit` 都透传，不会被当作候选失败吞掉。失败候选会回滚流与 Context 副作用；多个同名表达式站点各自独立（`Select(Bytes(a), Bytes(b))` 可用）。要避免短候选（如单字节 `Byte`）抢先匹配，把更具体/更长的候选放前面。见 [known-issues.md](../../../docs/api/known-issues.md#exceptions)。
 - **FocusedSeq**：parse 只返回焦点字段，build 只接收焦点值；非焦点字段没有值，常用 `Pass`；`parsebuildfrom` 是 str，不是 lambda。
 
 ## 8. 当前版本不要照搬的旧结论（速记）
@@ -217,7 +217,7 @@ crc: bytes = rfield(Checksum(Bytes(2), fn, start=body_start, end=body_end))
 |--------|----------|
 | `Checksum`、`Peek` 必须用 `field()`，不能用 `rfield()` | 两者当前都支持；`rfield` 常用于自动字段。 |
 | `Switch` 的 key 只能是简单字段/int，复杂 key 必须先 `Computed` | key 可直接写前序字段表达式；callable 仍被拒绝。 |
-| 表达式只能位于顶层；包装器内不生效 | `Prefixed`/`PrefixedArray`/`Bitwise`/`Hex`/`Sequence`/`Union` 分支/`FocusedSeq`，以及单消费者 `Select` 可继承外层字段；⚠️ `Enum`/`FlagsEnum`/`Mapping`/`OneOf`/`NoneOf`/`NamedTuple` 的 inner 当前丢表达式；`Union(parsefrom=表达式)` 不支持。 |
+| 表达式只能位于顶层；包装器内不生效 | `Prefixed`/`PrefixedArray`/`Bitwise`/`Hex`/`Sequence`/`Union` 分支/`FocusedSeq`/`Select` 各候选可继承外层字段；`Enum`/`FlagsEnum`/`Mapping`/`OneOf`/`NoneOf`/`NamedTuple` 的 inner 表达式站点与同名站点已支持；`Union(parsefrom=表达式)` 不支持。 |
 | `field(..., context=...)` 只是保留参数、会被忽略 | 当前编译期明确抛 `CompilationError`。 |
 | BitStruct 未对齐会抛 `BitFieldError` | 当前映射/抛出 `StreamError`（消息说明 bit stream not byte-aligned）。 |
 | 描述符对象可直接 `d.parse(...)`/`d.build(...)` | 不行，包括 `Adapter`（独立调用无条件 `TypeError`）；请放进 `StructMixin` 子类的字段。 |

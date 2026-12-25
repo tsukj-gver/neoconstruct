@@ -41,9 +41,9 @@
 <a id="vm-and-declarations"></a>
 ## 4. VM、声明协议、常量参数与静态大小
 
-### 4.1 表达式 VM 的 32 槽上限仅在运行期检查
+### 4.1 表达式 VM 的 32 槽上限（✅ 已修复：类创建期拒绝）
 
-**⚠️ 已知问题（非承诺）**：表达式程序在 VM 中最多使用 32 个槽位，但类创建时不会拒绝超限表达式。嵌套较深的表达式树（例如把 `1 + (... + x)` 右结合嵌套 40 层并由 `Bytes(expr)` 消费）会**编译成功**，首次 parse 才抛 `GenericConstructError`，消息含 `max_stack ... exceeds VM_STACK_SLOTS 32`；不是 `CompilationError`，也不是不会发生的运行期资源问题。当前没有编译期深度提示；应保持表达式浅层，或拆分为多个 `Computed` 字段。
+**✅ 已修复**：`load_site_program` 在类创建期检查 `max_stack > VM_STACK_SLOTS`（32），超限抛带字段/站点的 `CompilationError`（例如右结合 40 层 `1 + (... + x)` 由 `Bytes(expr)` 消费）；32 操作数可编译运行，33/40 操作数拒绝，左嵌套 64 操作数栈深浅仍通过。历史基线：曾可编译成功，首次 parse 才抛 `GenericConstructError`（`max_stack ... exceeds VM_STACK_SLOTS 32`）。回归：`tests/unit/test_bl08_sites.py`；仍应按表达式复杂度拆分，但超限不会留到运行期。
 
 ### 4.2 缺少 `@dataclass` 的拒绝（✅ 已修复）
 

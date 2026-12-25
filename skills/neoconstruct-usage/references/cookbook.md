@@ -2,7 +2,7 @@
 
 > 回 [入口 SKILL](../SKILL.md) · 查签名去 [api-reference.md](api-reference.md) · 排错去 [pitfalls.md](pitfalls.md) · 完整协议在 [examples.md](examples.md)
 
-这里是可以直接改写/运行的模式。每个带完整 import 和断言的代码块都是独立示例；若只复制其中一段，请保留 `@dataclass`、需要的 import 和先声明的依赖类。**描述符对象一般不能独立 `.parse()`/`.build()`**，下面统一放进 `StructMixin` 子类。当前已知问题（包装器丢表达式、VM 深度等）见 [docs/api/known-issues.md](../../../docs/api/known-issues.md)。
+这里是可以直接改写/运行的模式。每个带完整 import 和断言的代码块都是独立示例；若只复制其中一段，请保留 `@dataclass`、需要的 import 和先声明的依赖类。**描述符对象一般不能独立 `.parse()`/`.build()`**，下面统一放进 `StructMixin` 子类。当前行为边界（如 `Union(parsefrom=表达式)` 不支持、嵌套 Struct 不可跨层引用）见 [docs/api/known-issues.md](../../../docs/api/known-issues.md)。
 
 ## 1. 定义 Struct（嵌套 + 对齐）
 
@@ -160,7 +160,7 @@ assert parsed.v == 0xFF                 # FocusedSeq 返回焦点字段的值
 assert P(v=0xFF).build() == b"\xFF"
 ```
 
-`FocusedSeq(parsebuildfrom, *subcons)` 的焦点字段用 `Renamed("名字", subcon)` 标记；parse 只返回该字段的值，build 也只从单值里取焦点字段，其余子字段不带值（常用 `Pass` 占位）。`parsebuildfrom` 必须是字符串，不支持 callable。若一个 `FocusedSeq` 字段中放了多个带独立长度参数的子构造器，当前可能触发“同名字段表达式参数冲突”；此时拆成父 Struct 的多个字段或减少子构造器。
+`FocusedSeq(parsebuildfrom, *subcons)` 的焦点字段用 `Renamed("名字", subcon)` 标记；parse 只返回该字段的值，build 也只从单值里取焦点字段，其余子字段不带值（常用 `Pass` 占位）。`parsebuildfrom` 必须是字符串，不支持 callable。各候选/同名表达式站点按消费者身份 + `site_id` 独立归属；仍应避免任意深层嵌套，必要时拆成父 Struct 的多个字段。
 
 ## 4. 校验和：Checksum + StreamRange
 
@@ -487,7 +487,7 @@ else:
     raise AssertionError("Mapping 未命中应抛 MappingError")
 ```
 
-- `Enum` parse 命中返回带整数信息的标签字符串（`str(x)`、`x == "READ"`、`int(x) == 1` 都成立）；未命中返回整数 fallback，build 接受标签或整数，未知标签抛 `MappingError`。**⚠️ `Enum`/`FlagsEnum`/`Mapping`/`OneOf`/`NoneOf`/`NamedTuple` 的 inner 当前会丢失表达式程序**：`Enum(Bytes(n))` 会报误导性的“no expression program”；只能放常量 inner（如 `Int8ub`、`Bytes(2)`）。
+- `Enum` parse 命中返回带整数信息的标签字符串（`str(x)`、`x == "READ"`、`int(x) == 1` 都成立）；未命中返回整数 fallback，build 接受标签或整数，未知标签抛 `MappingError`。`Enum`/`FlagsEnum`/`Mapping`/`OneOf`/`NoneOf`/`NamedTuple` 的 inner 表达式站点已保留（如 `Enum(Bytes(n), A=1)` 可用）；仍不保证任意嵌套组合。
 - `FlagsEnum` parse 返回全部 flag 键的 bool dict；build 接受全量/部分键 dict、int 或 `"A|B"` 字符串；未知标签抛 `MappingError`。`*merge` 当前只展开 dict，IntEnum 类不会得到 flags。
 - `Mapping` 支持任意映射对象，parse 保持对象同一性，反向 build 用映射表查找；未知对象 `MappingError`。`Enum`/`FlagsEnum`/`Mapping` 的 `field()` 通常是必填实参（除非另给 default；`Bytes(2)` 这类常量长度字段为必填，需要显式传值）。
 

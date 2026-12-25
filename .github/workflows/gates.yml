@@ -5,8 +5,10 @@ name: P0 regression gates
 # value/callback gates, constructor ownership, dispatch rules, and the
 # CompiledSchema owner constructor, and (2) the P0 regressions
 # (DEC-17 / QA-03 / AC-ARCH-03): GC weakref class reclamation,
-# declaration protocol validation, EnumInteger single-source identity, and
-# constant integer parameter handling.
+# declaration protocol validation, EnumInteger single-source identity,
+# constant integer parameter handling, exception boundaries, Context
+# authority/rollback, execution-plan ownership and concurrency, Python
+# module/export identity, and expression VM compilation gates.
 #
 # These tests are a subset of the full `python-tests` matrix, which also runs
 # them on every OS × Python combination. This job exists so that a regression
@@ -20,9 +22,10 @@ name: P0 regression gates
 # tests/errors/test_error_boundary_taxonomy.py and friends inside the full
 # `python-tests` matrix, not as a named step here.
 #
-# Not covered here (honest gaps, see docs/testing.md §7): a named
-# exception-boundary parameterized gate step, Context/VM compile-time gates,
-# performance regression gates.
+# Not covered here (honest gaps, see docs/testing.md §7): performance
+# regression blocking gates and a single parity-divergence registry. The
+# expression VM compile-time gate above runs the existing tests; it does not
+# change the VM behavior.
 
 on:
   push:
@@ -54,7 +57,7 @@ jobs:
         run: python scripts/check_boundary.py
 
   p0-regression-gates:
-    name: P0 gates (GC weakref, declaration protocol, enum single-source, constant int params)
+    name: P0 gates (GC, declarations, boundaries, Context, plans, exports, VM)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -93,3 +96,48 @@ jobs:
 
       - name: P0 constant int parameter gate (DEC-13 / FR-EXPR-13)
         run: .venv/bin/python -m pytest tests/integration/test_constant_int_params.py -q
+
+      - name: Exception boundary gate (DEC-06 / DEC-09)
+        run: |
+          .venv/bin/python -m pytest \
+            tests/errors/test_error_boundary_taxonomy.py \
+            tests/errors/test_select_error_contract.py \
+            tests/errors/test_boundary_value_gate_regressions.py \
+            tests/errors/test_normalize_contract.py \
+            -q
+
+      - name: Context authority and rollback gate (DEC-10)
+        run: |
+          .venv/bin/python -m pytest \
+            tests/unit/test_context_view.py \
+            tests/unit/test_context_transactions.py \
+            tests/unit/test_context_by_name_resolution.py \
+            -q
+
+      - name: Execution plan, token, recompile, concurrency, and shared GC gates
+        run: |
+          .venv/bin/python -m pytest \
+            tests/unit/test_plan_owner.py \
+            tests/unit/test_plan_token.py \
+            tests/unit/test_plan_recompile.py \
+            tests/unit/test_plan_concurrency.py \
+            tests/unit/test_plan_shared_gc.py \
+            -q
+
+      - name: Python module graph and public export gates
+        run: |
+          .venv/bin/python -m pytest \
+            tests/unit/test_module_graph.py \
+            tests/unit/test_constructor_families.py \
+            tests/unit/test_expr_types.py \
+            tests/unit/test_public_exports.py \
+            tests/integration/test_import_order_regressions.py \
+            -q
+
+      - name: Expression VM compilation and operator gates (FR-EXPR-15 / AC-EXPR-14)
+        run: |
+          .venv/bin/python -m pytest \
+            tests/unit/test_bl08_sites.py \
+            tests/unit/test_bl09_ops.py \
+            tests/unit/test_bl09_object_stack_semantics.py \
+            -q
