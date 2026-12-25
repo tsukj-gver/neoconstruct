@@ -1670,7 +1670,10 @@ fn compile_bytes_const_with_none_expr_still_const() {
                             "expected BytesLength::Const, got {:?}",
                             b.length()
                         );
-                        assert_eq!(b.length().as_const(), Some(&4));
+                        assert!(matches!(
+                            b.length(),
+                            crate::nodes::bytes::BytesLength::Const(4)
+                        ));
                     }
                     other => panic!("expected Node::Bytes, got {:?}", other),
                 }

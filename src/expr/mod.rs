@@ -230,17 +230,6 @@ impl ExprProgram {
         }
     }
 
-    /// 空表达式程序（常用于无表达式的兼容路径）。
-    ///
-    /// [`eval_expr_int`] 在空程序上返回错误（无值可求）。
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn empty() -> Self {
-        Self {
-            ops: Vec::new(),
-            max_stack: 0,
-        }
-    }
-
     /// 返回是否为空程序（无表达式）。
     pub fn is_empty(&self) -> bool {
         self.ops.is_empty()
@@ -860,7 +849,7 @@ mod tests {
 
     #[test]
     fn empty_program_is_empty() {
-        let prog = ExprProgram::empty();
+        let prog = ExprProgram::new(vec![]);
         assert!(prog.is_empty());
         assert_eq!(prog.max_stack(), 0);
         assert_eq!(prog.ops().len(), 0);
@@ -1467,7 +1456,7 @@ mod tests {
     fn eval_empty_program_returns_error() {
         with_python(|py| {
             let ctx = Context::placeholder(py);
-            let prog = ExprProgram::empty();
+            let prog = ExprProgram::new(vec![]);
             let result = eval_expr_int(&prog, &ctx, py);
             assert!(result.is_err());
             match result {
@@ -2123,6 +2112,8 @@ mod expr_program_layout_tests {
         let deep = ExprProgram::new(vec![ExprOp::Const(1); 32]);
         assert_eq!(deep.max_stack(), 32);
         assert!(deep.max_stack() <= VM_STACK_SLOTS);
-        assert!(ExprProgram::empty().max_stack() == 0 && !ExprProgram::empty().has_object_ops());
+        assert!(
+            ExprProgram::new(vec![]).max_stack() == 0 && !ExprProgram::new(vec![]).has_object_ops()
+        );
     }
 }
