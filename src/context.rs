@@ -2785,7 +2785,7 @@ mod transaction_tests {
     #[cfg(debug_assertions)]
     fn begin_frame_inside_transaction_is_forbidden() {
         with_python(|py| {
-            let mut ctx = Context::placeholder(py);
+            let mut ctx = Context::new_root(py).expect("test context");
             let _ = ctx.run_transaction(py, TxPolicy::CommitOnOk, |ctx| {
                 ctx.begin_frame_sinkless(names(py, 1));
                 Ok::<(), _>(())
