@@ -19,7 +19,7 @@ pub(crate) struct StructRootInput<'a> {
     pub(crate) has_post_init: bool,
     pub(crate) plan_needs_frame: bool,
     pub(crate) plan_uses_expr: bool,
-    pub(crate) locals_by_field: Vec<Option<std::sync::Arc<crate::compile::sites::LocalTable>>>,
+    pub(crate) locals_by_field: Vec<Option<std::sync::Arc<crate::site_types::LocalTable>>>,
     pub(crate) bitwise: bool,
 }
 

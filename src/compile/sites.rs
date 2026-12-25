@@ -10,18 +10,15 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::nodes::{PyTraverseError, PyVisit};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyString, PyTuple};
+use pyo3::types::{PyDict, PyList, PyTuple};
 
-use crate::constructors::spec::{ChildShape, ConstructorSpec, ExprTypeRef, ParamKind};
+use crate::constructors::spec::{ChildShape, ConstructorSpec, ParamKind};
 use crate::constructors::{id_of_type, lookup_with, ConstructorId};
 use crate::error::ConstructError;
 use crate::expr::op_table::{walk_types, TypeEnv};
 use crate::expr::{ExprOp, ExprProgram};
-
-/// 站点期望类型（`ExprTypeRef` 同一枚举）。
-pub(crate) type SiteType = ExprTypeRef;
+use crate::site_types::{LocalEntry, LocalTable, SharedLocalTable, SiteType};
 
 /// 站点身份：字段 × 消费者构造器 × 参数 × 前序序号。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -582,38 +579,6 @@ pub(crate) fn current_site_program(
 }
 
 // ---------------------------------------------------------------------------
-// LocalTable（局部名表）
-// ---------------------------------------------------------------------------
-
-/// `LocalTable` 条目：局部名（`GetLocal(i)` 的下标即此表的索引）。
-#[derive(Debug)]
-pub(crate) struct LocalEntry {
-    pub(crate) name: Py<PyString>,
-}
-
-/// 字段级 locals 表（`GetLocal(i)` 的 `i` 即本表下标）。由 `StructNode.locals_by_field` 强持有（owner），
-/// 同一字段内多个站点/包装器子节点共享同一 `Arc`；`ExprProgram` 本身无 Py 载荷。
-/// 运行期 `GetLocal(i)` → `entries[i].name` → `ctx.get_resolved(ResolvedRef::Local(name))`
-/// （沿包装器 locals 栈自顶向下取首个命中，与 Probe.into/Checksum.bytesfunc 同一读取路径）。
-#[derive(Debug, Default)]
-pub(crate) struct LocalTable {
-    pub(crate) entries: Box<[LocalEntry]>,
-}
-
-impl LocalTable {
-    pub(crate) fn get(&self, i: u32) -> Option<&LocalEntry> {
-        self.entries.get(i as usize)
-    }
-    /// GC：遍历名字（Arc 共享时重复 traverse 安全）。
-    pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
-        for e in self.entries.iter() {
-            visit.call(&e.name)?
-        }
-        Ok(())
-    }
-}
-
-// ---------------------------------------------------------------------------
 // L5b 程序加载校验
 // ---------------------------------------------------------------------------
 
@@ -710,17 +675,6 @@ pub(crate) fn load_site_program(
     Ok(prog.clone())
 }
 
-/// 程序结果类型（`Computed(prog)` 的 `site_type()`）：按 op 表走查；需 locals/越界等错误
-/// 返回 `None`（调用方退化为 Any；完整校验由 `load_site_program` 承担）。
-pub(crate) fn program_result_type(ops: &[ExprOp]) -> Option<SiteType> {
-    let env = TypeEnv {
-        fields: &[],
-        locals: &[],
-        loop_element: SiteType::Object,
-    };
-    walk_types(ops, &env).ok()
-}
-
 /// 对（已改写的）程序做类型走查（与 `load_site_program` 同规则）。
 /// RepeatUntil builder 在 GetLoop 改写后调用；对象元素参与算术在此拒绝。
 pub(crate) fn check_program_types(
@@ -763,8 +717,6 @@ pub(crate) fn site_type_compatible(expected: SiteType, actual: SiteType) -> bool
     }
 }
 
-/// 共享 locals 表句柄（分发给同字段多个节点）。
-pub(crate) type SharedLocalTable = Arc<LocalTable>;
 /// 按字段索引取该字段已构建的共享 locals 表（compile_schema 构建 StructField 时调用）。
 pub(crate) fn field_local_table(field_index: usize) -> Option<SharedLocalTable> {
     FIELD_SITES.with(|s| {
@@ -956,6 +908,7 @@ pub(crate) mod test_support {
 mod tests {
     use super::test_support::{key, req};
     use super::*;
+    use crate::expr::op_table::program_result_type;
 
     #[test]
     fn load_site_program_stack_limit_and_types() {

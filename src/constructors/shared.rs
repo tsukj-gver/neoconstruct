@@ -133,7 +133,7 @@ pub(crate) fn resolve_context_name(
     py: Python<'_>,
     name: &str,
     consumer_index: usize,
-) -> Result<crate::expr::ResolvedRef, ConstructError> {
+) -> Result<crate::site_types::ResolvedRef, ConstructError> {
     let compile_err = |msg: String| ConstructError::Compilation { message: msg };
     let host = current_host_fields().and_then(|fields| {
         fields
@@ -198,10 +198,10 @@ pub(crate) fn resolve_context_name(
                 name, idx, consumer_index
             )));
         }
-        return Ok(crate::expr::ResolvedRef::Frame(idx));
+        return Ok(crate::site_types::ResolvedRef::Frame(idx));
     }
     if !local_hits.is_empty() {
-        return Ok(crate::expr::ResolvedRef::Local(
+        return Ok(crate::site_types::ResolvedRef::Local(
             pyo3::types::PyString::new_bound(py, name).unbind(),
         ));
     }
@@ -217,10 +217,10 @@ pub(crate) fn resolve_context_name(
 pub(crate) fn resolve_local_name(
     name: &str,
     consumer_index: usize,
-) -> Result<crate::constructors::spec::ExprTypeRef, ConstructError> {
+) -> Result<crate::site_types::SiteType, ConstructError> {
     Python::with_gil(|py| -> Result<_, ConstructError> {
         match resolve_context_name(py, name, consumer_index)? {
-            crate::expr::ResolvedRef::Local(_) => {
+            crate::site_types::ResolvedRef::Local(_) => {
                 let ty = LOCALS_STACK.with(|s| {
                     s.borrow()
                         .iter()
@@ -229,9 +229,9 @@ pub(crate) fn resolve_local_name(
                         .find(|n| n.name == name)
                         .and_then(|n| n.ty.get())
                 });
-                Ok(ty.unwrap_or(crate::constructors::spec::ExprTypeRef::Any))
+                Ok(ty.unwrap_or(crate::site_types::SiteType::Any))
             }
-            crate::expr::ResolvedRef::Frame(_) => Err(ConstructError::Compilation {
+            crate::site_types::ResolvedRef::Frame(_) => Err(ConstructError::Compilation {
                 message: format!(
                     "local-name reference '{}' resolves to a struct field; use the field reference directly",
                     name
@@ -321,7 +321,7 @@ fn current_host_fields() -> Option<Vec<(String, bool)>> {
 pub(crate) struct LocalScopeName {
     pub name: String,
     pub member_index: usize,
-    pub ty: std::cell::Cell<Option<crate::constructors::spec::ExprTypeRef>>,
+    pub ty: std::cell::Cell<Option<crate::site_types::SiteType>>,
 }
 
 impl LocalScopeName {
@@ -361,7 +361,7 @@ impl Drop for MemberIndexGuard {
 }
 
 /// 记录刚编译完成的成员的根值类型（顶层作用域内同名条目）。
-pub(crate) fn record_member_type(name: &str, ty: crate::constructors::spec::ExprTypeRef) {
+pub(crate) fn record_member_type(name: &str, ty: crate::site_types::SiteType) {
     LOCALS_STACK.with(|s| {
         if let Some(top) = s.borrow().last() {
             for e in top.iter() {
@@ -507,7 +507,7 @@ mod host_scope_tests {
             // 消费者在字段 1：只能引用更早的字段 0（自身/更后 = 前向引用）。
             assert!(matches!(
                 resolve_context_name(py, "a", 1),
-                Ok(crate::expr::ResolvedRef::Frame(0))
+                Ok(crate::site_types::ResolvedRef::Frame(0))
             ));
             assert!(resolve_context_name(py, "b", 1).is_err());
             // 可重入：内层编译只看到内层表；外层名字在内层不可见。
@@ -517,18 +517,18 @@ mod host_scope_tests {
             // 内层字段 x 对位于其后（index 1）的消费者可见。
             assert!(matches!(
                 resolve_context_name(py, "x", 1),
-                Ok(crate::expr::ResolvedRef::Frame(0))
+                Ok(crate::site_types::ResolvedRef::Frame(0))
             ));
             // 内层 locals 与 host 独立：内层 push 的 locals 不影响 host 表。
             let _lg = LocalsGuard::push(vec![LocalScopeName::named("l", 0)]);
             assert!(matches!(
                 resolve_context_name(py, "l", 0),
-                Ok(crate::expr::ResolvedRef::Local(_))
+                Ok(crate::site_types::ResolvedRef::Local(_))
             ));
             drop(inner); // 模拟内层 Err 早退（guard Drop）
             assert!(matches!(
                 resolve_context_name(py, "a", 1),
-                Ok(crate::expr::ResolvedRef::Frame(0))
+                Ok(crate::site_types::ResolvedRef::Frame(0))
             ));
             drop(_lg);
             drop(outer);

@@ -3803,8 +3803,8 @@ fn build_site_table_binds_program_only_to_its_consumer() {
 
 #[test]
 fn a08_site_type_float_const_enum_control_nodes() {
-    use crate::constructors::spec::ExprTypeRef as T;
     use crate::nodes::Node;
+    use crate::site_types::SiteType as T;
     with_py(|py| {
         let node = |d: &Bound<'_, PyAny>| build_node_with_meta(py, d, 1, &[], false).unwrap().node;
         let f32b = Py::new(
@@ -3909,8 +3909,8 @@ fn a08_legacy_op_error_texts_are_preserved() {
 
 #[test]
 fn a08_site_type_const_exact_bytes_vs_bytes_subclass() {
-    use crate::constructors::spec::ExprTypeRef as T;
     use crate::nodes::Node;
+    use crate::site_types::SiteType as T;
     with_py(|py| {
         let i8 = Py::new(
             py,

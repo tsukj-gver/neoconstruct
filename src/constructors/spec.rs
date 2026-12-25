@@ -4,6 +4,8 @@
 //! 参数名 / 槽位名 / 站点只在 Rust 一处声明；Python 描述符类只携带常量
 //! `__constructor_id__`，经 `constructor_spec(id)` 读取派生视图。
 
+use crate::site_types::SiteType;
+
 /// 不是公开 ABI；发布后改名/复用按兼容流程处理。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ConstructorId(pub &'static str);
@@ -79,36 +81,12 @@ pub struct ParamSpec {
     pub required: bool,
 }
 
-/// 站点期望类型（`SiteType` 同一枚举）：Int / Bool / Bytes / Object / Any；
-/// 在 spec 中声明，编译期填实并校验。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ExprTypeRef {
-    Int,
-    Bool,
-    Bytes,
-    /// 任意 Python 对象（如 Const 值 / 原始字段值）。
-    Object,
-    Any,
-}
-
-impl ExprTypeRef {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            ExprTypeRef::Int => "int",
-            ExprTypeRef::Bool => "bool",
-            ExprTypeRef::Bytes => "bytes",
-            ExprTypeRef::Object => "object",
-            ExprTypeRef::Any => "any",
-        }
-    }
-}
-
 /// 表达式站点元数据（`site_id` 在 spec 内唯一；程序按站点键控）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExprSiteSpec {
     pub site_id: &'static str,
     pub param: &'static str,
-    pub expected_type: ExprTypeRef,
+    pub expected_type: SiteType,
 }
 
 /// 子槽位形状。`ListOfPairs`：`Switch.cases: [(key, subcon)]` 取第二项。

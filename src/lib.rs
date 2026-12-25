@@ -19,6 +19,7 @@ pub(crate) mod path;
 pub(crate) mod plan;
 pub(crate) mod resolver;
 pub(crate) mod schema;
+pub(crate) mod site_types;
 pub(crate) mod stream;
 pub(crate) mod value_gate;
 

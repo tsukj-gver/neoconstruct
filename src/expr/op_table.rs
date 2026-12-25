@@ -8,10 +8,10 @@
 
 use pyo3::prelude::*;
 
-use crate::compile::sites::{LocalTable, SiteType};
 use crate::context::Context;
 use crate::error::ConstructError;
 use crate::expr::ExprOp;
+use crate::site_types::{LocalTable, SiteType};
 
 /// 栈操作数元数（不是 op 参数元组的参数个数）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,7 +253,7 @@ fn eval_get_local(
     let name = entry.name.clone_ref(cx.py);
     match cx
         .ctx
-        .get_resolved(&crate::expr::ResolvedRef::Local(name), cx.py)
+        .get_resolved(&crate::site_types::ResolvedRef::Local(name), cx.py)
     {
         Some(v) => {
             stack.push(v.unbind());
@@ -585,6 +585,17 @@ pub fn walk_types(ops: &[ExprOp], env: &TypeEnv<'_>) -> Result<SiteType, String>
     Ok(stack[0])
 }
 
+/// 程序结果类型（`Computed(prog)` 的 `site_type()`）：按 op 表走查；需 locals/越界等错误
+/// 返回 `None`（调用方退化为 Any；完整校验由 `load_site_program` 承担）。
+pub(crate) fn program_result_type(ops: &[ExprOp]) -> Option<SiteType> {
+    let env = TypeEnv {
+        fields: &[],
+        locals: &[],
+        loop_element: SiteType::Object,
+    };
+    walk_types(ops, &env).ok()
+}
+
 fn type_rule_error(op: &ExprOp, env: &TypeEnv<'_>, operands: &[SiteType]) -> String {
     match op {
         ExprOp::GetLocal(i) => {
@@ -613,8 +624,8 @@ fn type_rule_error(op: &ExprOp, env: &TypeEnv<'_>, operands: &[SiteType]) -> Str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compile::sites::{LocalEntry, SiteType as T};
     use crate::expr::{eval_expr_any_with_locals, eval_expr_bool, eval_expr_int, ExprProgram};
+    use crate::site_types::{LocalEntry, SiteType as T};
     use pyo3::types::{PyList, PyString, PyTuple};
 
     type TableEntry = (&'static str, OpArg, fn(i64) -> ExprOp);
@@ -833,44 +844,26 @@ mod tests {
             walk_types(&[ExprOp::GetLoop(1)], &object_env),
             Ok(T::Object)
         );
-        assert!(crate::compile::sites::program_result_type(&[ExprOp::GetLoop(2)]).is_none());
-        assert_eq!(
-            crate::compile::sites::program_result_type(&[ExprOp::GetLoop(1)]),
-            Some(T::Object)
-        );
+        assert!(program_result_type(&[ExprOp::GetLoop(2)]).is_none());
+        assert_eq!(program_result_type(&[ExprOp::GetLoop(1)]), Some(T::Object));
         // Computed 的 site_type 推导同样按表：合法结果不变；对象参与算术的非法程序不再被推成
         // Int（返回 None，由调用方退化为 Any）。这类程序在 load_site_program 已被拒绝，不影响
         // 正常可加载程序。
         assert_eq!(
-            crate::compile::sites::program_result_type(&[
-                ExprOp::GetInt(0),
-                ExprOp::Const(1),
-                ExprOp::Add
-            ]),
+            program_result_type(&[ExprOp::GetInt(0), ExprOp::Const(1), ExprOp::Add]),
             Some(T::Int)
         );
         assert_eq!(
-            crate::compile::sites::program_result_type(&[ExprOp::GetField(0), ExprOp::ToBool]),
+            program_result_type(&[ExprOp::GetField(0), ExprOp::ToBool]),
             Some(T::Bool)
         );
+        assert_eq!(program_result_type(&[ExprOp::Const(1)]), Some(T::Int));
         assert_eq!(
-            crate::compile::sites::program_result_type(&[ExprOp::Const(1)]),
-            Some(T::Int)
-        );
-        assert_eq!(
-            crate::compile::sites::program_result_type(&[
-                ExprOp::GetField(0),
-                ExprOp::Const(1),
-                ExprOp::Add
-            ]),
+            program_result_type(&[ExprOp::GetField(0), ExprOp::Const(1), ExprOp::Add]),
             None
         );
         assert_eq!(
-            crate::compile::sites::program_result_type(&[
-                ExprOp::GetLocal(0),
-                ExprOp::Const(1),
-                ExprOp::Add
-            ]),
+            program_result_type(&[ExprOp::GetLocal(0), ExprOp::Const(1), ExprOp::Add]),
             None
         );
     }

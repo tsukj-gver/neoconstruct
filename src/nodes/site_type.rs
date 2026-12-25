@@ -15,9 +15,9 @@
 use pyo3::prelude::*;
 use pyo3::PyTypeInfo;
 
-use crate::constructors::spec::ExprTypeRef as T;
 use crate::nodes::format_field::PythonFormat;
 use crate::nodes::Node;
+use crate::site_types::SiteType as T;
 use crate::value_gate::{exact_bool, is_exact_int};
 
 #[inline(never)]
@@ -65,7 +65,7 @@ pub fn site_type(node: &Node, py: Python<'_>) -> T {
             }
         }
         Node::Computed(c) => {
-            crate::compile::sites::program_result_type(c.expr().ops()).unwrap_or(T::Any)
+            crate::expr::op_table::program_result_type(c.expr().ops()).unwrap_or(T::Any)
         }
         Node::Bytes(_)
         | Node::GreedyBytes(_)
@@ -174,13 +174,13 @@ fn unify(a: T, b: T) -> T {
 impl Node {
     /// 见 [`field_root_value_type`]。
     #[inline(never)]
-    pub fn field_root_value_type(&self, py: Python<'_>) -> crate::constructors::spec::ExprTypeRef {
+    pub fn field_root_value_type(&self, py: Python<'_>) -> crate::site_types::SiteType {
         field_root_value_type(self, py)
     }
 
     /// 见 [`site_type`]。
     #[inline(never)]
-    pub fn site_type(&self, py: Python<'_>) -> crate::constructors::spec::ExprTypeRef {
+    pub fn site_type(&self, py: Python<'_>) -> crate::site_types::SiteType {
         site_type(self, py)
     }
 }

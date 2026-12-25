@@ -49,7 +49,7 @@ use super::{Construct, PyTraverseError, PyVisit};
 #[derive(Debug)]
 pub struct ProbeNode {
     /// 可选字段名：求值后 repr 打印。None 表示打印整个 context。
-    into: Option<crate::expr::ResolvedRef>,
+    into: Option<crate::site_types::ResolvedRef>,
     /// 可选 peek 字节数：None 表示不 peek。
     lookahead: Option<usize>,
     /// 宿主字段名（编译期由 compile.rs 注入；None 时打印裸 path）。
@@ -63,7 +63,7 @@ impl ProbeNode {
     ///
     /// - `into`：可选字段名（任意类型字段引用），None 表示打印整个 context。
     /// - `lookahead`：可选 peek 字节数，None 表示不 peek。
-    pub fn new(into: Option<crate::expr::ResolvedRef>, lookahead: Option<usize>) -> Self {
+    pub fn new(into: Option<crate::site_types::ResolvedRef>, lookahead: Option<usize>) -> Self {
         Self {
             into,
             lookahead,
@@ -78,7 +78,7 @@ impl ProbeNode {
     }
 
     /// 返回 into 字段名的引用（None 表示打印整个 context）。
-    pub fn field_ref(&self) -> Option<&crate::expr::ResolvedRef> {
+    pub fn field_ref(&self) -> Option<&crate::site_types::ResolvedRef> {
         self.into.as_ref()
     }
 
@@ -192,7 +192,7 @@ impl ProbeNode {
             lookahead: _,
             path_label: _,
         } = self;
-        if let Some(crate::expr::ResolvedRef::Local(name)) = into {
+        if let Some(crate::site_types::ResolvedRef::Local(name)) = into {
             visit.call(name)?;
         }
         Ok(())
@@ -272,7 +272,7 @@ mod tests {
     #[test]
     fn new_stores_into_and_lookahead() {
         with_py(|_py| {
-            let fname = crate::expr::ResolvedRef::Frame(0);
+            let fname = crate::site_types::ResolvedRef::Frame(0);
             let node = ProbeNode::new(Some(fname), Some(4));
             assert!(node.field_ref().is_some());
             assert_eq!(node.lookahead(), Some(4));
@@ -328,7 +328,7 @@ mod tests {
     fn parse_with_into_field_outputs_field_value() {
         // PB-3: Probe(x) where x=42 → 输出含 "42"
         with_py(|py| {
-            let fname = crate::expr::ResolvedRef::Frame(0);
+            let fname = crate::site_types::ResolvedRef::Frame(0);
             let node = ProbeNode::new(Some(fname), None);
             let mut stream = ParseStream::new(b"");
             let mut ctx = make_context(py, &[("x", 42)]);

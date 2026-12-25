@@ -204,9 +204,9 @@ pub fn build_repeat_until(
         match *op {
             ExprOp::GetLoop(1) => rewritten.push(if matches!(
                 elem_ty,
-                crate::constructors::spec::ExprTypeRef::Int
-                    | crate::constructors::spec::ExprTypeRef::Bool
-                    | crate::constructors::spec::ExprTypeRef::Any
+                crate::site_types::SiteType::Int
+                    | crate::site_types::SiteType::Bool
+                    | crate::site_types::SiteType::Any
             ) {
                 ExprOp::GetInt(element_field_idx)
             } else {

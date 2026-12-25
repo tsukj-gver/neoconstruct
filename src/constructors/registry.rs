@@ -6,11 +6,12 @@
 use std::collections::HashMap;
 
 use super::spec::{
-    ChildShape, ChildSlotSpec, ConstructorId, ConstructorSpec, ExprSiteSpec, ExprTypeRef, Family,
-    LoopSlot, ParamKind, ParamSpec,
+    ChildShape, ChildSlotSpec, ConstructorId, ConstructorSpec, ExprSiteSpec, Family, LoopSlot,
+    ParamKind, ParamSpec,
 };
 use super::{BuiltNode, Compiler, DescriptorInput};
 use crate::error::ConstructError;
+use crate::site_types::SiteType;
 
 /// 族 builder：从描述符输入构造节点 + 元数据。
 pub type BuilderFn = for<'a, 'b> fn(
@@ -93,7 +94,7 @@ const BYTES: ConstructorEntry = entry(
     &[ExprSiteSpec {
         site_id: "length",
         param: "length",
-        expected_type: ExprTypeRef::Int,
+        expected_type: SiteType::Int,
     }],
     &[],
     super::family_c1::build_bytes,
@@ -125,7 +126,7 @@ const ARRAY: ConstructorEntry = entry(
     &[ExprSiteSpec {
         site_id: "count",
         param: "count",
-        expected_type: ExprTypeRef::Int,
+        expected_type: SiteType::Int,
     }],
     &[ChildSlotSpec {
         attr: "subcon",
@@ -347,7 +348,7 @@ const PADDED_STRING: ConstructorEntry = entry(
     &[ExprSiteSpec {
         site_id: "length",
         param: "length",
-        expected_type: ExprTypeRef::Int,
+        expected_type: SiteType::Int,
     }],
     &[],
     super::family_c1::build_padded_string,
@@ -472,7 +473,7 @@ const REPEAT_UNTIL: ConstructorEntry = entry_with_loop(
     &[ExprSiteSpec {
         site_id: "terminator",
         param: "terminator",
-        expected_type: ExprTypeRef::Bool,
+        expected_type: SiteType::Bool,
     }],
     &[ChildSlotSpec {
         attr: "subcon",
@@ -496,7 +497,7 @@ const STOP_IF: ConstructorEntry = entry(
     &[ExprSiteSpec {
         site_id: "cond",
         param: "condfunc",
-        expected_type: ExprTypeRef::Bool,
+        expected_type: SiteType::Bool,
     }],
     &[],
     super::family_c2::build_stop_if,
@@ -537,7 +538,7 @@ const POINTER: ConstructorEntry = entry(
     &[ExprSiteSpec {
         site_id: "offset",
         param: "offset",
-        expected_type: ExprTypeRef::Int,
+        expected_type: SiteType::Int,
     }],
     &[ChildSlotSpec {
         attr: "subcon",
@@ -602,7 +603,7 @@ const SEEK: ConstructorEntry = entry(
     &[ExprSiteSpec {
         site_id: "at",
         param: "at",
-        expected_type: ExprTypeRef::Int,
+        expected_type: SiteType::Int,
     }],
     &[],
     super::family_c2::build_seek,
@@ -671,7 +672,7 @@ const ALIGNED: ConstructorEntry = entry(
     &[ExprSiteSpec {
         site_id: "modulus",
         param: "modulus",
-        expected_type: ExprTypeRef::Int,
+        expected_type: SiteType::Int,
     }],
     &[SUBCON_SLOT],
     super::family_c3::build_aligned,
@@ -735,12 +736,12 @@ const PROCESS_ROTATE_LEFT: ConstructorEntry = entry(
         ExprSiteSpec {
             site_id: "amount",
             param: "amount",
-            expected_type: ExprTypeRef::Int,
+            expected_type: SiteType::Int,
         },
         ExprSiteSpec {
             site_id: "group",
             param: "group",
-            expected_type: ExprTypeRef::Int,
+            expected_type: SiteType::Int,
         },
     ],
     &[SUBCON_SLOT],
@@ -764,7 +765,7 @@ const PROCESS_XOR: ConstructorEntry = entry(
     &[ExprSiteSpec {
         site_id: "pad",
         param: "padfunc",
-        expected_type: ExprTypeRef::Any,
+        expected_type: SiteType::Any,
     }],
     &[SUBCON_SLOT],
     super::family_c3::build_process_xor,
@@ -795,7 +796,7 @@ const REBUILD: ConstructorEntry = entry(
     &[ExprSiteSpec {
         site_id: "func",
         param: "func",
-        expected_type: ExprTypeRef::Any,
+        expected_type: SiteType::Any,
     }],
     &[SUBCON_SLOT],
     super::family_c3::build_rebuild,
@@ -878,7 +879,7 @@ const IF_THEN_ELSE: ConstructorEntry = entry(
     &[ExprSiteSpec {
         site_id: "cond",
         param: "condfunc",
-        expected_type: ExprTypeRef::Bool,
+        expected_type: SiteType::Bool,
     }],
     &[
         ChildSlotSpec {
@@ -937,7 +938,7 @@ const SWITCH: ConstructorEntry = entry(
     &[ExprSiteSpec {
         site_id: "key",
         param: "keyfunc",
-        expected_type: ExprTypeRef::Any,
+        expected_type: SiteType::Any,
     }],
     &[
         ChildSlotSpec {
@@ -1168,7 +1169,7 @@ const CHECK: ConstructorEntry = entry(
     &[ExprSiteSpec {
         site_id: "func",
         param: "func",
-        expected_type: ExprTypeRef::Any,
+        expected_type: SiteType::Any,
     }],
     &[],
     super::family_c4::build_check,
@@ -1215,12 +1216,12 @@ const CHECKSUM: ConstructorEntry = entry(
         ExprSiteSpec {
             site_id: "start",
             param: "start",
-            expected_type: ExprTypeRef::Int,
+            expected_type: SiteType::Int,
         },
         ExprSiteSpec {
             site_id: "end",
             param: "end",
-            expected_type: ExprTypeRef::Int,
+            expected_type: SiteType::Int,
         },
     ],
     &[ChildSlotSpec {
@@ -1244,7 +1245,7 @@ const COMPUTED: ConstructorEntry = entry(
     &[ExprSiteSpec {
         site_id: "func",
         param: "expr",
-        expected_type: ExprTypeRef::Any,
+        expected_type: SiteType::Any,
     }],
     &[],
     super::family_c4::build_computed,
@@ -1296,7 +1297,7 @@ const DEFAULT: ConstructorEntry = entry(
     &[ExprSiteSpec {
         site_id: "value",
         param: "value",
-        expected_type: ExprTypeRef::Any,
+        expected_type: SiteType::Any,
     }],
     &[ChildSlotSpec {
         attr: "subcon",
@@ -1687,7 +1688,7 @@ mod tests {
         let site = &[ExprSiteSpec {
             site_id: "x",
             param: "length",
-            expected_type: ExprTypeRef::Int,
+            expected_type: SiteType::Int,
         }];
         // Static 参数带站点 → 拒绝。
         let e = [spec_with(
@@ -1716,7 +1717,7 @@ mod tests {
             &[ExprSiteSpec {
                 site_id: "x",
                 param: "subcon",
-                expected_type: ExprTypeRef::Any,
+                expected_type: SiteType::Any,
             }],
             &[ChildSlotSpec {
                 attr: "subcon",
@@ -1786,12 +1787,12 @@ mod tests {
                 ExprSiteSpec {
                     site_id: "s",
                     param: "p",
-                    expected_type: ExprTypeRef::Int,
+                    expected_type: SiteType::Int,
                 },
                 ExprSiteSpec {
                     site_id: "s",
                     param: "p",
-                    expected_type: ExprTypeRef::Int,
+                    expected_type: SiteType::Int,
                 },
             ],
             &[],
@@ -1934,7 +1935,7 @@ mod tests {
         const S: &[ExprSiteSpec] = &[ExprSiteSpec {
             site_id: "cond",
             param: "cond",
-            expected_type: ExprTypeRef::Bool,
+            expected_type: SiteType::Bool,
         }];
         const LS: &[LoopSlot] = &[LoopSlot::Index, LoopSlot::Element];
         check_entries(
@@ -1971,7 +1972,7 @@ mod tests {
             .contains("duplicate loop slot"));
         assert_eq!(LoopSlot::Index.as_str(), "index");
         assert_eq!(LoopSlot::Element.as_str(), "element");
-        assert_eq!(ExprTypeRef::Object.as_str(), "object");
+        assert_eq!(SiteType::Object.as_str(), "object");
         // RepeatUntil 声明 [Index, Element]；其余为空。
         assert_eq!(
             lookup("arrays.repeat_until").unwrap().spec.loop_slots,

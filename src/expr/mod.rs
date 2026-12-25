@@ -31,6 +31,7 @@
 use crate::context::Context;
 use crate::error::ConstructError;
 use pyo3::prelude::*;
+#[cfg(test)]
 use pyo3::types::PyString;
 
 pub mod op_table;
@@ -550,7 +551,7 @@ pub fn eval_expr_any_with_locals(
     program: &ExprProgram,
     ctx: &Context<'_>,
     py: Python<'_>,
-    locals: Option<&crate::compile::sites::LocalTable>,
+    locals: Option<&crate::site_types::LocalTable>,
 ) -> Result<Py<PyAny>, ConstructError> {
     // 快速路径（仅纯 i64 程序）：单 GetInt 直取字段对象；其余走 i64 VM。语义与通用对象栈一致
     //（见 `eval_expr_any_fast_path_matches_generic_semantics`）；含对象 op 的程序一律走通用路径。
@@ -576,7 +577,7 @@ fn eval_expr_any_generic(
     program: &ExprProgram,
     ctx: &Context<'_>,
     py: Python<'_>,
-    locals: Option<&crate::compile::sites::LocalTable>,
+    locals: Option<&crate::site_types::LocalTable>,
 ) -> Result<Py<PyAny>, ConstructError> {
     if program.is_empty() {
         return Err(ConstructError::ExprContext {
@@ -1832,19 +1833,6 @@ mod tests {
     }
 }
 
-/// 按名消费者的编译期解析结果（编译期解析规则）。
-///
-/// - `Frame(idx)`：宿主 Struct 字段槽位（与 `GetInt(idx)` 同源）；
-/// - `Local(name)`：包装器局部命名成员（运行期沿 locals 栈自顶向下取首个命中）。
-///
-/// 由 `compile` 在编译期解析（缺失/歧义/前向/WO → `CompilationError`），
-/// 运行期经 `Context::get_resolved` 读取。
-#[derive(Debug)]
-pub enum ResolvedRef {
-    Frame(usize),
-    Local(Py<PyString>),
-}
-
 /// 单一 op 名称表 / 编码往返 / 未知 op / VM 防御。
 #[cfg(test)]
 mod bl08_op_table_tests {
@@ -2034,8 +2022,8 @@ mod bl08_op_table_tests {
             // 无 locals 表（None / 字段未安装）→ Invariant Generic。
             let e = eval_expr_any_with_locals(&prog, &ctx, py, None).unwrap_err();
             assert!(e.to_string().contains("no locals table"), "{}", e);
-            let table = crate::compile::sites::LocalTable {
-                entries: vec![crate::compile::sites::LocalEntry {
+            let table = crate::site_types::LocalTable {
+                entries: vec![crate::site_types::LocalEntry {
                     name: pyo3::types::PyString::new_bound(py, "x").unbind(),
                 }]
                 .into(),

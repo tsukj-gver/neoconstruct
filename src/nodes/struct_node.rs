@@ -307,7 +307,7 @@ pub struct StructField {
 /// 按字段索引的 locals 表（`StructNode` 持有；`Box` 使节点不因本表变大——节点体积直接影响
 /// `Vec<StructField>` 的逐字段缓存行为）。
 #[derive(Debug)]
-struct LocalsByField(Vec<Option<std::sync::Arc<crate::compile::sites::LocalTable>>>);
+struct LocalsByField(Vec<Option<std::sync::Arc<crate::site_types::LocalTable>>>);
 
 /// StructMixin 子类的根节点：按顺序解析/构建一组命名字段。
 ///
@@ -442,7 +442,7 @@ impl StructNode {
     #[must_use]
     pub fn with_locals(
         mut self,
-        locals_by_field: Vec<Option<std::sync::Arc<crate::compile::sites::LocalTable>>>,
+        locals_by_field: Vec<Option<std::sync::Arc<crate::site_types::LocalTable>>>,
     ) -> Self {
         self.locals_by_field = if locals_by_field.iter().all(Option::is_none) {
             None
@@ -603,7 +603,7 @@ impl<'a, 'py> FieldLocalsGuard<'a, 'py> {
     fn enter(
         ctx: &'a mut Context<'py>,
         active: bool,
-        locals: Option<std::sync::Arc<crate::compile::sites::LocalTable>>,
+        locals: Option<std::sync::Arc<crate::site_types::LocalTable>>,
     ) -> Self {
         if active {
             ctx.set_field_locals(locals);
@@ -1051,9 +1051,9 @@ mod tests {
     /// 结构结束/出错后 Context 的字段 locals 清空。
     #[test]
     fn field_locals_installed_per_field_and_cleared_after_struct() {
-        use crate::compile::sites::{LocalEntry, LocalTable};
         use crate::expr::{ExprOp, ExprProgram};
         use crate::nodes::computed::ComputedNode;
+        use crate::site_types::{LocalEntry, LocalTable};
         with_py(|py| {
             let table: std::sync::Arc<LocalTable> = std::sync::Arc::new(LocalTable {
                 entries: vec![LocalEntry {
@@ -1105,7 +1105,7 @@ mod tests {
     /// Context 的字段 locals 都为 None（不会把字段 0 的表带给后续复用）。
     #[test]
     fn field_locals_cleared_on_stop_field_build_early_exit_and_success() {
-        use crate::compile::sites::{LocalEntry, LocalTable};
+        use crate::site_types::{LocalEntry, LocalTable};
         with_py(|py| {
             let table: std::sync::Arc<LocalTable> = std::sync::Arc::new(LocalTable {
                 entries: vec![LocalEntry {

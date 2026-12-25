@@ -467,8 +467,7 @@ pub(crate) fn field_key_switch_key(prog: ExprProgram) -> SwitchKey {
         if let Some(ty) = sites::field_site_type(*idx) {
             if !matches!(
                 ty,
-                crate::constructors::spec::ExprTypeRef::Int
-                    | crate::constructors::spec::ExprTypeRef::Bool
+                crate::site_types::SiteType::Int | crate::site_types::SiteType::Bool
             ) {
                 return SwitchKey::Object(ExprProgram::new(vec![ExprOp::GetField(*idx)]));
             }
@@ -914,7 +913,7 @@ pub(crate) fn build_probe_node(
                 e, field_index
             ),
         })?;
-    let into: Option<crate::expr::ResolvedRef> = if into_obj.is_none() {
+    let into: Option<crate::site_types::ResolvedRef> = if into_obj.is_none() {
         None
     } else {
         let name: String = compile_str(&into_obj).map_err(|e| ConstructError::Compilation {

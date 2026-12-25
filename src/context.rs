@@ -171,7 +171,7 @@ pub struct Context<'py> {
     /// 当前正在执行的字段的 locals 表（与 StructNode 共享 Arc；parse/build 每字段
     /// 进入时设置、退出清空）。`GetLocal(i)` 经 `expr::eval_expr_*` 读取：`entries[i].name` →
     /// `get_resolved(ResolvedRef::Local(name))`。None 表示当前字段无局部名表达式。
-    field_locals: Option<std::sync::Arc<crate::compile::sites::LocalTable>>,
+    field_locals: Option<std::sync::Arc<crate::site_types::LocalTable>>,
 }
 
 // Context 持有 owned `Py<PyAny>` 槽位与 `Bound<PyDict>`；所有引用计数操作在 GIL
@@ -802,16 +802,16 @@ impl<'py> Context<'py> {
 
     /// 按编译期解析结果读取：`Frame(idx)` 读 owned 槽位；`Local(name)`
     /// 沿 locals 栈自顶向下取首个命中。不存在返回 `None`（防御路径，正常不可达）。
-    pub fn get_resolved<'a>(
+    pub(crate) fn get_resolved<'a>(
         &'a self,
-        r: &crate::expr::ResolvedRef,
+        r: &crate::site_types::ResolvedRef,
         py: Python<'a>,
     ) -> Option<Bound<'a, PyAny>> {
         match r {
-            crate::expr::ResolvedRef::Frame(idx) => {
+            crate::site_types::ResolvedRef::Frame(idx) => {
                 self.expr_slot(*idx).map(|v| v.bind(py).to_owned())
             }
-            crate::expr::ResolvedRef::Local(name) => {
+            crate::site_types::ResolvedRef::Local(name) => {
                 for scope in self.locals.iter().rev() {
                     if let Ok(Some(v)) = scope.dict.bind(py).get_item(name.bind(py)) {
                         return Some(v);
@@ -825,15 +825,13 @@ impl<'py> Context<'py> {
     /// 设置当前字段的 locals 表（StructNode 每字段进入时调用；退出置 None）。
     pub(crate) fn set_field_locals(
         &mut self,
-        locals: Option<std::sync::Arc<crate::compile::sites::LocalTable>>,
+        locals: Option<std::sync::Arc<crate::site_types::LocalTable>>,
     ) {
         self.field_locals = locals;
     }
 
     /// 当前字段的 locals 表。
-    pub(crate) fn field_locals(
-        &self,
-    ) -> Option<&std::sync::Arc<crate::compile::sites::LocalTable>> {
+    pub(crate) fn field_locals(&self) -> Option<&std::sync::Arc<crate::site_types::LocalTable>> {
         self.field_locals.as_ref()
     }
 

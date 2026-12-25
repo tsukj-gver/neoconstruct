@@ -64,7 +64,9 @@ pub enum BytesSource {
     /// bytesfunc 编译为 ExprProgram（取字段索引），运行期从 ctx 取 bytes。
     /// 表达式求值得到字段索引 → ctx.fields.get_item(name) → bytes。
     /// BL-04c：编译期解析的宿主字段 / 包装器局部成员引用。
-    ContextBytes { source: crate::expr::ResolvedRef },
+    ContextBytes {
+        source: crate::site_types::ResolvedRef,
+    },
     /// 扩展模式：从 stream 范围 [start, end) 直接切片。
     /// start/end 编译为 ExprProgram，运行期求值得到字节偏移。
     StreamRange {
@@ -180,7 +182,7 @@ impl ChecksumNode {
         hashfunc.visit_py(visit)?;
         // BL-04c：ContextBytes 的 ResolvedRef::Local 持有 owned PyString，必须 traverse。
         if let BytesSource::ContextBytes {
-            source: crate::expr::ResolvedRef::Local(name),
+            source: crate::site_types::ResolvedRef::Local(name),
         } = bytes_source
         {
             visit.call(name)?;
@@ -716,7 +718,7 @@ mod tests {
                 .unbind();
 
             let bytes_source = BytesSource::ContextBytes {
-                source: crate::expr::ResolvedRef::Frame(0),
+                source: crate::site_types::ResolvedRef::Frame(0),
             };
 
             let checksumfield = Node::Bytes(BytesNode::new_const(32));

@@ -250,7 +250,8 @@ pub fn compile_schema_py(
     let init_defaults: Vec<InitDefault> = fields.iter().map(|f| f.kind.init_default(py)).collect();
 
     // 按字段索引的 locals 表（GetLocal(i) 名字；StructNode 持有，不扩大热路径 StructField）。
-    let locals_by_field: Vec<Option<std::sync::Arc<sites::LocalTable>>> = (0..field_names.len())
+    let locals_by_field: Vec<Option<std::sync::Arc<crate::site_types::LocalTable>>> = (0
+        ..field_names.len())
         .map(sites::field_local_table)
         .collect();
     // root StructNode（含 bitwise 包装）由 family helper 构造。
