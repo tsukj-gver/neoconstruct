@@ -151,7 +151,7 @@ mod tests {
     use crate::expr::ExprOp;
     use crate::nodes::bytes::BytesNode;
     use crate::nodes::Construct;
-    use pyo3::types::{PyList, PyString};
+    use pyo3::types::PyString;
 
     fn ensure_python() {
         use std::sync::Once;
@@ -441,8 +441,4 @@ mod tests {
         let s = format!("{:?}", node);
         assert!(s.contains("SeekNode"), "got: {}", s);
     }
-
-    // 抑制未使用警告
-    #[allow(dead_code)]
-    fn _ensure_pylist_used(_l: &PyList) {}
 }

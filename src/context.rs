@@ -2381,9 +2381,6 @@ mod transaction_tests {
         Python::with_gil(f)
     }
 
-    #[allow(dead_code)]
-    fn _unused(_: &FrameNames) {}
-
     fn names(py: Python<'_>, n: usize) -> FrameNames {
         (0..n)
             .map(|i| PyString::new_bound(py, &format!("f{i}")).unbind())

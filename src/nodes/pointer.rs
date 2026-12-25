@@ -213,7 +213,6 @@ mod tests {
     use super::*;
     use crate::expr::ExprOp;
     use crate::nodes::bytes::BytesNode;
-    use crate::nodes::format_field::FormatFieldNode;
     use crate::nodes::Construct;
     use pyo3::types::PyString;
 
@@ -503,8 +502,4 @@ mod tests {
         let s = format!("{:?}", node);
         assert!(s.contains("PointerNode"), "got: {}", s);
     }
-
-    // 抑制未使用警告
-    #[allow(dead_code)]
-    fn _ensure_format_field_used(_f: &FormatFieldNode) {}
 }

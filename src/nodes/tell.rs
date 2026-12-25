@@ -95,7 +95,6 @@ impl Construct for TellNode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pyo3::types::PyString;
 
     fn ensure_python() {
         use std::sync::Once;
@@ -361,7 +360,4 @@ mod tests {
         let node = TellNode::new();
         assert_eq!(format!("{:?}", node), "TellNode");
     }
-
-    #[allow(dead_code)]
-    fn _ensure_pystring_used(_s: &PyString) {}
 }

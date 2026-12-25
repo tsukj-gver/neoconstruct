@@ -509,20 +509,6 @@ mod tests {
         Python::with_gil(f)
     }
 
-    /// 构造一个含若干整数字段的 `Context`，用于表达式求值测试。
-    #[allow(dead_code)]
-    fn make_context_with_ints<'py>(py: Python<'py>, entries: &[(&str, i64)]) -> Context<'py> {
-        let mut ctx = Context::new_root(py).expect("new_root");
-        ctx.init_expr_values(entries.len());
-        for (idx, (name, value)) in entries.iter().enumerate() {
-            let key = PyString::new_bound(py, name).unbind();
-            let val = (*value).into_py(py);
-            ctx.set_field_at(idx, &key, val.bind(py), py)
-                .expect("set_field_at");
-        }
-        ctx
-    }
-
     /// 构造一个含 bytes 字段的 `Context`。
     fn make_context_with_bytes<'py>(
         py: Python<'py>,
