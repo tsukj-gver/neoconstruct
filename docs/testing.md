@@ -6,7 +6,7 @@
 
 | 位置 | 职责 | 外部依赖 | 代表文件 |
 |------|------|----------|----------|
-| `tests/unit/` | Python 用户面单元测试：描述符属性、表达式编译（直接调用 `_mixin` 的编译函数）、`field()` 类型、RepeatUntil 行为、包元数据、构造器 family/模块图/导出快照 | Rust 扩展（缺失时相关用例以 `requires_rust` 跳过） | `test_expr_compile.py`、`test_bytes_expr.py`、`test_bl08_sites.py`（表达式站点/包装器 inner/局部名/Switch 键）、`test_repeat_until_behavior.py`、`test_constructor_families.py`、`test_module_graph.py` |
+| `tests/unit/` | Python 用户面单元测试：描述符属性、表达式编译（直接调用 `_mixin` 的编译函数）、`field()` 类型、RepeatUntil 行为、包元数据、构造器 family/模块图/导出快照、计划共享/并发/重入与共享计划 GC | Rust 扩展（缺失时相关用例以 `requires_rust` 跳过） | `test_expr_compile.py`、`test_bytes_expr.py`、`test_bl08_sites.py`（表达式站点/包装器 inner/局部名/Switch 键）、`test_repeat_until_behavior.py`、`test_constructor_families.py`、`test_module_graph.py`、`test_plan_concurrency.py`、`test_plan_shared_gc.py` |
 | `tests/integration/` | 跨构造器语义：值语义矩阵、round-trip、条件分支、枚举 / 映射、Union、流 / 指针、变换 / 时间戳、对齐、显示、导入顺序与公开契约回归 | Rust 扩展；`Timestamp` 用例需可选依赖 `arrow`（缺失时 `requires_arrow` 跳过） | `test_value_semantics_matrix.py`、`test_roundtrip.py`、`test_python_contract_regressions.py` |
 | `tests/errors/` | 错误类型、错误 `path` 形态、失败后的状态不变量、不可信输入（count）防御 | Rust 扩展 | `test_errors.py`、`test_error_path_quality.py`、`test_error_recovery_invariants.py` |
 | `tests/parity/` | 与参考实现 `construct==2.10.70` 对比：parse / build / round-trip 三个维度，外加 rs 侧 loopback | 参考实现解释器（`PC_PYTHON`）与扩展解释器（`CRS_PYTHON`） | `test_primitives_parity.py`、`test_array_parity.py` 等 6 个文件 |
@@ -146,7 +146,7 @@ npx commitlint --from origin/main --to HEAD --verbose
 
 除 [ci.yml](../.github/workflows/ci.yml) 外，还有两个独立 workflow：
 
-- [gates.yml](../.github/workflows/gates.yml)（**P0 regression gates**）包含两个 job：其一是**静态边界门禁**（`scripts/check_boundary.py`，stdlib 实现，无需构建）：扫描 `src/` 执行三条可 grep 规则——R-a：`src/nodes/**` 与 `src/compile/**` 不得对非精确对象使用 `extract`/`repr`/协议性 `getattr`/`PyBuffer`/`RichCompare` 等（精确内置门与 L7 两扇门只允许在 `src/value_gate.rs`、`src/call_user.rs`）；R-b：禁止 `impl From<PyErr> for ConstructError` 隐式折叠与 `src/nodes/**` 中丢弃 PyErr 的 `map_err(|_|`；R-c：禁止协议名字符串字面量探测。例外必须为固定文件清单或行内 `boundary-allow(R-x)` 注释；其二是下述四个具名 P0 回归 step。这些测试文件与全量 `python-tests` 重叠——该 job 的价值是把 P0 回归呈现为独立、具名的门禁结果，而不是淹没在全量矩阵里；平台覆盖仍由全量矩阵承担（gate job 只跑 ubuntu）。错误边界的参数化测试（`tests/errors/test_error_boundary_taxonomy.py`、`test_boundary_value_gate_regressions.py`、`test_normalize_contract.py`）目前随全量 `python-tests` 运行，尚未作为具名 gate step；Context/VM 编译期门禁与性能回归阻断未实现，此处不伪造。
+- [gates.yml](../.github/workflows/gates.yml)（**P0 regression gates**）包含两个 job：其一是**静态边界门禁**（`scripts/check_boundary.py`，stdlib 实现，无需构建）：扫描 `src/` 及 `src/constructors/**` 执行规则——R-a：`src/nodes/**`、`src/compile/**`、`src/constructors/**` 不得对非精确对象使用 `extract`/`repr`/协议性 `getattr`/`PyBuffer`/`RichCompare` 等（精确内置门与 L7 两扇门只允许在 `src/value_gate.rs`、`src/call_user.rs`）；R-b：禁止 `impl From<PyErr> for ConstructError` 隐式折叠与 `src/nodes/**` 中丢弃 PyErr 的 `map_err(|_|`；R-c：禁止协议名字符串字面量探测；R-d：`src/compile/**` 与 `src/constructors/**` 禁止按类型名/字符串分派和 `extract::<*Descriptor>` 分派（仅允许精确 `boundary-allow(R-d)` 的 family pyclass 字段读取）；R-e：生产 `Node::*`/`*Node::new` 仅 family builder 可构造（节点自身 impl 只处理自身，cfg(test)/模式位置不误报；allow=0）；R-g：`CompiledSchema {` 仅允许 `src/schema.rs` 的 `fn new_owner` 体内唯一字面量。例外必须为固定文件清单或行内 `boundary-allow(R-x)` 注释（R-g 不接受行内豁免）；其二是下述四个具名 P0 回归 step。这些测试文件与全量 `python-tests` 重叠——该 job 的价值是把 P0 回归呈现为独立、具名的门禁结果，而不是淹没在全量矩阵里；平台覆盖仍由全量矩阵承担（gate job 只跑 ubuntu）。错误边界的参数化测试（`tests/errors/test_error_boundary_taxonomy.py`、`test_boundary_value_gate_regressions.py`、`test_normalize_contract.py`）目前随全量 `python-tests` 运行，尚未作为具名 gate step；计划共享/并发/重入与共享计划 GC 门禁（`tests/unit/test_plan_concurrency.py`、`tests/unit/test_plan_shared_gc.py`）也随全量 `python-tests` 运行，不是独立 CI job（仅 GIL 约束）；Context/VM 编译期门禁与性能回归阻断未实现，此处不伪造。
 - [nightly.yml](../.github/workflows/nightly.yml)（**Nightly benchmarks**）：每日定时（UTC 21:30）+ 手动触发，做基准**记录**而非阈值门禁：Rust Context 微基准（`cargo test --release --locked --test bench_context_ops -- --nocapture --ignored`）与两个无 gate 逻辑的记录型脚本（`bench_stages.py`、`bench_breakdown.py`），结果作为 artifact 上传。没有已批准、与版本绑定的共享 runner 性能预算，因此不设阈值；带加速比 gate 的 bench 脚本（`bench_struct.py` 等）因阈值针对本地/专用硬件、未在共享 runner 上验证，不接入 CI。parity / system 不在此重复——`python-tests` 每次 push/PR 已全量运行。
 
 发布流程（[release.yml](../.github/workflows/release.yml)，tag `v*` 触发）把 CI 作为发布前的门禁之一：
@@ -161,8 +161,8 @@ npx commitlint --from origin/main --to HEAD --verbose
 
 以实际运行输出为准，本文不维护精确计数。参考量级：
 
-- pytest 全量约 1.4k 用例。跳过项只应来自两类：parity 中有意不做的 build-only 用例（`test_adapter_parity.py`，8 个）与缺少 `arrow` 时的 `Timestamp` 用例。parity / system 每个子进程都要启动一次解释器，全量耗时以十秒计。
-- `cargo test --locked` 约 1.4k 个 Rust 单测（lib 目标）+ `bench_context_ops` 的 1 个 ignored；doc-tests 目前为空。
+- pytest 全量约 2.3k 用例。跳过项只应来自两类：parity 中有意不做的 build-only 用例（`test_adapter_parity.py`，8 个）与缺少 `arrow` 时的 `Timestamp` 用例。parity / system 每个子进程都要启动一次解释器，全量耗时以十秒计。
+- `cargo test --locked` 约 1.5k 个 Rust 单测（lib 目标）+ `bench_context_ops` 的 1 个 ignored；doc-tests 目前为空。
 
 若本地出现上述两类之外的跳过或失败，先检查环境（§3.1）而不是改测试。
 
@@ -186,5 +186,6 @@ npx commitlint --from origin/main --to HEAD --verbose
 | 中 | parity / system 环境缺失时不跳过 | 回退 `sys.executable` 后以失败收场，本地易误判为回归 | conftest 探测参考实现可导入性，缺失时 skip 并醒目提示；CI 用开关禁止 skip |
 | 中 | 无覆盖率度量 | 无 coverage 配置或上报 | 本地 `pytest-cov` 报告；新节点的覆盖率作为评审参考 |
 | 中 | 性能回归无阻断门禁 | `bench/results/` 不入库；[performance.md](performance.md) 的数字为历史快照。nightly.yml 已定时记录 Rust 微基准与 `bench_stages` / `bench_breakdown`（见 §4），但仅记录、无阈值：共享 runner 上无已批准预算，带加速比 gate 的 bench 脚本未在共享 runner 上验证，不接入 | bench 报告带版本与 commit；在专用/固定环境 runner 上验证现有加速比 gate 后接入定时阻断 |
+| 中 | 并发/重入与共享计划 GC 无独立 CI job | 已有 `tests/unit/test_plan_concurrency.py`、`test_plan_shared_gc.py`，随全量 `python-tests` 运行；仅覆盖 GIL 约束、非 free-threaded | 如需阻断，将两个文件纳入 `gates.yml` 具名 step |
 | 低 | 测试文件位置 / 自述不一致 | `test_checksum_bench.py` 是脚本却位于 `tests/integration/`；`test_repeat_until_descriptor.py` 自述"无 pytest"但由 pytest 收集 | 迁移到 `bench/` 或更正说明 |
 | 低 | Rust doc-tests 为空 | 仅一个 `sh` 代码块被忽略 | 为 Rust 公开 API 的 `///` 示例补 doctest |

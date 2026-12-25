@@ -731,6 +731,93 @@ class {name}:
     }
 
     #[test]
+    fn shared_plan_arc_adds_no_python_traversal_entries_during_structref_parse() {
+        with_py(|py| {
+            let inner_cls = define_test_class(py, "SharedArcInner", &["x"]);
+            let inner_schema =
+                install_schema_for_class(py, &inner_cls, vec![("x".to_string(), u8_node())]);
+            let plan = inner_schema.bind(py).borrow().plan().clone();
+            assert_eq!(std::sync::Arc::strong_count(&plan), 2);
+            let gc = py.import_bound("gc").expect("gc module");
+            let referents = gc.getattr("get_referents").expect("get_referents");
+            let before = referents
+                .call1((inner_schema.bind(py),))
+                .expect("referents before")
+                .len()
+                .expect("referents before length");
+
+            let node = StructRefNode::new(inner_cls.clone_ref(py));
+            let mut stream = ParseStream::new(&[0x07]);
+            let mut ctx = Context::new_root(py).expect("ctx");
+            let mut path = Path::new();
+            let parsed = node
+                .parse(py, &mut stream, &mut ctx, &mut path)
+                .expect("parse");
+            assert_eq!(
+                parsed
+                    .bind(py)
+                    .getattr("x")
+                    .expect("x")
+                    .extract::<i64>()
+                    .expect("i64"),
+                7
+            );
+            let after = referents
+                .call1((inner_schema.bind(py),))
+                .expect("referents after")
+                .len()
+                .expect("referents after length");
+            assert_eq!(
+                before, after,
+                "shared Arc must not add a Python GC traversal entry"
+            );
+            assert_eq!(std::sync::Arc::strong_count(&plan), 2);
+            drop(plan);
+            assert_eq!(
+                std::sync::Arc::strong_count(inner_schema.bind(py).borrow().plan()),
+                1
+            );
+        });
+    }
+
+    #[test]
+    fn shared_plan_arc_does_not_keep_structref_owner_class_alive() {
+        with_py(|py| {
+            let cls = define_test_class(py, "SharedArcOwner", &["x"]);
+            let weak_target = WeakClass::new(py, cls.bind(py)).expect("weak target");
+            let root = Node::StructRef(StructRefNode {
+                cls: WeakClass::new(py, cls.bind(py)).expect("weak structref"),
+            });
+            let schema = CompiledSchema::new_owner(
+                py,
+                cls.bind(py),
+                root,
+                Vec::new(),
+                crate::schema::PlanSummary {
+                    uses_expr: false,
+                    needs_frame: false,
+                    static_size: None,
+                    claimed_sites: std::sync::Arc::from([]),
+                },
+            )
+            .expect("new_owner");
+            let plan = std::sync::Arc::clone(schema.bind(py).get().plan());
+            assert_eq!(std::sync::Arc::strong_count(&plan), 2);
+
+            drop(schema);
+            drop(cls);
+            py.run_bound("import gc; gc.collect()", None, None)
+                .expect("collect class");
+            assert!(
+                weak_target.target_ptr().is_none(),
+                "shared Arc kept owner class alive"
+            );
+            assert_eq!(std::sync::Arc::strong_count(&plan), 1);
+            drop(plan);
+        });
+    }
+
+    #[test]
     fn sizeof_reflects_recompile_while_outer_static_size_stays_cached() {
         with_py(|py| {
             let inner_cls = define_test_class(py, "Inner", &["a"]);
