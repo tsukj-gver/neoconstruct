@@ -1871,39 +1871,54 @@ mod tests {
     }
 
     #[test]
-    fn value_policy_views_cover_all_variants() {
-        use crate::constructors::ValuePolicy;
+    fn value_kind_views_cover_all_variants() {
         use crate::nodes::struct_node::ValueKind;
         pyo3::prepare_freethreaded_python();
         let py = unsafe { Python::assume_gil_acquired() };
-        let cases: Vec<(ValueKind, ValuePolicy)> = vec![
+
+        fn policy_label(kind: &ValueKind) -> &'static str {
+            match kind {
+                ValueKind::Instance { .. } => "Instance",
+                ValueKind::Const(_) => "Const",
+                ValueKind::Default(_) => "Default",
+                ValueKind::Rebuild(_) => "Rebuild",
+                ValueKind::Computed(_) => "Computed",
+                ValueKind::Tell => "Tell",
+                ValueKind::Void => "Void",
+                ValueKind::Control => "Control",
+                ValueKind::Conditional => "Conditional",
+                ValueKind::Index => "Index",
+            }
+        }
+
+        let cases: Vec<(ValueKind, &str)> = vec![
             (
                 ValueKind::Instance {
                     expr_derived: false,
                 },
-                ValuePolicy::Instance,
+                "Instance",
             ),
-            (ValueKind::Const(py.None()), ValuePolicy::Const),
+            (ValueKind::Const(py.None()), "Const"),
             (
                 ValueKind::Default(std::sync::Arc::new(crate::expr::ExprProgram::new(vec![]))),
-                ValuePolicy::Default,
+                "Default",
             ),
             (
                 ValueKind::Rebuild(std::sync::Arc::new(crate::expr::ExprProgram::new(vec![]))),
-                ValuePolicy::Rebuild,
+                "Rebuild",
             ),
             (
                 ValueKind::Computed(std::sync::Arc::new(crate::expr::ExprProgram::new(vec![]))),
-                ValuePolicy::Computed,
+                "Computed",
             ),
-            (ValueKind::Tell, ValuePolicy::Tell),
-            (ValueKind::Void, ValuePolicy::Void),
-            (ValueKind::Control, ValuePolicy::Control),
-            (ValueKind::Conditional, ValuePolicy::Conditional),
-            (ValueKind::Index, ValuePolicy::Index),
+            (ValueKind::Tell, "Tell"),
+            (ValueKind::Void, "Void"),
+            (ValueKind::Control, "Control"),
+            (ValueKind::Conditional, "Conditional"),
+            (ValueKind::Index, "Index"),
         ];
-        for (k, p) in cases {
-            assert_eq!(k.policy(), p);
+        for (kind, expected) in cases {
+            assert_eq!(policy_label(&kind), expected);
         }
     }
 

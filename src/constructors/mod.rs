@@ -147,41 +147,6 @@ pub(crate) struct DescriptorInput<'a, 'b> {
     pub desc: &'b Bound<'a, PyAny>,
 }
 
-impl ValueKind {
-    /// 无载荷分类视图。
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn policy(&self) -> ValuePolicy {
-        match self {
-            ValueKind::Instance { .. } => ValuePolicy::Instance,
-            ValueKind::Const(_) => ValuePolicy::Const,
-            ValueKind::Default(_) => ValuePolicy::Default,
-            ValueKind::Rebuild(_) => ValuePolicy::Rebuild,
-            ValueKind::Computed(_) => ValuePolicy::Computed,
-            ValueKind::Tell => ValuePolicy::Tell,
-            ValueKind::Void => ValuePolicy::Void,
-            ValueKind::Control => ValuePolicy::Control,
-            ValueKind::Conditional => ValuePolicy::Conditional,
-            ValueKind::Index => ValuePolicy::Index,
-        }
-    }
-}
-
-/// `ValueKind` 变体的分类视图枚举（覆盖测试按变体分组用）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) enum ValuePolicy {
-    Instance,
-    Const,
-    Default,
-    Rebuild,
-    Computed,
-    Tell,
-    Void,
-    Control,
-    Conditional,
-    Index,
-}
-
 /// 内部：按 ID 返回派生视图字典（`SpecView` 的固定 schema 形状；不进 `__all__`）。
 ///
 /// 返回 `{"id": str, "family": str, "params": [(name, kind, required, int_literal_is_expr)...],
