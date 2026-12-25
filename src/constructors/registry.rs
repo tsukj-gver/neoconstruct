@@ -76,7 +76,7 @@ const FORMAT_FIELD: ConstructorEntry = entry(
     }],
     &[],
     &[],
-    super::pilot::build_format_field,
+    super::family_c1::build_format_field,
 );
 
 /// `primitive.bytes`：`length` 静态或站点（精确 int 常量保持静态，`int_literal_is_expr=false`）。
@@ -96,7 +96,7 @@ const BYTES: ConstructorEntry = entry(
         expected_type: ExprTypeRef::Int,
     }],
     &[],
-    super::pilot::build_bytes,
+    super::family_c1::build_bytes,
 );
 
 /// `arrays.array`：`count` 站点 + `subcon` 子槽位（Single）+ `discard` 静态可选。
@@ -131,7 +131,7 @@ const ARRAY: ConstructorEntry = entry(
         attr: "subcon",
         shape: ChildShape::Single,
     }],
-    super::pilot::build_array,
+    super::family_c2::build_array,
 );
 
 const fn no_params(id: &'static str, family: Family, builder: BuilderFn) -> ConstructorEntry {

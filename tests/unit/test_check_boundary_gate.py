@@ -51,11 +51,11 @@ def _registry_source(entries: int = 60, overlay_none: bool = False) -> str:
 
 
 def test_gate_clean_on_current_tree():
-    """当前仓库树必须 0 violations；既有 4 条 allowlisted 保持。[文档]"""
+    """当前仓库树必须 0 violations；既有/新增精确 allow 共 5 条 allowlisted。[文档]"""
     code, out = _run(REPO_ROOT)
     assert code == 0, f"boundary gate reported violations:\n{out}"
     assert "0 violation(s)" in out
-    assert "4 allowlisted" in out
+    assert "5 allowlisted" in out
 
 
 def test_gate_registry_invariants_hold():
@@ -63,6 +63,58 @@ def test_gate_registry_invariants_hold():
     code, out = _run(REPO_ROOT)
     assert code == 0
     assert "entries=60" in out and "builder:None=0" in out
+
+
+def test_gate_r_scope_covers_migrated_constructors():
+    """R-a 覆盖搬迁后的 family/shared 文件；精确 allow marker 只放行所在行。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "src/constructors").mkdir(parents=True)
+        (root / "src/constructors/registry.rs").write_text(
+            _registry_source(), encoding="utf-8",
+        )
+        (root / "src/constructors/family_c1.rs").write_text(
+            "fn f(x: &PyAny) { let _ = x.getattr(\"_decode\"); }\n", encoding="utf-8",
+        )
+        (root / "src/constructors/shared.rs").write_text(
+            "fn g(x: &PyAny) { let _ = x.getattr(\"_encode\"); }\n", encoding="utf-8",
+        )
+        (root / "src/constructors/family_struct.rs").write_text(
+            "fn h(x: &PyAny) { let _ = x.getattr(\"_expr_params\"); }\n",
+            encoding="utf-8",
+        )
+        code, out = _run(root)
+        assert code != 0
+        assert "family_c1.rs:1" in out
+        assert "shared.rs:1" in out
+        assert "family_struct.rs:1" in out
+
+    for marked, extra, expect_clean in (
+        (True, False, True),
+        (True, True, False),
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src/constructors").mkdir(parents=True)
+            (root / "src/constructors/registry.rs").write_text(
+                _registry_source(), encoding="utf-8",
+            )
+            lines = [
+                "fn ok(x: &PyAny) { let _ = x.getattr(\"_decode\"); }"
+                + (" // boundary-allow(R-a): package-internal metadata\n" if marked else "\n")
+            ]
+            if extra:
+                lines.append("fn bad(x: &PyAny) { let _ = x.getattr(\"_encode\"); }\n")
+            (root / "src/constructors/shared.rs").write_text(
+                "".join(lines), encoding="utf-8",
+            )
+            code, out = _run(root)
+            if expect_clean:
+                assert code == 0, out
+                assert "1 allowlisted" in out
+            else:
+                assert code != 0
+                assert "shared.rs:2" in out
 
 
 def test_gate_allows_approved_07d_exceptions():

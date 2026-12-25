@@ -2,9 +2,12 @@
 // ---------------------------------------------------------------------------
 
 use super::*;
+use crate::compile::expr_load::parse_expr_ops_from_py;
+use crate::constructors::shared::collect_local_names;
 use crate::descriptors::{BytesDescriptor, FormatFieldDescriptor, GreedyBytesDescriptor};
+use crate::expr::ExprOp;
 use crate::nodes::format_field::PythonFormat;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyDict, PyList, PyString, PyTuple};
 use std::collections::HashMap;
 
 fn ensure_python() {
@@ -3738,7 +3741,7 @@ fn a08_site_type_float_const_enum_control_nodes() {
 
 #[test]
 fn a08_legacy_op_error_texts_are_preserved() {
-    use crate::compile::parse_expr_ops_from_py;
+    use crate::compile::expr_load::parse_expr_ops_from_py;
     with_py(|py| {
         let cases = [
             ("[('getint',)]", "getint missing index:"),

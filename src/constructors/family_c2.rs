@@ -7,9 +7,10 @@
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use crate::compile::build_seek_or_pointer_offset;
+use crate::compile::sites;
 use crate::error::ConstructError;
 use crate::expr::{ExprOp, ExprProgram};
+use crate::nodes::array::{ArrayNode, CountSource};
 use crate::nodes::greedy_range::GreedyRangeNode;
 use crate::nodes::pointer::{PointerNode, PointerOffset};
 use crate::nodes::prefixed::PrefixedNode;
@@ -22,8 +23,10 @@ use crate::nodes::Node;
 use crate::stream::Whence;
 use crate::value_gate::{compile_bool, compile_int, compile_vec, exact_int};
 
-use super::pilot::required_attr;
+use super::shared::{param_attr, required_attr, site_program, SiteMessages};
 use super::{BuiltNode, Compiler, DescriptorInput, NodeMeta};
+
+const ARRAY_SITE_MSGS: SiteMessages = SiteMessages { what: "Array" };
 
 fn instance() -> NodeMeta {
     NodeMeta::from(ValueKind::Instance {
@@ -108,7 +111,7 @@ pub fn build_repeat_until(
     // 提供（Python `set_compiled_expr_params` 注入）：同字段多个 RU / Sequence / 嵌套时各循环互不串扰。
     let field_exprs_dict = i
         .desc
-        .getattr("_expr_params")
+        .getattr("_expr_params") // boundary-allow(R-a): RepeatUntilDescriptor 的编译器注入绑定元数据（包内描述符 slot；非用户协议）
         .ok()
         .and_then(|p| p.downcast_into::<PyDict>().ok())
         .ok_or_else(|| ConstructError::Compilation {
@@ -391,6 +394,95 @@ pub fn build_prefixed(
             subcon_node,
             includelength,
         )),
+        meta: instance(),
+    })
+}
+
+/// 从 Python 描述符读取 `at` / `offset` 参数并构建对应的 Seek/Pointer offset 变体。
+///
+/// 共用辅助函数（SeekDescriptor.at 和 PointerDescriptor.offset 同模式）。
+///
+/// # 参数
+///
+/// - `desc`：Python 描述符。
+/// - `param_name`：参数名（"at" / "offset"）。
+/// - `field_index`：字段索引。
+///
+/// # 路径
+///
+/// - Python int 常量 → `SeekOffset::Const` / `PointerOffset::Const`
+/// - FieldRef/ExprRef → 取该描述符 `param_name` 站点的程序
+pub(crate) fn build_seek_or_pointer_offset(
+    desc: &Bound<'_, PyAny>,
+    param_name: &str,
+    field_index: usize,
+) -> Result<(Option<i64>, Option<ExprProgram>), ConstructError> {
+    let value_obj = desc
+        .getattr(param_name)
+        .map_err(|e| ConstructError::Compilation {
+            message: format!(
+                "descriptor missing '{}' attribute: {} (field index {})",
+                param_name, e, field_index
+            ),
+        })?;
+
+    // 尝试 extract 为 i64（常量路径）。失败表示是表达式：取站点程序（其编译期校验错误
+    // 必须传播，不得被吞掉）。
+    let site_program = sites::current_site_program(desc, param_name)?;
+    match compile_int(&value_obj) {
+        Ok(n) => Ok((Some(n), None)),
+        Err(_) if site_program.is_some() => Ok((None, site_program)),
+        Err(_) => Err(ConstructError::Compilation {
+            message: format!(
+                "field has non-constant {} but no expression program was provided (field index {})",
+                param_name, field_index
+            ),
+        }),
+    }
+}
+
+/// `arrays.array`：`subcon` 子槽位（递归编译，沿用 field_index）+ `count` 静态/站点 + `discard`。
+pub(crate) fn build_array(
+    c: &mut Compiler<'_>,
+    input: &DescriptorInput<'_, '_>,
+) -> Result<BuiltNode, ConstructError> {
+    let entry = super::registry::lookup("arrays.array").expect("registered");
+    let spec = &entry.spec;
+    let _ = spec
+        .children
+        .iter()
+        .find(|s| s.attr == "subcon")
+        .expect("child slot declared");
+    let subcon_desc =
+        param_attr(c, input.desc, spec, "ArrayDescriptor", "subcon")?.expect("required");
+    // Array 不是位域包装器：子构造器递归使用 bitwise=false。
+    let inner_node = (c.compile_child)(c, &subcon_desc, false)?.node;
+    let count_obj = param_attr(c, input.desc, spec, "ArrayDescriptor", "count")?.expect("required");
+    let count = if let Ok(n) = compile_int(&count_obj) {
+        if n < 0 {
+            return Err(ConstructError::Compilation {
+                message: format!(
+                    "Array count {} must be non-negative (field index {})",
+                    n, c.field_index
+                ),
+            });
+        }
+        CountSource::Const(n as usize)
+    } else {
+        CountSource::Expr(site_program(
+            c,
+            input.desc,
+            spec,
+            "count",
+            &ARRAY_SITE_MSGS,
+        )?)
+    };
+    // 缺失或非 bool 均视为 false。
+    let discard: bool = param_attr(c, input.desc, spec, "ArrayDescriptor", "discard")?
+        .and_then(|d| compile_bool(&d).ok())
+        .unwrap_or(false);
+    Ok(BuiltNode {
+        node: Node::Array(ArrayNode::new(inner_node, count, discard)),
         meta: instance(),
     })
 }

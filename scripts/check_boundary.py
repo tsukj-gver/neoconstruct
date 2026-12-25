@@ -5,8 +5,8 @@ Enforces the L5/L6/L7 responsibility boundary defined in
 ``docs/design/interface-contract.md`` (AC-ARCH-11 / FR-IFC) and
 ``.dsh/notes/bl03-boundary-redesign.md`` §4:
 
-R-a  ``src/nodes/**`` and ``src/compile/**`` must not touch implicit Python
-     protocols on non-exact objects: no ``.extract::<``, ``.repr(``,
+R-a  ``src/nodes/**``, ``src/compile/**`` and ``src/constructors/**`` must
+     not touch implicit Python protocols on non-exact objects: no ``.extract::<``, ``.repr(``,
      ``.getattr(``, ``.get_item(``, ``PyBuffer``, ``RichCompare``,
      ``PyIterator::``, no fallible ``.iter()`` / chained ``.contains(``
      (both heuristically detected; see LIMITATIONS). Exact-builtin gates and
@@ -82,7 +82,7 @@ from pathlib import Path
 # ---------------------------------------------------------------- config ---
 
 RA_SCOPE_FILES: tuple[str, ...] = ()
-RA_SCOPE_DIRS = ("src/nodes", "src/compile")
+RA_SCOPE_DIRS = ("src/nodes", "src/compile", "src/constructors")
 RA_EXEMPT_FILES = ("src/value_gate.rs", "src/call_user.rs")  # the L7 doors
 RB_SCOPE_DIRS = ("src",)  # From<PyErr> rule scans all of src/
 RB_MAP_ERR_SCOPE_DIRS = ("src/nodes",)
@@ -577,11 +577,11 @@ def check(rel: str, path: Path, hits: list[Hit], allowed: list[Hit]) -> None:
                 continue  # mention inside a larger string, not a literal
             literal = m.group(1)
             window = code[max(0, m.start() - 60):m.end() + 60]
-            allowed = any(
+            dispatch_allowed = any(
                 f == rel and lit == literal and ctx.search(window)
                 for f, lit, ctx, _ in NAME_DISPATCH_ALLOW
             )
-            if not allowed:
+            if not dispatch_allowed:
                 add("R-07d", line_no, code, raw,
                     "name-based type dispatch literal (Renamed/__module__/"
                     "StructMixin/BitStructMixin)")

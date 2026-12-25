@@ -12,8 +12,9 @@ pub(crate) mod family_c1;
 pub(crate) mod family_c2;
 pub(crate) mod family_c3;
 pub(crate) mod family_c4;
-pub(crate) mod pilot;
+pub(crate) mod family_struct;
 pub(crate) mod registry;
+pub(crate) mod shared;
 pub(crate) mod spec;
 
 use crate::error::ConstructError;
@@ -181,8 +182,6 @@ pub(crate) enum ValuePolicy {
     Index,
 }
 
-impl ValuePolicy {}
-
 /// 内部：按 ID 返回派生视图字典（`SpecView` 的固定 schema 形状；不进 `__all__`）。
 ///
 /// 返回 `{"id": str, "family": str, "params": [(name, kind, required, int_literal_is_expr)...],
@@ -267,7 +266,8 @@ pub fn id_of_type(cls: &Bound<'_, pyo3::types::PyType>) -> Option<String> {
     for klass in cls.mro() {
         let ty = klass.downcast::<pyo3::types::PyType>().ok()?;
         if let Some(v) = crate::value_gate::type_dict_lookup(ty, "__constructor_id__") {
-            return v.extract::<String>().ok();
+            let id = v.downcast::<pyo3::types::PyString>().ok()?;
+            return Some(id.to_cow().ok()?.into_owned());
         }
     }
     None

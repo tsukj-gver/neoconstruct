@@ -419,7 +419,7 @@ pub(crate) fn build_site_table(
             }
             let ops_obj = normalize_getlocal(py, &ops_obj, &mut table)?;
             let _count_guard = set_pending_local_count(table.local_names.len());
-            let ops = crate::compile::parse_expr_ops_from_py(&ops_obj)?;
+            let ops = crate::compile::expr_load::parse_expr_ops_from_py(&ops_obj)?;
             // 同一描述符实例（同 ptr + site_id）在树中出现多次（Sequence/Select 复用同实例）时，
             // 各 ordinal 的必需站点共享这一份程序（Python 收集器按实例去重只发一条）。
             for req in &matches {
@@ -853,7 +853,7 @@ fn validate_program_locals(
             let name = local_names
                 .get(*i as usize)
                 .ok_or_else(|| compilation(format!("GetLocal({}) index out of range", i)))?;
-            let ty = crate::compile::resolve_local_name(name, field_index)?;
+            let ty = crate::constructors::shared::resolve_local_name(name, field_index)?;
             set_local_type(field_index, *i as usize, ty);
         }
     }
