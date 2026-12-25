@@ -16,6 +16,8 @@ pub(crate) mod instance;
 pub(crate) mod lifecycle;
 pub(crate) mod nodes;
 pub(crate) mod path;
+pub(crate) mod plan;
+pub(crate) mod resolver;
 pub(crate) mod schema;
 pub(crate) mod stream;
 pub(crate) mod value_gate;
@@ -83,11 +85,14 @@ fn _neoconstruct_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // FFI 入口
     m.add_function(wrap_pyfunction!(compile::compile_schema_py, m)?)?;
+    m.add_function(wrap_pyfunction!(resolver::publish_schema_py, m)?)?;
+    m.add_function(wrap_pyfunction!(resolver::unpublish_schema_py, m)?)?;
+    m.add_function(wrap_pyfunction!(resolver::prune_resolver_py, m)?)?;
 
     // pyclass 注册
     m.add_class::<CompiledSchema>()?;
 
-    // BL-04a：Adapter `context` 只读快照 = `types.MappingProxyType`（已注册为
+    // Adapter `context` 只读快照 = `types.MappingProxyType`（已注册为
     // collections.abc.Mapping；D1 写 → TypeError）。`_ContextView` 仅为名称别名。
     m.add(
         "_ContextView",
@@ -98,7 +103,7 @@ fn _neoconstruct_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<GreedyBytesDescriptor>()?;
     m.add_class::<BytesIntegerDescriptor>()?;
 
-    // BL-07a：构造器规格注册表（init_check + constructor_spec/constructor_ids + pyclass ID）。
+    // 构造器规格注册表（init_check + constructor_spec/constructor_ids + pyclass ID）。
     constructors::init(py, m)?;
 
     // 16 个 FormatFieldDescriptor 预定义单例
@@ -113,7 +118,7 @@ fn _neoconstruct_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // GreedyBytes 预定义单例
     m.add("GreedyBytes", Py::new(py, GreedyBytesDescriptor)?)?;
 
-    // 缓存 Python 异常类引用（BL-06c / FR-OWN-11：失败即模块导入失败）。
+    // 缓存 Python 异常类引用（失败即模块导入失败）。
     // 只 import neoconstruct._errors（此时已完整加载，无环）；失败映射为 PyImportError
     // （普通 ImportError，非 ModuleNotFoundError → Python 侧不会被改写成“未安装”），
     // 不再 stderr 警告 + ValueError 回退。

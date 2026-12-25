@@ -33,7 +33,6 @@
 use crate::constructors::{BuilderFrame, BuiltNode};
 use crate::error::ConstructError;
 use crate::nodes::struct_node::{FieldMode, InitDefault, StructField, ValueKind};
-use crate::nodes::Construct;
 use crate::schema::CompiledSchema;
 use crate::value_gate::{repr_user, type_dict_lookup};
 use pyo3::prelude::*;
@@ -94,7 +93,7 @@ pub(crate) fn compile_schema(
     descriptors: Vec<Py<PyAny>>,
     modes: Option<Vec<String>>,
     bitwise: bool,
-) -> PyResult<CompiledSchema> {
+) -> PyResult<Py<CompiledSchema>> {
     compile_schema_py(py, cls, field_names, descriptors, modes, bitwise, None)
 }
 
@@ -109,7 +108,7 @@ pub fn compile_schema_py(
     modes: Option<Vec<String>>,
     bitwise: bool,
     site_programs: Option<Vec<Option<Py<PyAny>>>>,
-) -> PyResult<CompiledSchema> {
+) -> PyResult<Py<CompiledSchema>> {
     // 1. 校验 field_names 与 descriptors 长度一致
     if field_names.len() != descriptors.len() {
         return Err(ConstructError::Compilation {
@@ -269,24 +268,13 @@ pub fn compile_schema_py(
     );
 
     // 7. 计划快照：纯 Rust 数据（无 Py），随 CompiledSchema 生命周期。
-    let static_size = if !plan_uses_expr {
-        root.sizeof(py, &crate::context::Context::placeholder(py))
-            .ok()
-    } else {
-        None
-    };
-    let plan = crate::schema::PlanSummary {
+    let summary = crate::schema::PlanSummary {
         uses_expr: plan_uses_expr,
         needs_frame: plan_needs_frame,
         claimed_sites: plan_claimed.into(),
-        static_size,
+        static_size: None,
     };
-    Ok(CompiledSchema::new(
-        root,
-        cls.clone().unbind(),
-        init_defaults,
-        plan,
-    ))
+    CompiledSchema::new_owner(py, cls, root, init_defaults, summary)
 }
 
 /// 检查类是否定义了 `__slots__`（含 MRO 查找）。

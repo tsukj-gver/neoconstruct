@@ -744,7 +744,7 @@ def _compile_schema_for_class(cls):
     cls._cached_descriptors = descriptors
 
     try:
-        cls._construct_compiled = _compile_schema(
+        schema = _compile_schema(
             cls,
             field_names,
             subcons,
@@ -752,6 +752,8 @@ def _compile_schema_for_class(cls):
             site_programs=site_programs_list,
             bitwise=bitwise,
         )
+        cls._construct_compiled = schema
+        _core.publish_schema(cls, schema)
     except UnresolvedReferenceError:
         # 仅"前向引用未解析"这一专门异常才安装延迟桩；其他异常
         # （包括消息里恰好含 "unresolved"/"未解析" 的异常）一律重抛，
@@ -797,7 +799,7 @@ def _install_lazy_stubs(cls):
 
     :param cls: 需要安装延迟桩的 StructMixin 子类。
     """
-    cls._construct_compiled = None
+    _core.unpublish_schema(cls)
     lock = threading.Lock()
     _lazy_compile_locks[cls] = lock
 
@@ -841,6 +843,7 @@ def _install_lazy_stubs(cls):
             # 存储产物，删除桩
             _apply_dataclass_field_config(cls, descriptors, schema=schema)
             cls._construct_compiled = schema
+            _core.publish_schema(cls, schema)
             _remove_lazy_stubs(cls)
 
     @classmethod

@@ -11,6 +11,73 @@ use crate::nodes::Node;
 use pyo3::types::{PyBytes, PyDict, PyList, PyString, PyTuple};
 use std::collections::HashMap;
 
+/// 测试用 schema 视图：持有 Python 对象引用，方法经 `Deref` 委托给句柄。
+struct TestSchema<'py> {
+    bound: pyo3::Bound<'py, CompiledSchema>,
+}
+
+impl std::fmt::Debug for TestSchema<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.bound.get().fmt(f)
+    }
+}
+
+impl<'py> TestSchema<'py> {
+    fn into_py(self) -> Py<CompiledSchema> {
+        self.bound.unbind()
+    }
+
+    fn root(&self) -> &Node {
+        self.bound.get().plan().root().as_ref()
+    }
+}
+
+impl std::ops::Deref for TestSchema<'_> {
+    type Target = CompiledSchema;
+
+    fn deref(&self) -> &CompiledSchema {
+        self.bound.get()
+    }
+}
+
+fn compile_schema_test<'py>(
+    py: Python<'py>,
+    cls: &Bound<'_, PyType>,
+    field_names: Vec<String>,
+    descriptors: Vec<Py<PyAny>>,
+    modes: Option<Vec<String>>,
+    bitwise: bool,
+) -> PyResult<TestSchema<'py>> {
+    let handle: Py<CompiledSchema> =
+        super::compile_schema(py, cls, field_names, descriptors, modes, bitwise)?;
+    Ok(TestSchema {
+        bound: handle.into_bound(py),
+    })
+}
+
+fn compile_schema_py_test<'py>(
+    py: Python<'py>,
+    cls: &Bound<'_, PyType>,
+    field_names: Vec<String>,
+    descriptors: Vec<Py<PyAny>>,
+    modes: Option<Vec<String>>,
+    bitwise: bool,
+    site_programs: Option<Vec<Option<Py<PyAny>>>>,
+) -> PyResult<TestSchema<'py>> {
+    let handle: Py<CompiledSchema> = super::compile_schema_py(
+        py,
+        cls,
+        field_names,
+        descriptors,
+        modes,
+        bitwise,
+        site_programs,
+    )?;
+    Ok(TestSchema {
+        bound: handle.into_bound(py),
+    })
+}
+
 fn ensure_python() {
     use std::sync::Once;
     static INIT: Once = Once::new();
@@ -21,6 +88,7 @@ fn with_py<F, R>(f: F) -> R
 where
     F: for<'py> FnOnce(Python<'py>) -> R,
 {
+    let _lock = crate::resolver::test_lock();
     ensure_python();
     Python::with_gil(|py| {
         // cargo 单测不经 #[pymodule]：手动挂 pyclass 描述符的 __constructor_id__。
@@ -153,7 +221,7 @@ class {name}(StructMixin):
 fn compile_empty_schema_produces_empty_struct_node() {
     with_py(|py| {
         let cls = make_dummy_class(py, "Empty");
-        let schema = compile_schema(py, &cls, vec![], vec![], None, false).expect("compile");
+        let schema = compile_schema_test(py, &cls, vec![], vec![], None, false).expect("compile");
         match schema.root() {
             Node::Struct(s) => {
                 assert!(s.is_empty(), "expected empty struct");
@@ -177,7 +245,7 @@ fn compile_single_int8ub_field() {
             FormatFieldDescriptor::new("Int8ub", PythonFormat::UnsignedInt8Big),
         )
         .expect("Py::new");
-        let schema = compile_schema(
+        let schema = compile_schema_test(
             py,
             &cls,
             vec!["address".to_string()],
@@ -240,7 +308,7 @@ fn compile_multi_field_mixed_descriptors() {
         ];
         let descs = vec![int8ub, int16ub, bytes4, greedy];
 
-        let schema = compile_schema(py, &cls, names, descs, None, false).expect("compile");
+        let schema = compile_schema_test(py, &cls, names, descs, None, false).expect("compile");
 
         match schema.root() {
             Node::Struct(s) => {
@@ -267,7 +335,7 @@ fn compile_nested_structref() {
         let inner_cls = make_structmixin_like_class(py, "Inner");
         let inner_cls_py = inner_cls.clone().unbind().into_any();
 
-        let schema = compile_schema(
+        let schema = compile_schema_test(
             py,
             &cls,
             vec!["inner".to_string()],
@@ -303,7 +371,7 @@ fn compile_nested_structref() {
 fn compile_length_mismatch_returns_error() {
     with_py(|py| {
         let cls = make_dummy_class(py, "Bad");
-        let result = compile_schema(
+        let result = compile_schema_test(
             py,
             &cls,
             vec!["a".to_string(), "b".to_string()],
@@ -332,7 +400,7 @@ fn compile_unknown_descriptor_returns_compilation_error() {
         let cls = make_dummy_class(py, "Bad");
         // 传入 Python int 作为描述符（非已知类型，也非 StructMixin）
         let bad_desc = py.eval_bound("42", None, None).expect("eval").unbind();
-        let err = compile_schema(py, &cls, vec!["x".to_string()], vec![bad_desc], None, false)
+        let err = compile_schema_test(py, &cls, vec!["x".to_string()], vec![bad_desc], None, false)
             .expect_err("should fail");
         let pyerr: PyErr = err;
         let msg = format!("{}", pyerr);
@@ -362,7 +430,8 @@ fn compile_string_descriptor_returns_error() {
             .eval_bound("'not a descriptor'", None, None)
             .expect("eval")
             .unbind();
-        let result = compile_schema(py, &cls, vec!["x".to_string()], vec![bad_desc], None, false);
+        let result =
+            compile_schema_test(py, &cls, vec!["x".to_string()], vec![bad_desc], None, false);
         assert!(result.is_err(), "should fail");
     });
 }
@@ -404,7 +473,7 @@ fn compile_all_16_integer_formats() {
             })
             .collect();
 
-        let schema = compile_schema(py, &cls, names, descs, None, false).expect("compile");
+        let schema = compile_schema_test(py, &cls, names, descs, None, false).expect("compile");
         match schema.root() {
             Node::Struct(s) => {
                 assert_eq!(s.len(), 16);
@@ -429,7 +498,7 @@ fn end_to_end_compile_and_parse_single_field() {
         .expect("Py::new")
         .into_any();
 
-        let schema = compile_schema(py, &cls, vec!["x".to_string()], vec![desc], None, false)
+        let schema = compile_schema_test(py, &cls, vec!["x".to_string()], vec![desc], None, false)
             .expect("compile");
 
         // _parse_raw 返回用户类实例
@@ -467,7 +536,7 @@ fn end_to_end_compile_and_parse_multi_field() {
         .expect("Py::new")
         .into_any();
 
-        let schema = compile_schema(
+        let schema = compile_schema_test(
             py,
             &cls,
             vec!["a".to_string(), "b".to_string()],
@@ -499,8 +568,9 @@ fn end_to_end_parse_insufficient_bytes_returns_error_with_path() {
         .expect("Py::new")
         .into_any();
 
-        let schema = compile_schema(py, &cls, vec!["v".to_string()], vec![int32ub], None, false)
-            .expect("compile");
+        let schema =
+            compile_schema_test(py, &cls, vec!["v".to_string()], vec![int32ub], None, false)
+                .expect("compile");
 
         // 只提供 2 字节，但 Int32ub 需要 4 字节
         let data = PyBytes::new_bound(py, &[0x01, 0x02]);
@@ -534,7 +604,7 @@ fn end_to_end_compile_and_build_single_field() {
         .expect("Py::new")
         .into_any();
 
-        let schema = compile_schema(py, &cls, vec!["x".to_string()], vec![desc], None, false)
+        let schema = compile_schema_test(py, &cls, vec!["x".to_string()], vec![desc], None, false)
             .expect("compile");
 
         // 构造 Python 对象 {x: 0x42}
@@ -570,7 +640,7 @@ fn end_to_end_round_trip_parse_build_consistency() {
             .expect("Py::new")
             .into_any();
 
-        let schema = compile_schema(
+        let schema = compile_schema_test(
             py,
             &cls,
             vec!["a".to_string(), "b".to_string(), "c".to_string()],
@@ -613,7 +683,7 @@ fn end_to_end_round_trip_parse_build_consistency() {
 fn end_to_end_empty_schema_parse_returns_empty_instance() {
     with_py(|py| {
         let cls = make_dummy_class(py, "E2EEmpty");
-        let schema = compile_schema(py, &cls, vec![], vec![], None, false).expect("compile");
+        let schema = compile_schema_test(py, &cls, vec![], vec![], None, false).expect("compile");
 
         let data = PyBytes::new_bound(py, b"");
         let result = schema._parse_raw(py, &data).expect("parse").into_bound(py);
@@ -635,7 +705,7 @@ fn end_to_end_empty_schema_parse_returns_empty_instance() {
 fn end_to_end_empty_schema_build_returns_empty_bytes() {
     with_py(|py| {
         let cls = make_dummy_class(py, "E2EEmptyB");
-        let schema = compile_schema(py, &cls, vec![], vec![], None, false).expect("compile");
+        let schema = compile_schema_test(py, &cls, vec![], vec![], None, false).expect("compile");
 
         let obj = py.eval_bound("object()", None, None).expect("obj");
         let result = schema._build_raw(py, &obj).expect("build");
@@ -664,7 +734,7 @@ fn end_to_end_bytes_and_greedy_bytes() {
             .expect("Py::new")
             .into_any();
 
-        let schema = compile_schema(
+        let schema = compile_schema_test(
             py,
             &cls,
             vec![
@@ -724,7 +794,7 @@ fn end_to_end_nested_structref_parse_and_build() {
         .expect("Py::new")
         .into_any();
 
-        let inner_schema = compile_schema(
+        let inner_schema = compile_schema_test(
             py,
             inner_cls_py.bind(py),
             vec!["x".to_string()],
@@ -733,13 +803,15 @@ fn end_to_end_nested_structref_parse_and_build() {
             false,
         )
         .expect("compile inner");
-        let inner_schema_py = Py::new(py, inner_schema).expect("Py::new schema");
+        let inner_schema_py = inner_schema.into_py();
 
         // 安装真正的 CompiledSchema 到 Inner（替换之前的 None 桩）
         inner_cls_py
             .bind(py)
             .setattr("_construct_compiled", inner_schema_py.clone_ref(py))
             .expect("setattr");
+        crate::resolver::publish_schema(py, inner_cls_py.bind(py), inner_schema_py.bind(py))
+            .expect("publish inner");
 
         // Outer 类：{ tag: Int8ub, inner: Inner }
         let outer_cls = make_dummy_class(py, "Outer");
@@ -749,7 +821,7 @@ fn end_to_end_nested_structref_parse_and_build() {
         )
         .expect("Py::new")
         .into_any();
-        let outer_schema = compile_schema(
+        let outer_schema = compile_schema_test(
             py,
             &outer_cls,
             vec!["tag".to_string(), "inner".to_string()],
@@ -868,8 +940,8 @@ fn compile_rejects_class_with_explicit_slots() {
             .expect("create slotted class")
             .downcast_into::<PyType>()
             .expect("is PyType");
-        let err =
-            compile_schema(py, &cls_bound, vec![], vec![], None, false).expect_err("should fail");
+        let err = compile_schema_test(py, &cls_bound, vec![], vec![], None, false)
+            .expect_err("should fail");
         let msg = format!("{}", err);
         assert!(
             msg.contains("__slots__") || msg.contains("slots"),
@@ -890,7 +962,7 @@ fn compile_accepts_class_without_slots() {
         )
         .expect("Py::new")
         .into_any();
-        let result = compile_schema(py, &cls, vec!["x".to_string()], vec![desc], None, false);
+        let result = compile_schema_test(py, &cls, vec!["x".to_string()], vec![desc], None, false);
         assert!(result.is_ok(), "compile should succeed: {:?}", result);
     });
 }
@@ -958,7 +1030,7 @@ fn compile_passes_has_post_init_to_struct_node() {
         )
         .expect("Py::new")
         .into_any();
-        let schema = compile_schema(
+        let schema = compile_schema_test(
             py,
             cls.bind(py),
             vec!["x".to_string()],
@@ -1020,7 +1092,7 @@ fn compile_modes_none_defaults_all_rw() {
         )
         .expect("Py::new")
         .into_any();
-        let schema = compile_schema(
+        let schema = compile_schema_test(
             py,
             &cls,
             vec!["a".to_string(), "b".to_string()],
@@ -1034,7 +1106,7 @@ fn compile_modes_none_defaults_all_rw() {
                 let fields = s.fields();
                 assert_eq!(fields[0].mode, FieldMode::Rw);
                 assert_eq!(fields[1].mode, FieldMode::Rw);
-                assert!(!schema.plan().uses_expr);
+                assert!(!schema.plan().summary().uses_expr);
             }
             other => panic!("expected Node::Struct, got {:?}", other),
         }
@@ -1054,7 +1126,7 @@ fn compile_modes_rw_ro_wo_parsed_correctly() {
             .expect("Py::new")
             .into_any()
         };
-        let schema = compile_schema(
+        let schema = compile_schema_test(
             py,
             &cls,
             vec![
@@ -1090,7 +1162,7 @@ fn compile_modes_unknown_string_returns_error() {
         )
         .expect("Py::new")
         .into_any();
-        let err = compile_schema(
+        let err = compile_schema_test(
             py,
             &cls,
             vec!["x".to_string()],
@@ -1119,7 +1191,7 @@ fn compile_modes_length_mismatch_returns_error() {
         )
         .expect("Py::new")
         .into_any();
-        let err = compile_schema(
+        let err = compile_schema_test(
             py,
             &cls,
             vec!["a".to_string(), "b".to_string()],
@@ -1152,11 +1224,14 @@ fn compile_schema_without_site_programs_uses_expr_false() {
         )
         .expect("Py::new")
         .into_any();
-        let schema = compile_schema(py, &cls, vec!["x".to_string()], vec![desc], None, false)
+        let schema = compile_schema_test(py, &cls, vec!["x".to_string()], vec![desc], None, false)
             .expect("compile");
         match schema.root() {
             Node::Struct(_s) => {
-                assert!(!schema.plan().uses_expr, "should have no expressions");
+                assert!(
+                    !schema.plan().summary().uses_expr,
+                    "should have no expressions"
+                );
             }
             other => panic!("expected Node::Struct, got {:?}", other),
         }
@@ -1176,7 +1251,7 @@ fn compile_site_programs_all_none_uses_expr_false() {
             .expect("Py::new")
             .into_any()
         };
-        let schema = compile_schema_py(
+        let schema = compile_schema_py_test(
             py,
             &cls,
             vec!["a".to_string(), "b".to_string()],
@@ -1188,7 +1263,10 @@ fn compile_site_programs_all_none_uses_expr_false() {
         .expect("compile");
         match schema.root() {
             Node::Struct(_s) => {
-                assert!(!schema.plan().uses_expr, "should have no expressions");
+                assert!(
+                    !schema.plan().summary().uses_expr,
+                    "should have no expressions"
+                );
             }
             other => panic!("expected Node::Struct, got {:?}", other),
         }
@@ -1217,7 +1295,7 @@ fn compile_site_programs_with_some_sets_uses_expr_true() {
                 "[('getint', 0), ('const', 2), ('mul',)]",
             )],
         );
-        let schema = compile_schema_py(
+        let schema = compile_schema_py_test(
             py,
             &cls,
             vec!["count".to_string(), "data".to_string()],
@@ -1230,7 +1308,7 @@ fn compile_site_programs_with_some_sets_uses_expr_true() {
         match schema.root() {
             Node::Struct(_s) => {
                 assert!(
-                    schema.plan().uses_expr,
+                    schema.plan().summary().uses_expr,
                     "should have expressions when any field has a site program"
                 );
             }
@@ -1254,7 +1332,7 @@ fn compile_site_programs_with_modes_combined() {
         };
         let computed_desc = make_computed_descriptor(py).into_any();
         let prog = site_program_entries(py, &[(computed_desc.bind(py), "func", "[('const', 1)]")]);
-        let schema = compile_schema_py(
+        let schema = compile_schema_py_test(
             py,
             &cls,
             vec![
@@ -1274,7 +1352,7 @@ fn compile_site_programs_with_modes_combined() {
                 assert_eq!(fields[0].mode, FieldMode::Rw);
                 assert_eq!(fields[1].mode, FieldMode::Ro);
                 assert_eq!(fields[2].mode, FieldMode::Wo);
-                assert!(schema.plan().uses_expr);
+                assert!(schema.plan().summary().uses_expr);
             }
             other => panic!("expected Node::Struct, got {:?}", other),
         }
@@ -1292,13 +1370,13 @@ fn compile_without_modes_or_site_programs_defaults_rw_no_expressions() {
         )
         .expect("Py::new")
         .into_any();
-        let schema = compile_schema(py, &cls, vec!["x".to_string()], vec![desc], None, false)
+        let schema = compile_schema_test(py, &cls, vec!["x".to_string()], vec![desc], None, false)
             .expect("compile");
         match schema.root() {
             Node::Struct(s) => {
                 assert_eq!(s.len(), 1);
                 assert_eq!(s.fields()[0].mode, FieldMode::Rw);
-                assert!(!schema.plan().uses_expr);
+                assert!(!schema.plan().summary().uses_expr);
             }
             other => panic!("expected Node::Struct, got {:?}", other),
         }
@@ -1511,7 +1589,7 @@ fn compile_bytes_expr_produces_expr_length_node() {
                 "[('getint', 0), ('const', 2), ('mul',)]",
             )],
         );
-        let schema = compile_schema_py(
+        let schema = compile_schema_py_test(
             py,
             &cls,
             vec!["count".to_string(), "data".to_string()],
@@ -1524,7 +1602,7 @@ fn compile_bytes_expr_produces_expr_length_node() {
 
         match schema.root() {
             Node::Struct(s) => {
-                assert!(schema.plan().uses_expr, "should have expressions");
+                assert!(schema.plan().summary().uses_expr, "should have expressions");
                 let fields = s.fields();
                 match &fields[1].node {
                     Node::Bytes(b) => {
@@ -1551,7 +1629,7 @@ fn compile_bytes_const_with_none_expr_still_const() {
         let bytes_desc = Py::new(py, BytesDescriptor::new(4.into_py(py)))
             .expect("Py::new")
             .into_any();
-        let schema = compile_schema(
+        let schema = compile_schema_test(
             py,
             &cls,
             vec!["data".to_string()],
@@ -1564,7 +1642,7 @@ fn compile_bytes_const_with_none_expr_still_const() {
         match schema.root() {
             Node::Struct(s) => {
                 assert!(
-                    !schema.plan().uses_expr,
+                    !schema.plan().summary().uses_expr,
                     "const Bytes should not set uses_expr"
                 );
                 let fields = s.fields();
@@ -1593,7 +1671,7 @@ fn compile_bytes_expr_without_site_program_returns_error() {
         let bytes_desc = Py::new(py, BytesDescriptor::new(make_non_int_marker(py)))
             .expect("Py::new")
             .into_any();
-        let err = compile_schema(
+        let err = compile_schema_test(
             py,
             &cls,
             vec!["data".to_string()],
@@ -1622,7 +1700,7 @@ fn compile_bytes_expr_empty_program_returns_error() {
             .expect("Py::new")
             .into_any();
         let empty_prog = site_program_entries(py, &[(bytes_desc.bind(py), "length", "[]")]);
-        let err = compile_schema_py(
+        let err = compile_schema_py_test(
             py,
             &cls,
             vec!["data".to_string()],
@@ -1660,7 +1738,7 @@ fn compile_bytes_expr_end_to_end_round_trip() {
                 "[('getint', 0), ('const', 2), ('mul',)]",
             )],
         );
-        let schema = compile_schema_py(
+        let schema = compile_schema_py_test(
             py,
             &cls,
             vec!["count".to_string(), "data".to_string()],
@@ -1760,7 +1838,7 @@ fn compile_tell_descriptor_produces_tell_node() {
     with_py(|py| {
         let cls = make_dummy_class(py, "TellTest");
         let tell_desc = make_tell_descriptor(py).into_any();
-        let schema = compile_schema(
+        let schema = compile_schema_test(
             py,
             &cls,
             vec!["pos".to_string()],
@@ -1805,7 +1883,7 @@ fn compile_computed_descriptor_produces_computed_node() {
                 "[('getint', 0), ('const', 2), ('mul',)]",
             )],
         );
-        let schema = compile_schema_py(
+        let schema = compile_schema_py_test(
             py,
             &cls,
             vec!["count".to_string(), "doubled".to_string()],
@@ -1841,7 +1919,7 @@ fn compile_computed_descriptor_without_expr_program_returns_error() {
     with_py(|py| {
         let cls = make_dummy_class(py, "MissingExpr");
         let computed_desc = make_computed_descriptor(py).into_any();
-        let err = compile_schema(
+        let err = compile_schema_test(
             py,
             &cls,
             vec!["v".to_string()],
@@ -1868,7 +1946,7 @@ fn compile_computed_descriptor_empty_program_returns_error() {
         let cls = make_dummy_class(py, "MissingFunc");
         let computed_desc = make_computed_descriptor(py).into_any();
         let empty_prog = site_program_entries(py, &[(computed_desc.bind(py), "func", "[]")]);
-        let err = compile_schema_py(
+        let err = compile_schema_py_test(
             py,
             &cls,
             vec!["v".to_string()],
@@ -1906,7 +1984,7 @@ fn compile_tell_and_computed_mixed_end_to_end() {
                 "[('getint', 2), ('getint', 0), ('sub',)]",
             )],
         );
-        let schema = compile_schema_py(
+        let schema = compile_schema_py_test(
             py,
             &cls,
             vec![
@@ -1961,7 +2039,7 @@ fn compile_tell_descriptor_in_rw_mode_still_compiles() {
     with_py(|py| {
         let cls = make_dummy_class(py, "TellRw");
         let tell_desc = make_tell_descriptor(py).into_any();
-        let schema = compile_schema(
+        let schema = compile_schema_test(
             py,
             &cls,
             vec!["pos".to_string()],
@@ -2061,7 +2139,7 @@ fn compile_bits_integer_descriptor_produces_bits_integer_node() {
     with_py(|py| {
         let cls = make_dummy_class(py, "BitsIntTest");
         let desc = make_bits_integer_descriptor(py, 8, false, false).into_any();
-        let schema = compile_schema(py, &cls, vec!["v".to_string()], vec![desc], None, false)
+        let schema = compile_schema_test(py, &cls, vec!["v".to_string()], vec![desc], None, false)
             .expect("compile");
         match schema.root() {
             Node::Struct(s) => {
@@ -2088,7 +2166,7 @@ fn compile_bits_integer_descriptor_bit_nibble_octet_lengths() {
         let bit = make_bits_integer_descriptor(py, 1, false, false).into_any();
         let nibble = make_bits_integer_descriptor(py, 4, false, false).into_any();
         let octet = make_bits_integer_descriptor(py, 8, false, false).into_any();
-        let schema = compile_schema(
+        let schema = compile_schema_test(
             py,
             &cls,
             vec!["bit".to_string(), "nibble".to_string(), "octet".to_string()],
@@ -2124,7 +2202,7 @@ fn compile_bits_integer_descriptor_signed_swapped() {
     with_py(|py| {
         let cls = make_dummy_class(py, "SignedSwapped");
         let desc = make_bits_integer_descriptor(py, 16, true, true).into_any();
-        let schema = compile_schema(py, &cls, vec!["v".to_string()], vec![desc], None, false)
+        let schema = compile_schema_test(py, &cls, vec!["v".to_string()], vec![desc], None, false)
             .expect("compile");
         match schema.root() {
             Node::Struct(s) => match &s.fields()[0].node {
@@ -2146,7 +2224,7 @@ fn compile_bits_integer_descriptor_max_length_64_succeeds() {
     with_py(|py| {
         let cls = make_dummy_class(py, "MaxLen");
         let desc = make_bits_integer_descriptor(py, 64, false, false).into_any();
-        let schema = compile_schema(py, &cls, vec!["v".to_string()], vec![desc], None, false)
+        let schema = compile_schema_test(py, &cls, vec!["v".to_string()], vec![desc], None, false)
             .expect("compile");
         match schema.root() {
             Node::Struct(s) => {
@@ -2166,7 +2244,7 @@ fn compile_bits_integer_descriptor_length_exceeds_64_returns_compilation_error()
     with_py(|py| {
         let cls = make_dummy_class(py, "TooLong");
         let desc = make_bits_integer_descriptor(py, 65, false, false).into_any();
-        let err = compile_schema(py, &cls, vec!["v".to_string()], vec![desc], None, false)
+        let err = compile_schema_test(py, &cls, vec!["v".to_string()], vec![desc], None, false)
             .expect_err("should fail");
         let msg = err.to_string();
         assert!(
@@ -2183,7 +2261,7 @@ fn compile_bits_integer_descriptor_negative_length_returns_compilation_error() {
     with_py(|py| {
         let cls = make_dummy_class(py, "Negative");
         let desc = make_bits_integer_descriptor(py, -1, false, false).into_any();
-        let err = compile_schema(py, &cls, vec!["v".to_string()], vec![desc], None, false)
+        let err = compile_schema_test(py, &cls, vec!["v".to_string()], vec![desc], None, false)
             .expect_err("should fail");
         let msg = err.to_string();
         assert!(
@@ -2201,7 +2279,7 @@ fn compile_bits_integer_descriptor_zero_length_compiles_succeeds() {
     with_py(|py| {
         let cls = make_dummy_class(py, "Zero");
         let desc = make_bits_integer_descriptor(py, 0, false, false).into_any();
-        let result = compile_schema(py, &cls, vec!["v".to_string()], vec![desc], None, false);
+        let result = compile_schema_test(py, &cls, vec!["v".to_string()], vec![desc], None, false);
         // 编译应成功（运行时报错）
         assert!(result.is_ok(), "compile should succeed: {:?}", result);
     });
@@ -2213,7 +2291,7 @@ fn compile_bits_integer_descriptor_expression_length_returns_compilation_error()
     with_py(|py| {
         let cls = make_dummy_class(py, "ExprLen");
         let desc = make_bits_integer_expr_length_descriptor(py).into_any();
-        let err = compile_schema(py, &cls, vec!["v".to_string()], vec![desc], None, false)
+        let err = compile_schema_test(py, &cls, vec!["v".to_string()], vec![desc], None, false)
             .expect_err("should fail");
         let msg = err.to_string();
         assert!(
@@ -2258,7 +2336,7 @@ fn compile_bitwise_descriptor_produces_bitwise_node() {
         let inner = make_bits_integer_descriptor(py, 8, false, false);
         let desc = make_bitwise_descriptor(py, inner).into_any();
 
-        let schema = compile_schema(py, &cls, vec!["x".to_string()], vec![desc], None, false)
+        let schema = compile_schema_test(py, &cls, vec!["x".to_string()], vec![desc], None, false)
             .expect("compile");
 
         match schema.root() {
@@ -2297,7 +2375,7 @@ fn compile_bitwise_descriptor_with_struct_subcon() {
         let inner = make_bits_integer_descriptor(py, 16, false, false);
         let desc = make_bitwise_descriptor(py, inner).into_any();
 
-        let schema = compile_schema(py, &cls, vec!["v".to_string()], vec![desc], None, false)
+        let schema = compile_schema_test(py, &cls, vec!["v".to_string()], vec![desc], None, false)
             .expect("compile");
 
         match schema.root() {
@@ -2322,7 +2400,7 @@ fn compile_bitwise_true_wraps_root_struct_in_bitwise_node() {
         let a_desc = make_bits_integer_descriptor(py, 4, false, false).into_any();
         let b_desc = make_bits_integer_descriptor(py, 4, false, false).into_any();
 
-        let schema = compile_schema(
+        let schema = compile_schema_test(
             py,
             &cls,
             vec!["a".to_string(), "b".to_string()],
@@ -2352,7 +2430,7 @@ fn compile_bitwise_false_does_not_wrap_root() {
         let cls = make_dummy_class(py, "RegularStruct");
         let desc = make_bits_integer_descriptor(py, 8, false, false).into_any();
 
-        let schema = compile_schema(py, &cls, vec!["v".to_string()], vec![desc], None, false)
+        let schema = compile_schema_test(py, &cls, vec!["v".to_string()], vec![desc], None, false)
             .expect("compile");
 
         // 根应是 Struct（不是 Bitwise）
@@ -2378,7 +2456,7 @@ fn compile_bitwise_descriptor_missing_subcon_returns_error() {
             .expect("create empty BitwiseDescriptor")
             .unbind();
 
-        let err = compile_schema(
+        let err = compile_schema_test(
             py,
             &cls,
             vec!["v".to_string()],
@@ -2405,7 +2483,7 @@ fn compile_bitstruct_mixin_end_to_end_round_trip() {
         let a_desc = make_bits_integer_descriptor(py, 4, false, false).into_any();
         let b_desc = make_bits_integer_descriptor(py, 4, false, false).into_any();
 
-        let schema = compile_schema(
+        let schema = compile_schema_test(
             py,
             &cls,
             vec!["a".to_string(), "b".to_string()],
@@ -2440,7 +2518,7 @@ fn compile_bitstruct_mixin_unaligned_inner_returns_bitfield_error() {
         let cls = make_dummy_class(py, "BadBitStruct");
         let desc = make_bits_integer_descriptor(py, 5, false, false).into_any();
 
-        let schema = compile_schema(
+        let schema = compile_schema_test(
             py,
             &cls,
             vec!["a".to_string()],
@@ -2565,7 +2643,7 @@ fn compile_padding_descriptor_byte_domain_produces_padding_node() {
     with_py(|py| {
         let cls = make_dummy_class(py, "PadByte");
         let desc = make_padding_descriptor(py, 4, 0).into_any();
-        let schema = compile_schema(
+        let schema = compile_schema_test(
             py,
             &cls,
             vec!["reserved".to_string()],
@@ -2590,7 +2668,7 @@ fn compile_padding_descriptor_bit_domain_produces_bit_padding_node() {
     with_py(|py| {
         let cls = make_dummy_class(py, "PadBit");
         let desc = make_padding_descriptor(py, 4, 0).into_any();
-        let schema = compile_schema(
+        let schema = compile_schema_test(
             py,
             &cls,
             vec!["reserved".to_string()],
@@ -2617,7 +2695,7 @@ fn compile_padding_descriptor_bit_domain_invalid_pattern_returns_error() {
     with_py(|py| {
         let cls = make_dummy_class(py, "BadPattern");
         let desc = make_padding_descriptor(py, 4, 0x80).into_any();
-        let err = compile_schema(
+        let err = compile_schema_test(
             py,
             &cls,
             vec!["reserved".to_string()],
@@ -2641,7 +2719,7 @@ fn compile_padding_descriptor_negative_length_returns_error() {
     with_py(|py| {
         let cls = make_dummy_class(py, "NegPad");
         let desc = make_padding_descriptor(py, -1, 0).into_any();
-        let err = compile_schema(
+        let err = compile_schema_test(
             py,
             &cls,
             vec!["reserved".to_string()],
@@ -2673,7 +2751,7 @@ fn compile_padding_end_to_end_byte_domain_round_trip() {
         .into_any();
         let pad4 = make_padding_descriptor(py, 4, 0).into_any();
 
-        let schema = compile_schema(
+        let schema = compile_schema_test(
             py,
             &cls,
             vec!["tag".to_string(), "reserved".to_string()],
@@ -2709,7 +2787,7 @@ fn compile_padding_end_to_end_bit_domain_round_trip() {
         let a_desc = make_bits_integer_descriptor(py, 4, false, false).into_any();
         let pad_desc = make_padding_descriptor(py, 4, 0).into_any();
 
-        let schema = compile_schema(
+        let schema = compile_schema_test(
             py,
             &cls,
             vec!["a".to_string(), "reserved".to_string()],
@@ -2753,7 +2831,7 @@ fn compile_bytewise_descriptor_produces_bytewise_node() {
         .into_any();
         let desc = make_bytewise_descriptor(py, inner).into_any();
 
-        let schema = compile_schema(py, &cls, vec!["v".to_string()], vec![desc], None, false)
+        let schema = compile_schema_test(py, &cls, vec!["v".to_string()], vec![desc], None, false)
             .expect("compile");
 
         match schema.root() {
@@ -2785,7 +2863,7 @@ fn compile_bytewise_inside_bitstruct_end_to_end() {
         let b_desc = make_bytewise_descriptor(py, inner_format).into_any();
         let c_desc = make_bits_integer_descriptor(py, 4, false, false).into_any();
 
-        let schema = compile_schema(
+        let schema = compile_schema_test(
             py,
             &cls,
             vec!["a".to_string(), "b".to_string(), "c".to_string()],
@@ -2821,7 +2899,7 @@ fn compile_bits_swapped_descriptor_produces_transform_node() {
             .into_any();
         let desc = make_bits_swapped_descriptor(py, inner).into_any();
 
-        let schema = compile_schema(py, &cls, vec!["v".to_string()], vec![desc], None, false)
+        let schema = compile_schema_test(py, &cls, vec!["v".to_string()], vec![desc], None, false)
             .expect("compile");
 
         match schema.root() {
@@ -2852,7 +2930,7 @@ fn compile_byte_swapped_descriptor_produces_transform_node() {
         .into_any();
         let desc = make_byte_swapped_descriptor(py, inner).into_any();
 
-        let schema = compile_schema(py, &cls, vec!["v".to_string()], vec![desc], None, false)
+        let schema = compile_schema_test(py, &cls, vec!["v".to_string()], vec![desc], None, false)
             .expect("compile");
 
         match schema.root() {
@@ -2883,7 +2961,7 @@ fn compile_byte_swapped_end_to_end_round_trip() {
         .into_any();
         let desc = make_byte_swapped_descriptor(py, inner).into_any();
 
-        let schema = compile_schema(py, &cls, vec!["v".to_string()], vec![desc], None, false)
+        let schema = compile_schema_test(py, &cls, vec!["v".to_string()], vec![desc], None, false)
             .expect("compile");
 
         // parse [0x78, 0x56, 0x34, 0x12] → ByteSwap → 0x12345678
@@ -2911,7 +2989,7 @@ fn compile_bits_swapped_end_to_end_round_trip() {
             .into_any();
         let desc = make_bits_swapped_descriptor(py, inner).into_any();
 
-        let schema = compile_schema(py, &cls, vec!["v".to_string()], vec![desc], None, false)
+        let schema = compile_schema_test(py, &cls, vec!["v".to_string()], vec![desc], None, false)
             .expect("compile");
 
         // parse [0xF0, 0x0F] → BitSwap → [0x0F, 0xF0] → Bytes(2) → b"\x0F\xF0"
@@ -2982,8 +3060,9 @@ fn compile_greedy_range_descriptor_produces_greedy_range_node() {
         let inner = make_int8ub_descriptor(py);
         let desc = make_greedy_range_descriptor(py, inner, false).into_any();
 
-        let schema = compile_schema(py, &cls, vec!["items".to_string()], vec![desc], None, false)
-            .expect("compile");
+        let schema =
+            compile_schema_test(py, &cls, vec!["items".to_string()], vec![desc], None, false)
+                .expect("compile");
 
         match schema.root() {
             Node::Struct(s) => {
@@ -3015,8 +3094,9 @@ fn compile_greedy_range_descriptor_with_discard_flag() {
         let inner = make_int8ub_descriptor(py);
         let desc = make_greedy_range_descriptor(py, inner, true).into_any();
 
-        let schema = compile_schema(py, &cls, vec!["items".to_string()], vec![desc], None, false)
-            .expect("compile");
+        let schema =
+            compile_schema_test(py, &cls, vec!["items".to_string()], vec![desc], None, false)
+                .expect("compile");
 
         match schema.root() {
             Node::Struct(s) => match &s.fields()[0].node {
@@ -3043,7 +3123,7 @@ fn compile_greedy_range_descriptor_missing_subcon_returns_error() {
             .expect("create empty GreedyRangeDescriptor")
             .unbind();
 
-        let err = compile_schema(
+        let err = compile_schema_test(
             py,
             &cls,
             vec!["v".to_string()],
@@ -3070,8 +3150,9 @@ fn compile_greedy_range_end_to_end_round_trip() {
         let inner = make_int8ub_descriptor(py);
         let desc = make_greedy_range_descriptor(py, inner, false).into_any();
 
-        let schema = compile_schema(py, &cls, vec!["items".to_string()], vec![desc], None, false)
-            .expect("compile");
+        let schema =
+            compile_schema_test(py, &cls, vec!["items".to_string()], vec![desc], None, false)
+                .expect("compile");
 
         // parse 5 字节 → items = [1, 2, 3, 4, 5]
         let parse_data = &[0x01, 0x02, 0x03, 0x04, 0x05];
@@ -3105,8 +3186,9 @@ fn compile_greedy_range_end_to_end_partial_fallback() {
         let inner = make_int16ub_descriptor(py);
         let desc = make_greedy_range_descriptor(py, inner, false).into_any();
 
-        let schema = compile_schema(py, &cls, vec!["items".to_string()], vec![desc], None, false)
-            .expect("compile");
+        let schema =
+            compile_schema_test(py, &cls, vec!["items".to_string()], vec![desc], None, false)
+                .expect("compile");
 
         // 5 字节：0x0102, 0x0304, 0x05（残留）
         let parse_data = &[0x01, 0x02, 0x03, 0x04, 0x05];
@@ -3131,8 +3213,9 @@ fn compile_greedy_range_end_to_end_discard_returns_empty_list() {
         let inner = make_int8ub_descriptor(py);
         let desc = make_greedy_range_descriptor(py, inner, true).into_any();
 
-        let schema = compile_schema(py, &cls, vec!["items".to_string()], vec![desc], None, false)
-            .expect("compile");
+        let schema =
+            compile_schema_test(py, &cls, vec!["items".to_string()], vec![desc], None, false)
+                .expect("compile");
 
         let parse_data = &[0x01, 0x02, 0x03];
         let data = pyo3::types::PyBytes::new_bound(py, parse_data);
@@ -3335,9 +3418,9 @@ fn builder_missing_site_program_error_texts() {
         let compile_one = |name: &str,
                            desc: Bound<'_, PyAny>,
                            sites: Option<Py<PyAny>>|
-         -> PyResult<crate::schema::CompiledSchema> {
+         -> PyResult<Py<CompiledSchema>> {
             let cls = make_dummy_class(py, name);
-            compile_schema_py(
+            super::compile_schema_py(
                 py,
                 &cls,
                 vec!["v".to_string()],
@@ -3347,7 +3430,7 @@ fn builder_missing_site_program_error_texts() {
                 sites.map(|s| vec![Some(s)]),
             )
         };
-        let msg = |r: PyResult<crate::schema::CompiledSchema>| -> String {
+        let msg = |r: PyResult<Py<CompiledSchema>>| -> String {
             match r {
                 Ok(_) => panic!("expected Compilation error"),
                 Err(e) => e.to_string(),
@@ -3455,7 +3538,7 @@ fn d07_duck_typed_adapter_without_id_is_rejected() {
                 None,
             )
             .unwrap();
-        let err = compile_schema(
+        let err = compile_schema_test(
             py,
             &cls,
             vec!["a".to_string()],
@@ -3481,7 +3564,7 @@ fn d07_class_with_compiled_attr_but_not_structmixin_is_rejected() {
                 None,
             )
             .unwrap();
-        let err = compile_schema(
+        let err = compile_schema_test(
             py,
             &cls,
             vec!["x".to_string()],
@@ -3531,7 +3614,7 @@ fn d07_spoofed_structmixin_name_and_module_is_rejected() {
                 None,
             )
             .unwrap();
-        let err = compile_schema(
+        let err = compile_schema_test(
             py,
             &cls,
             vec!["x".to_string()],
@@ -3943,8 +4026,8 @@ fn compile_schema_entry_takes_six_arguments() {
         Vec<Py<PyAny>>,
         Option<Vec<String>>,
         bool,
-    ) -> PyResult<CompiledSchema>;
-    let _: Entry = compile_schema;
+    ) -> PyResult<Py<CompiledSchema>>;
+    let _: Entry = super::compile_schema;
 }
 
 fn make_probe_descriptor(py: Python<'_>, into: Option<&str>) -> Py<PyAny> {
@@ -4236,7 +4319,7 @@ fn plan_self_flags_for_probe_adapter_and_checksum() {
         let cls = make_dummy_class(py, "SelfFlags");
 
         // Probe() 无 into：uses_expr=false, needs_frame=true。
-        let s = compile_schema(
+        let s = compile_schema_test(
             py,
             &cls,
             vec!["p".to_string()],
@@ -4245,11 +4328,11 @@ fn plan_self_flags_for_probe_adapter_and_checksum() {
             false,
         )
         .expect("probe compile");
-        assert!(!s.plan().uses_expr);
-        assert!(s.plan().needs_frame);
+        assert!(!s.plan().summary().uses_expr);
+        assert!(s.plan().summary().needs_frame);
 
         // Probe(into="x")：既有按名消费者也有表达式槽位需求（U4）。
-        let s = compile_schema(
+        let s = compile_schema_test(
             py,
             &cls,
             vec!["x".to_string(), "p".to_string()],
@@ -4258,11 +4341,11 @@ fn plan_self_flags_for_probe_adapter_and_checksum() {
             false,
         )
         .expect("probe into compile");
-        assert!(s.plan().uses_expr);
-        assert!(s.plan().needs_frame);
+        assert!(s.plan().summary().uses_expr);
+        assert!(s.plan().summary().needs_frame);
 
         // Adapter：无表达式，但读取 context 快照需要帧。
-        let s = compile_schema(
+        let s = compile_schema_test(
             py,
             &cls,
             vec!["v".to_string()],
@@ -4271,8 +4354,8 @@ fn plan_self_flags_for_probe_adapter_and_checksum() {
             false,
         )
         .expect("adapter compile");
-        assert!(!s.plan().uses_expr);
-        assert!(s.plan().needs_frame);
+        assert!(!s.plan().summary().uses_expr);
+        assert!(s.plan().summary().needs_frame);
 
         // Checksum ContextBytes：站点全是静态（无表达式程序），uses_expr 来自 builder 自标志。
         let crc_body = Py::new(py, BytesDescriptor::new(2.into_py(py)))
@@ -4285,7 +4368,7 @@ fn plan_self_flags_for_probe_adapter_and_checksum() {
                 .into_any(),
             "body",
         );
-        let s = compile_schema(
+        let s = compile_schema_test(
             py,
             &cls,
             vec!["body".to_string(), "crc".to_string()],
@@ -4294,10 +4377,14 @@ fn plan_self_flags_for_probe_adapter_and_checksum() {
             false,
         )
         .expect("checksum compile");
-        assert!(s.plan().uses_expr);
-        assert!(s.plan().needs_frame);
+        assert!(s.plan().summary().uses_expr);
+        assert!(s.plan().summary().needs_frame);
         assert!(
-            s.plan().claimed_sites.iter().all(|site| !site.is_expr),
+            s.plan()
+                .summary()
+                .claimed_sites
+                .iter()
+                .all(|site| !site.is_expr),
             "checksum start/end are static here; uses_expr must come from self flag"
         );
     });
@@ -4311,7 +4398,7 @@ fn plan_self_uses_expr_for_value_strategy_builders() {
 
         let computed = make_computed_descriptor(py).into_any();
         let sp = site_program_entries(py, &[(computed.bind(py), "func", ops)]);
-        let s = compile_schema_py(
+        let s = compile_schema_py_test(
             py,
             &cls,
             vec!["c".to_string()],
@@ -4321,12 +4408,12 @@ fn plan_self_uses_expr_for_value_strategy_builders() {
             Some(vec![Some(sp)]),
         )
         .expect("computed compile");
-        assert!(s.plan().uses_expr && s.plan().needs_frame);
+        assert!(s.plan().summary().uses_expr && s.plan().summary().needs_frame);
 
         let default =
             make_stub_descriptor(py, "readonly.default", vec![("subcon", int8ub_desc(py))]);
         let sp = site_program_entries(py, &[(default.bind(py), "value", ops)]);
-        let s = compile_schema_py(
+        let s = compile_schema_py_test(
             py,
             &cls,
             vec!["d".to_string()],
@@ -4336,12 +4423,12 @@ fn plan_self_uses_expr_for_value_strategy_builders() {
             Some(vec![Some(sp)]),
         )
         .expect("default compile");
-        assert!(s.plan().uses_expr && s.plan().needs_frame);
+        assert!(s.plan().summary().uses_expr && s.plan().summary().needs_frame);
 
         let rebuild =
             make_stub_descriptor(py, "wrappers.rebuild", vec![("subcon", int8ub_desc(py))]);
         let sp = site_program_entries(py, &[(rebuild.bind(py), "func", ops)]);
-        let s = compile_schema_py(
+        let s = compile_schema_py_test(
             py,
             &cls,
             vec!["r".to_string()],
@@ -4351,11 +4438,11 @@ fn plan_self_uses_expr_for_value_strategy_builders() {
             Some(vec![Some(sp)]),
         )
         .expect("rebuild compile");
-        assert!(s.plan().uses_expr && s.plan().needs_frame);
+        assert!(s.plan().summary().uses_expr && s.plan().summary().needs_frame);
 
         let check = make_stub_descriptor(py, "readonly.check", vec![]);
         let sp = site_program_entries(py, &[(check.bind(py), "func", ops)]);
-        let s = compile_schema_py(
+        let s = compile_schema_py_test(
             py,
             &cls,
             vec!["k".to_string()],
@@ -4365,7 +4452,7 @@ fn plan_self_uses_expr_for_value_strategy_builders() {
             Some(vec![Some(sp)]),
         )
         .expect("check compile");
-        assert!(s.plan().uses_expr && s.plan().needs_frame);
+        assert!(s.plan().summary().uses_expr && s.plan().summary().needs_frame);
     });
 }
 
@@ -4388,11 +4475,11 @@ fn plan_matrix_for_static_and_expression_leaf_sites() {
                      expected_is_expr: Vec<bool>| {
             let names: Vec<String> = names.into_iter().map(|s| s.to_string()).collect();
             let schema = match sps {
-                Some(sps) => compile_schema_py(py, &cls, names, descs, None, false, Some(sps)),
-                None => compile_schema(py, &cls, names, descs, None, false),
+                Some(sps) => compile_schema_py_test(py, &cls, names, descs, None, false, Some(sps)),
+                None => compile_schema_test(py, &cls, names, descs, None, false),
             }
             .unwrap_or_else(|e| panic!("{name} compile failed: {e}"));
-            let plan = schema.plan();
+            let plan = schema.plan().summary();
             assert_eq!(plan.uses_expr, uses, "{name} uses_expr");
             assert_eq!(plan.needs_frame, needs, "{name} needs_frame");
             let actual: Vec<bool> = plan.claimed_sites.iter().map(|s| s.is_expr).collect();
@@ -4697,14 +4784,15 @@ fn plan_static_size_for_aligned_const_and_runtime_modulus() {
     with_py(|py| {
         let cls = make_dummy_class(py, "AlignedPlan");
         let aligned = make_aligned_descriptor(py, 4i64.into_py(py), make_int16ub_descriptor(py));
-        let schema = compile_schema(py, &cls, vec!["x".to_string()], vec![aligned], None, false)
-            .expect("aligned const compile");
-        assert_eq!(schema.plan().static_size, Some(4));
-        assert!(!schema.plan().uses_expr && !schema.plan().needs_frame);
+        let schema =
+            compile_schema_test(py, &cls, vec!["x".to_string()], vec![aligned], None, false)
+                .expect("aligned const compile");
+        assert_eq!(schema.plan().summary().static_size, Some(4));
+        assert!(!schema.plan().summary().uses_expr && !schema.plan().summary().needs_frame);
 
         let aligned = make_aligned_descriptor(py, make_non_int_marker(py), int8ub_desc(py));
         let sp = site_program_entries(py, &[(aligned.bind(py), "modulus", "[('getint', 0)]")]);
-        let schema = compile_schema_py(
+        let schema = compile_schema_py_test(
             py,
             &cls,
             vec!["n".to_string(), "x".to_string()],
@@ -4714,8 +4802,8 @@ fn plan_static_size_for_aligned_const_and_runtime_modulus() {
             Some(vec![None, Some(sp)]),
         )
         .expect("aligned runtime modulus compile");
-        assert_eq!(schema.plan().static_size, None);
-        assert!(schema.plan().uses_expr && schema.plan().needs_frame);
+        assert_eq!(schema.plan().summary().static_size, None);
+        assert!(schema.plan().summary().uses_expr && schema.plan().summary().needs_frame);
     });
 }
 
@@ -4726,7 +4814,7 @@ fn plan_static_bool_sites_are_claimed_without_uses_expr() {
         let bytes_static = Py::new(py, BytesDescriptor::new(2.into_py(py)))
             .unwrap()
             .into_any();
-        let s = compile_schema(
+        let s = compile_schema_test(
             py,
             &cls,
             vec!["b".to_string()],
@@ -4735,10 +4823,10 @@ fn plan_static_bool_sites_are_claimed_without_uses_expr() {
             false,
         )
         .expect("bytes const compile");
-        assert!(!s.plan().uses_expr);
-        assert!(!s.plan().needs_frame);
-        assert_eq!(s.plan().claimed_sites.len(), 1);
-        let site = s.plan().claimed_sites[0];
+        assert!(!s.plan().summary().uses_expr);
+        assert!(!s.plan().summary().needs_frame);
+        assert_eq!(s.plan().summary().claimed_sites.len(), 1);
+        let site = s.plan().summary().claimed_sites[0];
         assert!(!site.is_expr);
         assert_eq!(site.key.consumer.as_str(), "primitive.bytes");
         assert_eq!(site.key.param, "length");
@@ -4752,23 +4840,28 @@ fn plan_static_bool_sites_are_claimed_without_uses_expr() {
             .unwrap()
             .into_any();
         let if_desc = make_if_descriptor(py, true.into_py(py), b_then, b_else);
-        let s = compile_schema(py, &cls, vec!["x".to_string()], vec![if_desc], None, false)
+        let s = compile_schema_test(py, &cls, vec!["x".to_string()], vec![if_desc], None, false)
             .expect("if true compile");
-        assert!(!s.plan().uses_expr);
-        assert!(!s.plan().needs_frame);
-        assert_eq!(s.plan().claimed_sites.len(), 3);
-        assert!(s.plan().claimed_sites.iter().all(|site| !site.is_expr));
+        assert!(!s.plan().summary().uses_expr);
+        assert!(!s.plan().summary().needs_frame);
+        assert_eq!(s.plan().summary().claimed_sites.len(), 3);
+        assert!(s
+            .plan()
+            .summary()
+            .claimed_sites
+            .iter()
+            .all(|site| !site.is_expr));
         assert_eq!(
-            s.plan().claimed_sites[0].key.consumer.as_str(),
+            s.plan().summary().claimed_sites[0].key.consumer.as_str(),
             "conditional.if_then_else"
         );
-        assert_eq!(s.plan().claimed_sites[0].key.param, "condfunc");
+        assert_eq!(s.plan().summary().claimed_sites[0].key.param, "condfunc");
         assert_eq!(
-            s.plan().claimed_sites[1].key.consumer.as_str(),
+            s.plan().summary().claimed_sites[1].key.consumer.as_str(),
             "primitive.bytes"
         );
         assert_eq!(
-            s.plan().claimed_sites[2].key.consumer.as_str(),
+            s.plan().summary().claimed_sites[2].key.consumer.as_str(),
             "primitive.bytes"
         );
     });
@@ -4789,7 +4882,7 @@ fn plan_claims_order_and_parent_child_separation() {
             vec![bytes_expr.clone_ref(py), bytes_static.clone_ref(py)],
         );
         let sp = site_program_entries(py, &[(bytes_expr.bind(py), "length", "[('getint', 0)]")]);
-        let s = compile_schema_py(
+        let s = compile_schema_py_test(
             py,
             &cls,
             vec!["n".to_string(), "s".to_string()],
@@ -4799,7 +4892,7 @@ fn plan_claims_order_and_parent_child_separation() {
             Some(vec![None, Some(sp.clone_ref(py))]),
         )
         .expect("sequence compile");
-        let claims = &s.plan().claimed_sites;
+        let claims = &s.plan().summary().claimed_sites;
         assert_eq!(claims.len(), 2);
         assert!(claims[0].is_expr);
         assert!(!claims[1].is_expr);
@@ -4809,8 +4902,8 @@ fn plan_claims_order_and_parent_child_separation() {
         assert_eq!(claims[0].key.param, "length");
         assert_eq!(claims[0].key.field, 1);
         assert_eq!(claims[1].key.field, 1);
-        assert!(s.plan().uses_expr);
-        assert!(s.plan().needs_frame);
+        assert!(s.plan().summary().uses_expr);
+        assert!(s.plan().summary().needs_frame);
 
         // Sequence builder 自身没有直接站点：子 builder 的 claim 只聚合 flags，不进入父 sites。
         let table =
@@ -4839,7 +4932,7 @@ fn plan_claims_order_and_parent_child_separation() {
 fn struct_ref_plan_is_independent_from_inner_schema() {
     with_py(|py| {
         let inner_cls = make_structmixin_like_class(py, "InnerPlan");
-        let inner_schema = compile_schema(
+        let inner_schema = compile_schema_test(
             py,
             &inner_cls,
             vec!["x".to_string(), "p".to_string()],
@@ -4848,15 +4941,17 @@ fn struct_ref_plan_is_independent_from_inner_schema() {
             false,
         )
         .expect("inner compile");
-        assert!(!inner_schema.plan().uses_expr);
-        assert!(inner_schema.plan().needs_frame);
-        let inner_py = Py::new(py, inner_schema).expect("Py schema");
+        assert!(!inner_schema.plan().summary().uses_expr);
+        assert!(inner_schema.plan().summary().needs_frame);
+        let inner_py = inner_schema.into_py();
         inner_cls
-            .setattr("_construct_compiled", inner_py)
+            .setattr("_construct_compiled", inner_py.clone_ref(py))
             .expect("install inner schema");
+        crate::resolver::publish_schema(py, &inner_cls, inner_py.bind(py))
+            .expect("publish inner schema");
 
         let outer_cls = make_dummy_class(py, "OuterPlan");
-        let outer = compile_schema(
+        let outer = compile_schema_test(
             py,
             &outer_cls,
             vec!["x".to_string(), "inner".to_string()],
@@ -4865,9 +4960,9 @@ fn struct_ref_plan_is_independent_from_inner_schema() {
             false,
         )
         .expect("outer compile");
-        assert!(!outer.plan().uses_expr);
-        assert!(!outer.plan().needs_frame);
-        assert!(outer.plan().claimed_sites.is_empty());
+        assert!(!outer.plan().summary().uses_expr);
+        assert!(!outer.plan().summary().needs_frame);
+        assert!(outer.plan().summary().claimed_sites.is_empty());
     });
 }
 
@@ -4935,7 +5030,7 @@ fn hash_algo_dispatch_uses_real_type_identity() {
         };
         let compile_with = |hashfunc: Py<PyAny>| {
             let checksum = make_checksum_descriptor_with_hashfunc(py, body(), "body", hashfunc);
-            compile_schema(
+            compile_schema_test(
                 py,
                 &cls,
                 vec!["body".to_string(), "crc".to_string()],
@@ -4959,7 +5054,7 @@ fn hash_algo_dispatch_uses_real_type_identity() {
             hash_cls.getattr("CRC32").expect("HashAlgo.CRC32")
         };
         let schema = compile_with(good.unbind()).expect("real HashAlgo type accepted");
-        assert!(schema.plan().uses_expr && schema.plan().needs_frame);
+        assert!(schema.plan().summary().uses_expr && schema.plan().summary().needs_frame);
 
         // Same type name but a different class is rejected.
         let lookalike = py

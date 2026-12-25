@@ -10,11 +10,12 @@
 //!
 //! ## 组成
 //!
-//! - Rust 内部访问方法（[`CompiledSchema::new`]、[`CompiledSchema::root`]）。
+//! - Rust 内部 owner 构造与计划访问（[`CompiledSchema::new_owner`]、
+//!   [`CompiledSchema::plan`] / [`CompiledSchema::cls`]）。
 //! - Python 可见的 parse/build 方法（`_parse_raw` / `_build_raw`）作为
 //!   `#[pymethods]` 块，提供 parse/build 的 FFI 执行入口。
 //!
-//! ## GC 生命周期（BL-02）
+//! ## GC 生命周期
 //!
 //! `CompiledSchema` **不直接持有用户类强引用**：类通过类属性 `_construct_compiled`
 //! 强持本句柄，计划节点（[`crate::nodes::struct_node::StructNode`] /
@@ -40,9 +41,11 @@
 
 use crate::context::Context;
 use crate::error::ConstructError;
+use crate::lifecycle::WeakClass;
 use crate::nodes::struct_node::InitDefault;
 use crate::nodes::{Construct, Node};
 use crate::path::Path;
+use crate::plan::ExecutionPlan;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
 use pyo3::pyclass::{PyTraverseError, PyVisit};
@@ -77,92 +80,51 @@ pub(crate) struct PlanSummary {
     /// 编译期静态大小（仅无表达式结构计算）。
     pub(crate) static_size: Option<usize>,
     /// 按字段索引拼接的认领站点（含 Static/StaticBool），顺序与 builder 认领顺序一致。
+    /// 编译期聚合、当前由编译回归测试校验；运行期不读取。
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) claimed_sites: std::sync::Arc<[crate::compile::sites::ClaimedSite]>,
 }
 
-/// 编译产物：一棵不可变的执行树，关联到用户类。
+/// 编译产物句柄：唯一 owner 的 [`ExecutionPlan`] 与用户类弱引用。
 ///
-/// `#[pyclass(frozen)]` 使 Python 侧无法修改其属性。Rust 侧 `root`（[`Node`]）
-/// 不可变，运行时不允许增删节点或修改参数。句柄不直接强持用户类（节点只持类
-/// 弱引用），但持有任意 Python 对象强引用，由 `__traverse__` 完整报告给 GC
-/// （见模块级 GC 说明）。
-///
-/// parse 入口（[`CompiledSchema::_parse_raw`]）直接返回用户类实例（Rust
-/// 内部 create_class + 借用 `__dict__` 构造，不返回 dict 到 Python）。
-/// 嵌套字段的实例化由 [`crate::nodes::struct_node::StructNode`] 与
-/// [`crate::nodes::struct_ref::StructRefNode`] 在 Rust 内部递归完成，
-/// 全程无 Python 回调。
-///
-/// # 线程安全
-///
-/// `CompiledSchema` 是 frozen pyclass，内部 [`Node`] 不可变，可被多线程安全共享
-/// （在 GIL 约束下）。parse/build 调用无副作用，可并发。
-// `weakref`：允许调用方（含测试）对本句柄建弱引用；`StructRefNode` 现以 `Weak<Node>` 缓存执行树根（不成为强根）。
+/// `#[pyclass(frozen)]` 使 Python 侧无法修改其属性；句柄只由
+/// [`CompiledSchema::new_owner`] 创建，计划不可变。句柄不直接强持用户类，
+/// 但持有计划、init 默认值与类弱引用对象，由 `__traverse__` 完整报告给 GC。
 #[pyclass(frozen, name = "CompiledSchema", module = "neoconstruct", weakref)]
 #[derive(Debug)]
 pub struct CompiledSchema {
-    /// 执行树根节点（通常是 [`Node::Struct`]）。
-    root: std::sync::Arc<Node>,
-    /// 编译期计划摘要（表达式/帧需求、认领站点、静态大小）。
-    plan: PlanSummary,
-    /// 每字段的实例化默认值三态（编译期由 [`crate::nodes::struct_node::ValueKind`]
-    /// 推导，冷路径一次计算）。
-    ///
-    /// 条件根（IfThenElse/Switch/Select → `Conditional`）推导为 `Optional`
-    /// （实例化可省——build 时 None 透传分支自治，见
-    /// [`crate::nodes::struct_node::ValueKind::Conditional`]）。
-    ///
-    /// Python 侧 `_apply_dataclass_field_config` 通过 `_init_defaults` 方法
-    /// 消费（I 点单一事实源＝Rust 分类）。
-    init_defaults: Vec<InitDefault>,
+    plan: std::sync::Arc<ExecutionPlan>,
+    cls: WeakClass,
 }
 
 impl CompiledSchema {
-    /// 创建一个新的编译产物。
-    ///
-    /// # 参数
-    ///
-    /// - `root`：执行树根节点（通常是 `Node::Struct(StructNode { ... })`）
-    /// - `_cls`：用户类（`StructMixin` 子类）的 Python 引用。**仅为兼容既有调用
-    ///   签名保留；不再存入 `CompiledSchema`**（BL-02：避免 GC 不可见强环，
-    ///   类引用在函数返回时释放；节点内部只保存弱引用）。
-    /// - `init_defaults`：每字段的实例化默认值三态（编译期推导）
-    /// - `plan`：编译期计划摘要
-    pub(crate) fn new(
+    /// 唯一构造：创建新 `ExecutionPlan` 与新 owner 句柄。
+    pub(crate) fn new_owner(
+        py: Python<'_>,
+        cls: &Bound<'_, PyType>,
         root: Node,
-        _cls: Py<PyType>,
         init_defaults: Vec<InitDefault>,
-        plan: PlanSummary,
-    ) -> Self {
-        Self {
-            root: std::sync::Arc::new(root),
-            plan,
-            init_defaults,
-        }
+        summary: PlanSummary,
+    ) -> PyResult<Py<CompiledSchema>> {
+        let plan = std::sync::Arc::new(ExecutionPlan::new(root, py, init_defaults, summary));
+        let cls_weak = WeakClass::new(py, cls)?;
+        Py::new(
+            py,
+            CompiledSchema {
+                plan,
+                cls: cls_weak,
+            },
+        )
     }
 
-    /// 获取根节点引用（供 [`crate::nodes::struct_ref::StructRefNode`] 递归调用）。
-    ///
-    /// StructRefNode 在 parse/build 时通过此方法获取对方的执行树根，
-    /// 递归遍历以处理嵌套结构。
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn root(&self) -> &Node {
-        &self.root
-    }
-
-    /// 编译期计划摘要（唯一读取口）。
-    pub(crate) fn plan(&self) -> &PlanSummary {
+    /// 句柄对应的执行计划。
+    pub(crate) fn plan(&self) -> &std::sync::Arc<ExecutionPlan> {
         &self.plan
     }
 
-    /// 执行树根的共享句柄（`StructRefNode` 以 `Weak<Node>` 缓存，命中时直接
-    /// `Arc::upgrade`，不再经 Python weakref 与 `PyRef` 借用）。
-    ///
-    /// `Arc` 只在 Rust 侧共享：强引用存在期间节点树（含其 owning Py 引用）存活，
-    /// 不改变 GC 可见性——`CompiledSchema::__traverse__` 仍访问同一棵树。
-    pub(crate) fn root_arc(&self) -> std::sync::Arc<Node> {
-        std::sync::Arc::clone(&self.root)
+    /// 句柄所属用户类的弱引用。
+    pub(crate) fn cls(&self) -> &WeakClass {
+        &self.cls
     }
 }
 
@@ -184,10 +146,11 @@ impl CompiledSchema {
     /// 被多处共享；环由其它 Python 对象（用户类 `__dict__`、adapter 实例、容器等）
     /// 的 tp_clear 断开，计划本身不应被清空。
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
-        self.root.visit_py(&visit)?;
-        for default in &self.init_defaults {
+        self.plan.root().visit_py(&visit)?;
+        for default in self.plan.init_defaults() {
             default.visit_py(&visit)?;
         }
+        self.cls.visit_py(&visit)?;
         Ok(())
     }
 
@@ -206,7 +169,8 @@ impl CompiledSchema {
     /// 用户显式 `default=` 参数永远优先于本派生（Python 侧保证）。
     #[pyo3(name = "_init_defaults")]
     pub fn init_defaults_py(&self, py: Python<'_>) -> Vec<(Py<PyAny>, Option<Py<PyAny>>)> {
-        self.init_defaults
+        self.plan
+            .init_defaults()
             .iter()
             .map(|d| {
                 let value = match d {
@@ -276,7 +240,7 @@ impl CompiledSchema {
         // 顶层 catch CancelParsing（对齐 Python core.py L416-419）。
         // 用户主动 raise CancelParsing → ConstructError::CancelParsing → 返回 None。
         // 其他错误正常转 PyErr 向上传播。
-        let parse_result = self.root.parse(py, &mut stream, &mut ctx, &mut path);
+        let parse_result = self.plan.root().parse(py, &mut stream, &mut ctx, &mut path);
         match parse_result {
             // 返回类型为 Py<PyAny>，省去 pyo3 wrap 阶段
             // 的一次 Bound 构造（~1-2ns）。pyo3 0.22 #[pymethods] 接受 Py<PyAny>
@@ -312,21 +276,23 @@ impl CompiledSchema {
         // 避免 Vec 扩容 realloc。`static_size` 在创建时缓存（一次 sizeof 调用），
         // 消除每次 build 的 sizeof 递归遍历。含表达式结构 static_size 为 None，
         // 直接用 new()。
-        let mut stream = match self.plan.static_size {
+        let mut stream = match self.plan.summary().static_size {
             Some(cap) => BuildStream::with_capacity(cap),
             None => BuildStream::new(),
         };
         // 根据 root 是否含表达式选择 context 模式（build 方向）。
         // 注意：parse 方向统一用 placeholder，build 方向仍需区分。
-        // BL-04a：build 入口 context 模式由 needs_frame 决定（含 Adapter/Probe 等消费者）。
-        let has_expr = self.plan.uses_expr;
+        // build 入口 context 模式由 needs_frame 决定（含 Adapter/Probe 等消费者）。
+        let has_expr = self.plan.summary().uses_expr;
         let mut ctx = if has_expr {
             Context::new_root(py)?
         } else {
             Context::placeholder(py)
         };
         let mut path = Path::new();
-        self.root.build(py, obj, &mut stream, &mut ctx, &mut path)?;
+        self.plan
+            .root()
+            .build(py, obj, &mut stream, &mut ctx, &mut path)?;
         Ok(PyBytes::new_bound(py, &stream.into_bytes()))
     }
 }
@@ -385,16 +351,19 @@ mod tests {
                 .expect("extract type");
 
             let root = empty_root(py);
-            let schema = CompiledSchema::new(
+            let schema_py = CompiledSchema::new_owner(
+                py,
+                object_cls.bind(py),
                 root,
-                object_cls.clone_ref(py),
                 Vec::new(),
                 test_plan(false, None),
-            );
+            )
+            .expect("new_owner");
+            let schema = schema_py.bind(py).get();
 
             // root 返回的 Node 是 Struct 变体
-            assert!(matches!(schema.root(), Node::Struct(s) if s.is_empty()));
-            // BL-02：CompiledSchema 不再保存用户类强引用（无 cls 字段/访问器）；
+            assert!(matches!(schema.plan().root().as_ref(), Node::Struct(s) if s.is_empty()));
+            // CompiledSchema 只保存用户类弱引用（无 cls 强引用字段/访问器）；
             // 传入的 cls 强引用在 new 返回时已释放（此处仅验证 root 构建成功）。
         });
     }
@@ -407,9 +376,15 @@ mod tests {
                 .expect("create type")
                 .extract::<Py<PyType>>()
                 .expect("extract");
-            let schema =
-                CompiledSchema::new(empty_root(py), cls, Vec::new(), test_plan(false, None));
-            match schema.root() {
+            let schema_py = CompiledSchema::new_owner(
+                py,
+                cls.bind(py),
+                empty_root(py),
+                Vec::new(),
+                test_plan(false, None),
+            )
+            .expect("new_owner");
+            match schema_py.bind(py).get().plan().root().as_ref() {
                 Node::Struct(s) => assert_eq!(s.len(), 0),
                 _ => panic!("expected Node::Struct"),
             }
@@ -426,13 +401,14 @@ mod tests {
                 .expect("create type")
                 .extract::<Py<PyType>>()
                 .expect("extract");
-            let schema = CompiledSchema::new(
+            let schema_py = CompiledSchema::new_owner(
+                py,
+                cls.bind(py),
                 empty_root(py),
-                cls.clone_ref(py),
                 Vec::new(),
                 test_plan(false, None),
-            );
-            let schema_py = Py::new(py, schema).expect("Py::new");
+            )
+            .expect("new_owner");
 
             // setattr 到 cls
             cls.bind(py)
@@ -451,22 +427,27 @@ mod tests {
         });
     }
 
-    /// 验证 CompiledSchema::new 只存储调用方传入的 plan（不在这里扫描树或计算 sizeof）；
-    /// 真实的 Aligned 计算路径在 compile tests 的 plan_static_size_for_aligned_const_and_runtime_modulus。
+    /// 计划创建按 root 计算 static_size 快照，并保留编译入口聚合的摘要字段。
     #[test]
-    fn new_stores_supplied_plan_summary() {
+    fn new_computes_static_size_and_keeps_supplied_summary() {
         with_py(|py| {
             let cls = py
                 .eval_bound("type('S', (), {})", None, None)
                 .expect("create type")
                 .extract::<Py<PyType>>()
                 .expect("extract");
-            let schema =
-                CompiledSchema::new(empty_root(py), cls, Vec::new(), test_plan(false, Some(4)));
-            let plan = schema.plan();
+            let schema_py = CompiledSchema::new_owner(
+                py,
+                cls.bind(py),
+                empty_root(py),
+                Vec::new(),
+                test_plan(false, Some(4)),
+            )
+            .expect("new_owner");
+            let plan = schema_py.bind(py).get().plan().summary();
             assert!(!plan.uses_expr);
             assert!(!plan.needs_frame);
-            assert_eq!(plan.static_size, Some(4));
+            assert_eq!(plan.static_size, Some(0));
             assert!(plan.claimed_sites.is_empty());
         });
     }
@@ -479,16 +460,19 @@ mod tests {
                 .expect("create type")
                 .extract::<Py<PyType>>()
                 .expect("extract");
-            let schema = CompiledSchema::new(
+            let schema_py = CompiledSchema::new_owner(
+                py,
+                cls.bind(py),
                 empty_root(py),
-                cls,
                 vec![
                     InitDefault::Required,
                     InitDefault::Optional,
                     InitDefault::Value(7i64.into_py(py)),
                 ],
                 test_plan(false, None),
-            );
+            )
+            .expect("new_owner");
+            let schema = schema_py.bind(py).get();
             let defaults = schema.init_defaults_py(py);
             let tags: Vec<String> = defaults
                 .iter()
@@ -533,7 +517,15 @@ mod tests {
                 .expect("create type")
                 .extract::<Py<PyType>>()
                 .expect("extract");
-            let schema = CompiledSchema::new(root, cls, Vec::new(), test_plan(false, None));
+            let schema_py = CompiledSchema::new_owner(
+                py,
+                cls.bind(py),
+                root,
+                Vec::new(),
+                test_plan(false, None),
+            )
+            .expect("new_owner");
+            let schema = schema_py.bind(py).get();
             // 5 字节输入，schema 只消费 1（剩余忽略）
             let input: &[u8] = &[0xAA, 0xBB, 0xCC, 0xDD, 0xEE];
             let data = PyBytes::new_bound(py, input);
@@ -555,7 +547,15 @@ mod tests {
                 .expect("create type")
                 .extract::<Py<PyType>>()
                 .expect("extract");
-            let schema = CompiledSchema::new(root, cls, Vec::new(), test_plan(false, None));
+            let schema_py = CompiledSchema::new_owner(
+                py,
+                cls.bind(py),
+                root,
+                Vec::new(),
+                test_plan(false, None),
+            )
+            .expect("new_owner");
+            let schema = schema_py.bind(py).get();
             let data = PyBytes::new_bound(py, b"");
             let result = schema._parse_raw(py, &data).expect("parse ok");
             // 空 schema 返回实例（不是 None），验证返回路径正常
@@ -576,7 +576,15 @@ mod tests {
                 .expect("create type")
                 .extract::<Py<PyType>>()
                 .expect("extract");
-            let schema = CompiledSchema::new(root, cls, Vec::new(), test_plan(false, None));
+            let schema_py = CompiledSchema::new_owner(
+                py,
+                cls.bind(py),
+                root,
+                Vec::new(),
+                test_plan(false, None),
+            )
+            .expect("new_owner");
+            let schema = schema_py.bind(py).get();
             let data = PyBytes::new_bound(py, b"");
             let _ = schema._parse_raw(py, &data).expect("parse empty ok");
         });

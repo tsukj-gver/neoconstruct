@@ -50,6 +50,11 @@ R-07d  BL-07d deletion regression gate (constructor dispatch stays ID/spec-
      production ``builder: None``. NOT gated (open by decision): the
      classify definition / SequenceField internal use, the Python-side
      collector mirror in ``python/neoconstruct``.
+R-g    A ``CompiledSchema {`` struct literal is allowed only as the unique
+     struct literal inside ``fn new_owner``'s body in ``src/schema.rs``.
+     Other functions/files must go through ``CompiledSchema::new_owner`` /
+     the resolver. Comments and string interiors are ignored. No line-level
+     allow marker can exempt R-g.
 
 Exceptions must be explicit, fixed and documented:
 - File-level: only ``src/value_gate.rs`` and ``src/call_user.rs`` (excluded
@@ -134,6 +139,9 @@ RULE_RC_PROTO = re.compile(
     '"__(' + "|".join(PROTOCOL_NAMES) + ')__"'
 )
 RULE_RA_DYN_GETATTR = re.compile(r'\.getattr\(\s*(?!")')
+RULE_RG_SCHEMA_LITERAL = re.compile(r"\bCompiledSchema\s*\{")
+RG_SCHEMA_FILE = "src/schema.rs"
+RULE_RG_NEW_OWNER = re.compile(r"\bfn\s+new_owner\b")
 RULE_FN_DEF = re.compile(
     r"^(?:pub(?:\((?:crate|super|self|in\s+[\w:]+)\))?\s+)?"
     r"(?:async\s+)?(?:unsafe\s+)?(?:extern\s+\"[^\"]*\"\s+)?fn\s+(\w+)"
@@ -370,6 +378,70 @@ def in_scope(rel: str, files: tuple[str, ...], dirs: tuple[str, ...]) -> bool:
 # ----------------------------------------------------------------- rules ---
 
 
+def _rg_code_view(rel: str, path: Path) -> tuple[str, list[str]]:
+    """Return (active-code view, raw lines) using the same test/comment rules as scan()."""
+    raw_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    view_lines = [""] * len(raw_lines)
+    for line_no, _code, depth_view, _raw, _allow in scan(rel, path):
+        view_lines[line_no - 1] = depth_view.rstrip("\r\n")
+    return "\n".join(view_lines), raw_lines
+
+
+def _rg_new_owner_body(view: str) -> tuple[int, int] | None:
+    """Find fn new_owner's brace span in the sanitized view (comments/strings blank)."""
+    match = RULE_RG_NEW_OWNER.search(view)
+    if match is None:
+        return None
+    open_at = view.find("{", match.end())
+    semicolon_at = view.find(";", match.end())
+    if open_at < 0 or (semicolon_at >= 0 and semicolon_at < open_at):
+        return None
+    depth = 0
+    for pos in range(open_at, len(view)):
+        char = view[pos]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return open_at + 1, pos
+    return None
+
+
+def _rg_is_declaration(view: str, start: int) -> bool:
+    """`struct/impl CompiledSchema {` is a declaration, not a struct literal."""
+    before = view[:start].rstrip()
+    return before.endswith("struct") or before.endswith("impl")
+
+
+def _rg_violations(rel: str, path: Path) -> list[Hit]:
+    view, raw_lines = _rg_code_view(rel, path)
+    body = _rg_new_owner_body(view) if rel == RG_SCHEMA_FILE else None
+    allowed_used = False
+    hits: list[Hit] = []
+    for match in RULE_RG_SCHEMA_LITERAL.finditer(view):
+        if _rg_is_declaration(view, match.start()):
+            continue
+        inside = body is not None and body[0] <= match.start() < body[1]
+        if rel == RG_SCHEMA_FILE and inside and not allowed_used:
+            allowed_used = True
+            continue
+        line_no = view.count("\n", 0, match.start()) + 1
+        text = raw_lines[line_no - 1].strip() if line_no <= len(raw_lines) else ""
+        if inside:
+            reason = (
+                "duplicate CompiledSchema struct literal in fn new_owner; "
+                "only one literal is allowed"
+            )
+        else:
+            reason = (
+                "CompiledSchema struct literal is allowed only inside "
+                "fn new_owner in src/schema.rs"
+            )
+        hits.append(Hit("R-g", rel, line_no, text, reason))
+    return hits
+
+
 def _matching_paren(text: str, open_pos: int) -> int:
     """Index of the paren matching text[open_pos]=='(', or -1 (unbalanced)."""
     depth = 0
@@ -408,6 +480,7 @@ def check(rel: str, path: Path, hits: list[Hit], allowed: list[Hit]) -> None:
     # and token positions so parens/identifiers inside string literals
     # cannot corrupt the scope trackers.
     scan_lines = list(scan(rel, path))
+    hits.extend(_rg_violations(rel, path))
     # Whole-file two-view text (lines joined with "\n"; views stay the same
     # length per line, so offsets map 1:1). Used for token rules whose call
     # may span lines (hasattr(...), ValueKind::classify(...)).
@@ -834,7 +907,7 @@ def main(argv: list[str] | None = None) -> int:
             continue  # compiled only under #[cfg(test)] (see CFG_TEST_OUTLINE_MOD)
         check(rel.replace("\\", "/"), path, hits, allowed)
 
-    for rule in ("R-a", "R-b", "R-c", "R-d", "R-e", "R-07d"):
+    for rule in ("R-a", "R-b", "R-c", "R-d", "R-e", "R-07d", "R-g"):
         rule_hits = [h for h in hits if h.rule == rule]
         rule_allowed = [h for h in allowed if h.rule == rule]
         status = "clean" if not rule_hits else f"{len(rule_hits)} violation(s)"

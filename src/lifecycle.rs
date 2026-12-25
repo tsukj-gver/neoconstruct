@@ -1,5 +1,5 @@
 //! 层/职责：L7 —— GC 弱引用辅助（`WeakClass`/`WeakPy`），打破类↔计划强环。
-//! GC 生命周期辅助（BL-02）：弱类引用与弱 schema 缓存。
+//! GC 生命周期辅助：弱类引用与弱 schema 缓存。
 //!
 //! ## 背景
 //!
@@ -91,6 +91,17 @@ impl WeakPy {
         Some(unsafe { Bound::from_borrowed_ptr(py, obj_ptr) })
     }
 
+    /// 目标对象地址（无新引用；调用方必须已有目标强引用或只需瞬时判定）。
+    #[allow(deprecated)]
+    pub(crate) fn target_ptr(&self) -> Option<usize> {
+        let obj_ptr = unsafe { ffi::PyWeakref_GetObject(self.weak.as_ptr()) };
+        if obj_ptr.is_null() || obj_ptr == unsafe { ffi::Py_None() } {
+            None
+        } else {
+            Some(obj_ptr as usize)
+        }
+    }
+
     /// GC traverse：访问本对象强持有的 Python `weakref` 对象本身。
     ///
     /// 注意 visit 的是 weakref 对象（我们拥有它的强引用），不是被弱引用的目标；
@@ -174,6 +185,12 @@ impl WeakClass {
     /// 类名快照。
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// 目标类当前地址（不新建强引用；已回收返回 None）。
+    #[allow(deprecated)]
+    pub(crate) fn target_ptr(&self) -> Option<usize> {
+        self.weak.as_ref()?.target_ptr()
     }
 
     /// GC traverse：访问本对象强持有的 weakref 对象（若存在）；不访问目标类。
