@@ -41,7 +41,8 @@ from ._normalize import Mismatch, to_bytes
 # Rust 扩展的 compile_schema（扩展缺失已在 ``neoconstruct/__init__.py`` 的
 # ``_import_native`` 处 fail-fast，这里普通 import；本模块导入时扩展必已可用）。
 from ._neoconstruct_core import compile_schema as _compile_schema
-from . import _ops
+from . import _neoconstruct_core as _core
+from . import _constructors, _ops
 
 
 # 表达式类型由 _expr 定义；保留本模块旧私有别名，兼容已有导入/序列化路径。
@@ -341,7 +342,7 @@ _EXPR_SLOT_LEAF_TYPES = (bool, int, float, str, bytes)
 # 其余参数（length/count/modulus/at/offset/pad/amount/group…）上的 int 常量
 # 是“静态参数”：不生成 ExprProgram，也不是 ExprSite（DEC-13）。注意
 # RepeatUntil.terminator 仍是 ExprSite，但它由专门的 RepeatUntil 分支
-# （_collect_exprs_from_node 的 ru_cls 路径）编译，不经过此参数名清单。
+# （_collect_exprs_from_node 的预编译路径）编译，不经过此参数名清单。
 _EXPR_VALUE_PARAM_NAMES = frozenset({"func", "value", "start", "end", "cond"})
 
 
@@ -388,7 +389,7 @@ def _compile_expr_param_value(param_value, field_index_map, field_name):
 
 
 def _collect_exprs_from_value(value, field_index_map, field_name,
-                              repeat_untils, seen, ru_cls, sites):
+                              repeat_untils, seen, sites):
     """槽位值分派：叶子守卫 → 容器逐项展开 → 子节点递归。
 
     值守卫：``None``/bool/int/float/str/bytes → 跳过；list/tuple → 逐项；
@@ -399,24 +400,22 @@ def _collect_exprs_from_value(value, field_index_map, field_name,
     if isinstance(value, (list, tuple)):
         for item in value:
             _collect_exprs_from_value(
-                item, field_index_map, field_name, repeat_untils, seen, ru_cls,
-                sites,
+                item, field_index_map, field_name, repeat_untils, seen, sites,
             )
         return
     if isinstance(value, dict):
         for item in value.values():
             _collect_exprs_from_value(
-                item, field_index_map, field_name, repeat_untils, seen, ru_cls,
-                sites,
+                item, field_index_map, field_name, repeat_untils, seen, sites,
             )
         return
     _collect_exprs_from_node(
-        value, field_index_map, field_name, repeat_untils, seen, ru_cls, sites
+        value, field_index_map, field_name, repeat_untils, seen, sites
     )
 
 
 def _collect_exprs_from_node(node, field_index_map, field_name,
-                             repeat_untils, seen, ru_cls, sites):
+                             repeat_untils, seen, sites):
     """单个描述符节点：收集自身 ``_expr_params`` 并递归槽位子节点。
 
     节点守卫：
@@ -447,7 +446,7 @@ def _collect_exprs_from_node(node, field_index_map, field_name,
         return
     seen.add(node_id)
 
-    if isinstance(node, ru_cls):
+    if _constructors.precompile_for(node) is not None:
         ops = _compile_expr_param_value(node.terminator, field_index_map, field_name)
         if ops is not None:
             # 按站点输出（消费描述符对象 + site_id + ops），Rust 按描述符身份消歧。
@@ -479,7 +478,7 @@ def _collect_exprs_from_node(node, field_index_map, field_name,
     for slot in _EXPR_SLOT_NAMES:
         _collect_exprs_from_value(
             getattr(node, slot, None),
-            field_index_map, field_name, repeat_untils, seen, ru_cls, sites,
+            field_index_map, field_name, repeat_untils, seen, sites,
         )
 
 
@@ -506,16 +505,12 @@ def _extract_and_compile_exprs(subcon, field_index_map, field_name):
     :raises CompilationError: 表达式编译失败（未知字段引用、不支持的节点类型等；
                               前向引用/WO 引用由调用方检查）。
     """
-    # 延迟导入 RepeatUntilDescriptor（避免循环导入），
-    # 单次导入后作为参数传递给递归收集器。
-    from ._descriptors import RepeatUntilDescriptor
-
     repeat_untils = []
     sites = []  # [(consumer_desc, site_id, ops)]（前序遍历顺序）
     seen = set()
     _collect_exprs_from_node(
         subcon, field_index_map, field_name, repeat_untils,
-        seen, RepeatUntilDescriptor, sites,
+        seen, sites,
     )
     return sites, repeat_untils
 
@@ -570,117 +565,18 @@ def _compile_expressions(descriptors, field_index_map):
 
 def _finalize_repeat_until(desc, terminator_ops, field_index, field_name,
                            descriptors, bound_element_fields):
-    """完成 RepeatUntilDescriptor 的编译期参数注入。
-
-    v0.1.1 起：对遍历中遇到的**每个** RepeatUntilDescriptor（含包装器内
-    任意深度的嵌套 RU）调用；``descriptors/idx/name`` 参数沿用宿主字段。
-
-    从 terminator ops 中提取所有 getint 索引：
-    - 第一个 getint 索引作为 element_field_idx（Element 字段）
-    - 其余 getint 索引作为 index_field_indices（Index 字段，每次迭代同步下标）
-    调 ``desc.set_compiled_expr_params(ops, element_field_idx, index_field_indices)``。
-
-    :param desc: RepeatUntilDescriptor 实例（任意深度）。
-    :param terminator_ops: 已编译的 terminator ExprOp 列表；None 时报缺失错误。
-    :param field_index: 宿主字段在 descriptors 列表中的索引。
-    :param field_name: 宿主字段名（用于错误信息）。
-    :param descriptors: ``[(name, _FieldDescriptor), ...]`` 宿主完整字段列表。
-    :raises CompilationError: terminator 不引用任何 Element 字段。
-    """
-    ops = terminator_ops
-    if ops is None:
+    """兼容旧私有名：按构造器 ID 委派已注册的预编译回调。"""
+    callback = _constructors.precompile_for(desc)
+    if callback is None:
         raise CompilationError(
-            "RepeatUntil field '{}' (index {}) missing 'terminator' expression. "
-            "terminator must be a field expression (e.g. e > 5).".format(
-                field_name, field_index
+            "no precompile handler registered for descriptor type {}".format(
+                type(desc).__name__
             )
         )
-
-    # 提取所有 getint 索引（按出现顺序，去重）。
-    all_getint_indices = []
-    seen = set()
-    for op in ops:
-        if op[0] == _ops.GETINT:
-            idx = op[1]
-            if idx not in seen:
-                seen.add(idx)
-                all_getint_indices.append(idx)
-
-    if not all_getint_indices:
-        raise CompilationError(
-            "RepeatUntil terminator in field '{}' (index {}) does not reference any "
-            "field. terminator must reference an Element field declared before "
-            "RepeatUntil (e.g. e > 5 where e = rfield(Element())).".format(
-                field_name, field_index
-            )
-        )
-
-    # 第一个 getint 索引作为 element_field_idx（Element 字段）。
-    element_field_idx = all_getint_indices[0]
-
-    # 校验 element_field_idx 引用的字段确实是 Element 字段。
-    if element_field_idx >= len(descriptors):
-        raise CompilationError(
-            "RepeatUntil element_field_idx {} out of range (field_count {}) in "
-            "field '{}' (index {}).".format(
-                element_field_idx, len(descriptors), field_name, field_index
-            )
-        )
-    elem_name, elem_desc = descriptors[element_field_idx]
-    elem_subcon = elem_desc.subcon
-    from ._descriptors import ElementDescriptor, IndexDescriptor
-
-    if not isinstance(elem_subcon, ElementDescriptor):
-        raise CompilationError(
-            "RepeatUntil terminator in field '{}' (index {}) references field '{}' "
-            "(index {}) which is not an Element field. The first field reference in "
-            "terminator must be an Element field (rfield(Element())) — this is the "
-            "field that gets updated with the current element each iteration.".format(
-                field_name, field_index, elem_name, element_field_idx
-            )
-        )
-
-    # 嵌套 RepeatUntil 不得绑定同一 Element 字段（内层需独立 Element()/Index()）。
-    if element_field_idx in bound_element_fields:
-        raise CompilationError(
-            "nested RepeatUntil binds the same Element/Index field: field '{}' (index {}) "
-            "is already bound by an outer loop in field '{}'. Declare a separate "
-            "rfield(Element()) for the inner loop.".format(elem_name, element_field_idx, field_name)
-        )
-    bound_element_fields.add(element_field_idx)
-
-    # 其余 getint 索引分类：
-    # - Index 字段（rfield(Index())）：每次迭代同步为当前下标
-    # - 其他字段（普通 RW/RO 字段）：保留 StructNode.parse 写入的值（稳定值）
-    #   终止表达式可读，但不随迭代变化。
-    index_field_indices = []
-    for idx in all_getint_indices[1:]:
-        if idx >= len(descriptors):
-            # 越界：保留 element_field_idx 校验已在上方完成，其他字段越界
-            # 也应报错。但为容错（普通字段引用），仅跳过。
-            continue
-        _ref_name, ref_desc = descriptors[idx]
-        ref_subcon = ref_desc.subcon
-        if isinstance(ref_subcon, IndexDescriptor):
-            index_field_indices.append(idx)
-        # 其他类型字段（Element/普通字段）：保留原值，不加入 index_field_indices。
-
-    # terminator 中的 Element/Index 字段引用改写为循环虚拟槽位 op：
-    #   ("getint", element_field_idx) → ("getloop", 1)；("getint", index_idx) → ("getloop", 0)
-    # 其它字段引用（普通 RW/RO 字段）保持 getint（稳定值）。Rust L5b 在 build_repeat_until
-    # 按 LoopScope 绑定把 getloop 改写为 GetInt/GetField（不进运行期程序）。
-    index_set = set(index_field_indices)
-    loop_ops = []
-    for op in ops:
-        if op[0] == _ops.GETINT and op[1] == element_field_idx:
-            loop_ops.append((_ops.GETLOOP, 1))
-        elif op[0] == _ops.GETINT and op[1] in index_set:
-            loop_ops.append((_ops.GETLOOP, 0))
-        else:
-            loop_ops.append(op)
-
-    # 注入编译产物到描述符（供 Rust 侧 build_repeat_until_node 读取）。
-    desc.set_compiled_expr_params(loop_ops, element_field_idx, index_field_indices)
+    return callback(
+        desc, terminator_ops, field_index, field_name, descriptors,
+        bound_element_fields,
+    )
 
 
 def _site_programs_to_list(site_programs, field_count):
@@ -1048,7 +944,7 @@ class StructMixin:
 
         :param data: 待解析的字节数据。精确 ``bytes`` 直接使用；其它 bytes-like
                     （``bytearray`` / ``memoryview`` / ``__bytes__`` / buffer）在入口
-                    归一化为 ``bytes``（BL-03b）；不支持的类型抛 ``TypeError``。
+                    归一化为 ``bytes``；不支持的类型抛 ``TypeError``。
         :return: 本类的实例，字段值从 ``data`` 中解析得到。
         :raises CompilationError: 声明协议违规（缺 @dataclass、InitVar、带参
                                   ``__post_init__``、slots）；在首次 parse 前校验。
@@ -1081,7 +977,7 @@ class StructMixin:
 
 
 def _normalize_parse_data(cls, data):
-    """BL-03b（L1 入口归一化，设计 §2.3）：非精确 bytes 的 bytes-like 一次拷贝。
+    """L1 入口归一化（设计 §2.3）：非精确 bytes 的 bytes-like 一次拷贝。
 
     Rust 侧只接收精确 bytes；协议内的用户异常原样传播；类型不支持
     （str/int/…）抛 ``TypeError``。仅在 ``type(data) is not bytes`` 时调用。
@@ -1179,16 +1075,15 @@ def _is_protocol_descriptor(value):
 
 
 def _restore_format_field_descriptor(name):
-    """pickle 还原函数：按名字取回 ``neoconstruct`` 顶层的格式描述符单例。
+    """pickle 还原函数：按名字取回原生扩展里的格式描述符单例。
 
     ``FormatFieldDescriptor`` 没有公开构造器（用户只能使用 ``Int8ub`` 等
     模块级单例），其 Rust 侧 ``__reduce__`` 返回本函数与 ``(name,)``。
     放在 ``_mixin`` 是因为它是 pickle 可引用的普通 Python 函数；按名字
-    取回保证反序列化结果是同一个单例对象。
+    取回保证反序列化结果是同一个单例对象（``neoconstruct`` 顶层重导出该
+    原生单例，identity 相同）。
     """
-    import neoconstruct
-
-    return getattr(neoconstruct, name)
+    return getattr(_core, name)
 
 
 # ---------------------------------------------------------------------------

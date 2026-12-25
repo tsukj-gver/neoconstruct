@@ -49,8 +49,11 @@ def _non_docstring_strings(path):
 
 
 def _collector_emitted():
-    """收集器会发射的 op 名：``_mixin`` 中经 ``_ops`` 取的名称 + operator 映射值。"""
-    names = _ops_attributes(_PACKAGE / "_mixin.py") & _ALL_OPS
+    """收集器会发射的 op 名：``_mixin``/arrays 预编译回调经 ``_ops`` 取的名称 + operator 映射值。"""
+    names = (
+        _ops_attributes(_PACKAGE / "_mixin.py")
+        | _ops_attributes(_PACKAGE / "constructors" / "arrays.py")
+    ) & _ALL_OPS
     names |= set(_OP_TO_EXPROP.values())
     return names
 

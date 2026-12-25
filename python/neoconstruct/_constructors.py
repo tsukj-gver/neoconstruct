@@ -1,8 +1,8 @@
-"""构造器规格派生视图（BL-07a，内部模块；不进 ``__all__``）。
+"""构造器规格派生视图（内部模块；不进 ``__all__``）。
 
 唯一事实源是 Rust 注册表 ``neoconstruct._neoconstruct_core.constructor_spec(id)`` /
 ``constructor_ids()``；本模块只做类型级 ID 查找（MRO 类字典，不触发实例属性）与缓存。
-BL-07a 只定义与暴露：不改 ``_mixin`` 收集协议、不改编译分派（07b/07c）。
+另维护按构造器 ID 注册的私有声明期预编译回调，供 ``_mixin`` 在表达式收集后查询。
 
 缓存安全：
 - 视图按 **ID 字符串**缓存（全局、不可变、与类生命周期无关）；
@@ -49,6 +49,7 @@ class SpecView(NamedTuple):
 
 _SPEC_BY_ID: dict = {}
 _ID_BY_CLASS: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+_PRECOMPILE: dict = {}
 
 
 def _raw_spec(constructor_id):
@@ -88,7 +89,7 @@ def constructor_id_of(desc_cls: Any) -> str:
             if weak_ok:
                 _ID_BY_CLASS[cls] = constructor_id
             return constructor_id
-    raise LookupError("no __constructor_id__ on {!r}; constructor not migrated (BL-07)".format(cls))
+    raise LookupError("no __constructor_id__ on {!r}".format(cls))
 
 
 def spec_of(desc: Any) -> SpecView:
@@ -99,6 +100,26 @@ def spec_of(desc: Any) -> SpecView:
 def constructor_ids():
     """全部已登记 ID（排序元组）。"""
     return tuple(_core.constructor_ids())
+
+
+def register_precompile(constructor_id, fn):
+    """注册构造器 ID 的声明期预编译回调（私有；不进 ``__all__``）。
+
+    回调由 ``_mixin`` 在表达式收集后按 ID 查询/调用。重复注册同一 ID 以最后
+    一次为准，便于模块重载；非字符串 ID 或非 callable 立即报 ``TypeError``。
+    """
+    if not isinstance(constructor_id, str) or not callable(fn):
+        raise TypeError("register_precompile expects (str, callable)")
+    _PRECOMPILE[constructor_id] = fn
+
+
+def precompile_for(desc):
+    """返回描述符类型/实例 ID 对应的预编译回调；无注册/无 ID 时返回 ``None``。"""
+    try:
+        constructor_id = constructor_id_of(desc)
+    except LookupError:
+        return None
+    return _PRECOMPILE.get(constructor_id)
 
 
 def validate_view(view: SpecView) -> None:

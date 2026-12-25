@@ -111,7 +111,7 @@ def Timestamp(subcon, unit, epoch):
         # neoconstruct 用 make_dataclass + BitStructMixin（与 AlignedStruct 同模式）
         from dataclasses import make_dataclass
         from typing import Any
-        from ._descriptors import BitsInteger
+        from .constructors.primitive import BitsInteger
         from ._mixin import BitStructMixin, field
 
         st_cls = make_dataclass(

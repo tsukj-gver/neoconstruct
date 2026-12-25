@@ -40,7 +40,7 @@
 |------|----------|-------------------|
 | G-ARCH-01 | owned 槽位已落地；`Sequence`/`Union`/`FocusedSeq` 已改为共享宿主 frame + locals（不再复制父槽位，旧 `inherit_expr` 路径仅为兼容 API/测试）；仍存在：`RepeatUntil` 把 Index/Element 写进字段槽位而非显式循环虚拟槽位；无显式 `ExprEnv` 父链类型与 `EvalView`（`src/context.rs`、`src/nodes/repeat_until.rs`） | 目标为显式 `ExprEnv` 父链 + 循环虚拟槽位；`EvalView` 可选；不得回退 owned 基线（见[表达式实现证据](#expr-evidence)） |
 | G-ARCH-02 | **历史基线（已修复，见 A.5 AR-01 当前状态）**：原实现 `CompiledSchema`/`StructNode` 强持 `cls`、`StructRefNode` 强缓存对端 schema、Adapter 节点持 bound method，PyO3 类型未实现 `__traverse__`，`gc.is_tracked(schema)==False`，动态类/宏生成类/含 Adapter 的类泄漏。**当前**：节点/计划只持 `WeakClass`，计划实现 GC 遍历协议（`gc.is_tracked(schema)==True`），动态/嵌套/自互引用/Adapter 类与任意对象回指环均可回收（`tests/unit/test_gc_class_reclamation.py`）；未实现 `__clear__`（保护共享计划）；长期 `ExecutionPlan`/`SchemaResolver` 仍开放 | DEC-05：计划不持类、句柄弱引用/入口令牌、`SchemaResolver` 弱缓存，必要时 GC 协议；GC weakref 门禁（DEC-17） |
-| G-ARCH-03 | 元数据镜像（主要已修复）：`Node::has_expressions`/`has_context_consumer`/`needs_frame` 树扫描、`ValueKind::classify`、`try_eval_simple_cmp` 已删除；单一 op 表、`NodeMeta`/`PlanSummary`/claims 已落地；`InitDefault` 改用命名字符串标签；`ExceptionClasses` 已改为 `ErrorClass`/`ERROR_CLASS_SPECS` 单表（AC-DESC-10）。仍存在：Python 收集器 `_EXPR_SLOT_NAMES` 镜像（Python 侧分族待做）、以及 non-classify 节点元数据的后续清理；历史结构测量见 A.4 | DEC-07：节点元数据/`PlanSummary`/`ValuePolicy` 派生，单一 op 表，语义性通配消失 |
+| G-ARCH-03 | 元数据镜像（主要已修复）：`Node::has_expressions`/`has_context_consumer`/`needs_frame` 树扫描、`ValueKind::classify`、`try_eval_simple_cmp` 已删除；单一 op 表、`NodeMeta`/`PlanSummary`/claims 已落地；`InitDefault` 改用命名字符串标签；`ExceptionClasses` 已改为 `ErrorClass`/`ERROR_CLASS_SPECS` 单表（AC-DESC-10）。仍存在：Python 收集器 `_EXPR_SLOT_NAMES` 镜像、以及 non-classify 节点元数据的后续清理；历史结构测量见 A.4 | DEC-07：节点元数据/`PlanSummary`/`ValuePolicy` 派生，单一 op 表，语义性通配消失 |
 | G-ARCH-04 | （历史基线，分派部分已修复：按 `ConstructorId` 注册表分派、类名/`extract`/duck 分支删除、Adapter 以根类 `__constructor_id__` 识别、StructRef 按真实 PyType MRO 身份）原实现按 Python 简单类名字符串/duck typing 分派；仍存在：表达式参数为扁平键 + 全局槽位名，部分包装器透传 `&[]` 丢失已收集表达式；`_expr_params`、`_EXPR_SLOT_NAMES`、Python/Rust 两份 opcode 表并存（A.5 AR-03/AR-07） | DEC-03/04：`ConstructorId`/`ConstructorSpec` 注册表、显式 `ExprSite`/子槽位、按族拆分与单一 op 表（见[描述符实现证据](#descriptors-evidence)） |
 | G-ARCH-05 | （历史快照，错误边界重设计已修复，见 A.5 AR-05/06）原实现仅少数回调点显式调用 `classify_user_pyerr`，且按精确类对象指针；`Checksum` hashfunc、`NamedTuple` factory、`EnumInteger`、`Hex*`、`getattr` 等直接 `map_err`；用户子类被吞/包装，`KeyboardInterrupt` 被吞或包装为 Generic，`__cause__` 丢失；`Select`/`Peek` 把非 Explicit 全部当候选失败、无候选链（A.5 AR-05/06） | DEC-06/09：统一 `call_user` + isinstance/子类 + BaseException 直通 + cause；错误分类学与 `Select`/`Peek` 容错策略 |
 | G-ARCH-06 | 类型前向引用/lazy：公开语法没有前向引用入口，`compile_schema` 生产路径不产生 `UnresolvedReference`，lazy 桩只在 monkeypatch 测试可达；扩展缺失时并非半可用，而是在深栈以普通 `ConstructError` 失败（不是可操作的 `ImportError`），多处 `try/except ImportError` 是无效策略，`__all__` 无校验（A.5 AR-04、A.6） | 前向引用按 DEC-11 先决策（不支持则删除桩/测试，支持则先定义语法与单管线 AC）；扩展按 DEC-08 fail-fast；不得把 lazy 当既定目标 |
@@ -81,7 +81,7 @@
 | AR-04 | **类型前向引用/lazy 生产不可达**：`compile_schema` 生产路径不构造 `UnresolvedReference`，该错误只在运行期 `StructRefNode` 或手工篡改类属性时出现；公开语法无法表达前向引用（类体 `NameError`）；lazy 测试全靠 monkeypatch；代码/文档叙述却把它当能力 | 高（决策风险） | DEC-11（替换原“延迟解析”前提）；DEC-08 改写；A.2 G-ARCH-06；FR-DESC-12/AC-DESC-12 改为开放条款 | **待决策（DEC-11）** |
 | AR-05 | **回调边界与异常语义（历史基线）**：原实现仅少数调用点按精确类指针分类；子类被吞/包装、`KeyboardInterrupt` 被吞或包装、`__cause__` 为 None | 高 | DEC-06/09；FR-OWN-08/09/13/16；AC-ARCH-04/11、AC-OWN-05/06/13/15 | **已修复（错误边界重设计）**：所有显式回调经 `call_user`、非精确值经归一化门（`_normalize`）；Explicit/Cancel 按 isinstance 子类保真、BaseException 直通、User 类带 `__cause__`/`call_site`/`path`；`CallSite` 收敛为 10 个显式站点 + `value_normalize`；`tests/errors/test_error_boundary_taxonomy.py`、`tests/errors/test_boundary_value_gate_regressions.py`、`tests/errors/test_normalize_contract.py` |
 | AR-06 | **`Select`/`Peek` 吞非候选错误（历史基线）**：原实现除精确 Explicit 外一律回退 | 高 | DEC-09；FR-OWN-09/13；AC-OWN-06/13 | **已修复**：唯一 `ErrorCategory` 分类表；Select/Peek/GreedyRange 只重试 DataMismatch，其他类别传播；`SelectError` 按产品决定只含 base message/path/类别、无 `candidates` 属性；`tests/errors/test_error_boundary_taxonomy.py`、`tests/errors/test_select_error_contract.py` |
-| AR-07 | **元数据镜像与双表（主要已修复）**：历史基线——`ValueKind::classify` 通配兜底、`has_expressions` 手写全变体 `match` + 节点级方法 + 两路 OR 合成、opcode 两份字符串表、`try_eval_simple_cmp` 复制 VM 语义、`InitDefault` 0/1/2 魔数、错误类指针数组；有漏项导致运行期失败的缺陷类（历史基线） | 中高 | DEC-07；FR-EXPR-11；FR-DESC-06；AC-EXPR-08；AC-DESC-06/10 | **主要修复**：`classify`/树扫描/`try_eval_simple_cmp` 已删，`NodeMeta`/`PlanSummary`/claims 与单一 op 表已落地，`InitDefault` 已命名标签，`ExceptionClasses` 已改为 `ErrorClass`/`ERROR_CLASS_SPECS` 单表（AC-DESC-10）；仍存在：Python 收集器 `_EXPR_SLOT_NAMES` 镜像（Python 侧分族待做）；历史结构测量不再代表当前 |
+| AR-07 | **元数据镜像与双表（主要已修复）**：历史基线——`ValueKind::classify` 通配兜底、`has_expressions` 手写全变体 `match` + 节点级方法 + 两路 OR 合成、opcode 两份字符串表、`try_eval_simple_cmp` 复制 VM 语义、`InitDefault` 0/1/2 魔数、错误类指针数组；有漏项导致运行期失败的缺陷类（历史基线） | 中高 | DEC-07；FR-EXPR-11；FR-DESC-06；AC-EXPR-08；AC-DESC-06/10 | **主要修复**：`classify`/树扫描/`try_eval_simple_cmp` 已删，`NodeMeta`/`PlanSummary`/claims 与单一 op 表已落地，`InitDefault` 已命名标签，`ExceptionClasses` 已改为 `ErrorClass`/`ERROR_CLASS_SPECS` 单表（AC-DESC-10）；仍存在：Python 收集器 `_EXPR_SLOT_NAMES` 镜像；历史结构测量不再代表当前 |
 | AR-08 | **Context 双权威 + Adapter context 三形态（历史基线）**：原实现字段 dict 与 owned 槽位可分叉，Adapter context 为 `None`/实例 `__dict__`/独立 dict 三形态 | 中高 | DEC-10；FR-OWN-03/14；AC-OWN-03/12、AC-ARCH-10 | **已修复**：owned 槽位唯一权威、实例/可见映射单向投影；Adapter context 四路径统一为只读 `MappingProxyType` 快照（`ContextView`），写入 `TypeError` 经 call_user 分类 User；`tests/unit/test_context_view.py` |
 | AR-09 | **`Select` 失败只回滚流，不回滚 Context（历史基线）**：原实现失败候选改写的 dict/槽位保留，出现实例与表达式值不一致的对象 | 高 | DEC-10；FR-OWN-14；AC-OWN-11、AC-ARCH-10 | **已修复**：Select/Peek/GreedyRange 候选事务（UndoLog 覆盖槽位/sink/locals/index，嵌套事务合并）：DataMismatch 重试回滚、其它类别传播前回滚、Peek 成功亦回滚、StopField 语义明确；`tests/unit/test_context_transactions.py` |
 | AR-10 | **包装器子 Context 按名读取看不到外层字段（历史基线）**：原实现 `Probe(into="x")`/`Checksum(bytesfunc=...)` 在子 Context 报 missing | 中 | DEC-10；FR-EXPR-14；AC-EXPR-13、AC-ARCH-10 | **已修复**：按名引用编译期解析为 Frame(idx)/Local(name)；宿主+局部可见、缺失/歧义/前向/WO → `CompilationError`、StructRef 隔离；`tests/unit/test_context_by_name_resolution.py` |
@@ -95,7 +95,7 @@
 | AR-18 | **治理/质量门禁缺口**：CI 无性能 job、无 GC weakref、无回调子类/`BaseException` 参数化门禁；无弱引用/相关用例；线程/重入未验证；parity 已知语义分歧无统一登记 | 中 | DEC-17；QA-01/02/03/05/06；AC-ARCH-03/04/07/08/09；A.4 | **部分修复**：`gates.yml` 的 `boundary-gate`（`scripts/check_boundary.py`）与 `p0-regressions`（GC weakref、声明协议、EnumInteger 单源、常量参数）已建；错误边界参数化测试（`test_error_boundary_taxonomy.py`）随全量 `python-tests` 运行，尚未作为具名门禁 step；**仍开放**：性能回归阻断门禁（CI 阈值未建；已完成手动阶段 A 性能对照，见[性能](performance.md)“阶段 A 性能回归对照”与本文 D.5）、线程/重入、parity 分歧统一登记、Context/VM 编译期门禁 |
 | AR-19 | **不列为缺陷的两项**：`Probe` 向 stdout 打印是已文档化契约（不算 bug；只需保持文档一致）；异常 `args` 有两条构造路径是低优先一致性债，不是稳定契约（异常类/path/`str(e)` 才是契约） | — / 低（一致性债） | 不新建缺陷；`args` 的一致性可在相关重构中统一；Probe 契约见 API 文档 | — |
 | AR-20 | **CPython ABI/PyO3 策略缺决策**：非 abi3 + 每 CPython 小版本 wheel、PyO3 0.22 锁定、unsafe 热点收益未量化，之前仅有约束陈述 | 中低（治理） | DEC-16；C-01；A.6.4 | —（已接受基线；升级/转 abi3 需独立 DEC） |
-| AR-21 | **as-built 依赖违反目标层规则**：Python 侧 `_conditional`↔`_mixin` 双向依赖、`_mixin` 同文件混合 L1/L2a/L4、`_descriptors` 定义分散；Rust 侧 `schema ↔ nodes(struct_ref)` 成环、`compile.rs` 入口与 builder 混居、节点直接使用 CPython | 中 | A.6.1–A.6.3；DEC-03/05；迁移阶段 B | **部分修复**：`_conditional`↔`_descriptors` 环已解；Rust builder 已按族拆入 `src/constructors/{family_c1..c4,family_struct,shared}.rs`，`pilot` 已删除，`compile/mod.rs` 仅保留入口/校验/字段循环/分派/Plan/claims（约 478 行）；仍存在：`_mixin.py` 多职责与 Python `constructors/` 分族待做（Python 侧分族待做）、`schema ↔ struct_ref` 模块环、节点直接使用 CPython（后续） |
+| AR-21 | **as-built 依赖违反目标层规则**：Python 侧 `_conditional`↔`_mixin` 双向依赖、`_mixin` 同文件混合 L1/L2a/L4、`_descriptors` 定义分散；Rust 侧 `schema ↔ nodes(struct_ref)` 成环、`compile.rs` 入口与 builder 混居、节点直接使用 CPython | 中 | A.6.1–A.6.3；DEC-03/05；迁移阶段 B | **部分修复**：`_conditional`↔`_descriptors` 环已解；Rust builder 全在 `src/constructors/family_*`（含 `family_struct`/`shared`），`pilot` 删除，`compile/mod.rs` 约 478 行仅入口/校验/字段循环/分派/Plan/claims；Python 描述符按 family 迁入 `constructors/*.py`（10 族），`_descriptors`/`_conditional`/`_adapters` 为兼容重导出，模块图/导入顺序门禁启用；`_mixin` 仅允许 `readonly` 4 名兼容重导出 + 原生 `_neoconstruct_core` 叶子；仍存在：`_mixin` 表达式前端与 `_EXPR_SLOT_NAMES` 收集器镜像、`schema ↔ struct_ref` 模块环、节点直连 CPython（后续） |
 | AR-22 | **扩展缺失导入与导出校验**：`__init__.py`/`_mixin.py` 的 `try/except ImportError` 并未提供真实纯 Python 降级；缺扩展时首次类编译在深栈以普通 `ConstructError` 失败（不是可操作的 `ImportError`）；`__all__` 为手写且无覆盖校验，无法证明与真实导出一致（历史基线） | 中 | DEC-08；FR-OWN-11；AC-OWN-08；A.2 G-ARCH-06；A.6.5 | **部分修复**：导入对缺失扩展给出可操作诊断（`neoconstruct._neoconstruct_core`）；`__all__` 为 195 个顶层名并有导出一致性测试，`neoconstruct.lib` 为不计入 `__all__` 的兼容子包；CI 导出/导入门禁的持续执行仍属 AR-18 |
 
 <a id="arch-a6"></a>
@@ -106,19 +106,21 @@
 
 ```text
 __init__.py ──► _errors, _mixin, _descriptors, _conditional, _adapters, _macros, _hashalgo
-_mixin ──► _errors；局部/延迟 import _descriptors（RepeatUntil/Element/Index 等）
-_conditional ──► _descriptors, _errors, _mixin
-_descriptors ──► _errors, _neoconstruct_core（Rust 扩展）
-_adapters ──► _errors（以及公开上下文/结果约定）
-_macros ──► _descriptors, _errors, _mixin；（函数内）_adapters
+_mixin ──► _errors, _normalize, _ops, _expr, _constructors, _neoconstruct_core；兼容重导出 constructors.readonly 的 4 个旧公开名
+_constructors ──► spec 视图 + 私有预编译注册表（arrays 模块导入时注册 repeat_until）
+constructors/family_* ──► _expr/_params/_errors/_normalize/core 与必需的 family/共享边
+_descriptors ──► constructors/*（精确兼容重导出层）
+_conditional ──► _expr, constructors.conditional/struct/wrappers（兼容重导出层）
+_adapters ──► constructors.adapter（精确兼容重导出层）
+_macros ──► constructors.wrappers/adapter, _errors（函数内按需）
 _hashalgo ──► 标准库 enum
 ```
 
-相对目标层的主要违规/耦合边：
-- `_conditional`（目标 L3 描述符库）依赖 `_mixin`（目标 L2a/L4），`_mixin` 又局部依赖 `_descriptors`（L3）：L3 与 L2a/L4 没有清晰边界，且同一事实分散在表述/表达式中。
-- `_mixin.py` 同时承载 L1 公共方法、L2a 字段/dataclass 集成、L4 表达式前端与编译、部分 L3 描述符定义（`Tell/Computed`）；不能按层独立变化与测试。
-- `__init__.py` 静态导入全部族、`__all__` 手写且无覆盖校验；没有注册表/清单驱动导出。
-- `_descriptors` ↔ `_conditional` 的直接模块环已通过移动 `Renamed` 解除，但上述反向依赖与文件混居仍在。
+相对目标层的主要违规/耦合边（当前）：
+- 描述符已按 10 个 family 模块迁入 `constructors/`；旧 `_descriptors`/`_conditional`/`_adapters` 只做精确兼容重导出，`_conditional` 不再依赖 `_mixin`，`_mixin` 不再依赖 `_descriptors`/`_conditional`/`__init__`。
+- `_mixin` 仍承载 StructMixin/dataclass 集成与表达式前端/编译（含 `_EXPR_SLOT_NAMES` 收集器镜像）；它只允许原生 `_neoconstruct_core` 叶子和 `constructors.readonly` 的 4 个旧公开名（见 `test_module_graph.py` allowed-edge 表），其余具体族边禁止。
+- `__init__.py` 的顶层导出为 195 项，已由 `test_public_exports.py` 与 `test_module_graph.py` 快照/导入顺序/identity 覆盖；`constructors` 是允许的公开子包但不在顶层 `__all__`。
+- `_descriptors`/`_conditional` 的直接模块环已解除；Python 描述符 family 已拆分，仍保留旧兼容路径与 `_EXPR_SLOT_NAMES` 镜像（后续）。
 
 <a id="arch-a6-2"></a>
 #### A.6.2 Rust 侧 as-built 模块/类型依赖（摘要）
@@ -142,8 +144,8 @@ nodes/* ──► context, error, expr, instance, path, stream；多数节点还
 
 | 目标规则（5.5） | as-built 违反点（证据） | 处置 |
 |-----------------|--------------------------|------|
-| D-01/D-02：L1 只依赖声明的层；L3 不依赖 L2a/L4 | `_conditional`→`_mixin`→`_descriptors` 反向依赖；`_mixin` 混合多层 | 阶段 B 按族拆分并重导出；`_spec` 成为 L3 叶子 |
-| D-03/D-04：L5b 不依赖 Python 用户类；L5a/L5b 入口分离 | `src/compile/mod.rs` 入口+builder 同文件；`CompiledSchema`/`StructNode`/`StructRef` 环 | DEC-03/05；拆分 `compile/`，ExecutionPlan+Resolver |
+| D-01/D-02：L1 只依赖声明的层；L3 不依赖 L2a/L4 | 历史基线 `_conditional`→`_mixin`→`_descriptors` 反向依赖；当前已按 10 个 family 迁入 `constructors/`，旧模块兼容重导出，模块图 allowed-edge/无环/导入顺序门禁启用；`_mixin` 仍保留表达式前端与只读兼容边 | 阶段 B 按族拆分并重导出；后续清理 `_EXPR_SLOT_NAMES` 镜像（收集器前端） |
+| D-03/D-04：L5b 不依赖 Python 用户类；L5a/L5b 入口分离 | 历史基线 `src/compile/mod.rs` 入口+builder 同文件；当前 builder 已按族拆分、入口仅校验/字段/Plan/claims；仍存在 `CompiledSchema`/`StructNode`/`StructRef` 模块环 | DEC-03/05；拆分 `compile/` 已完成，ExecutionPlan+Resolver 待后续 |
 | D-05：L6 不依赖 CPython/Python 用户代码（经 L7） | 多数节点直接 PyO3/CPython/Python 调用；Private ABI 访问 | A.6.4 清单逐步集中到 L7；`call_user` 统一端口 |
 | D-06：L7 不反向依赖节点/VM/编译 | 目前功能散落在节点与 `schema.rs`/`error.rs`/`instance.rs`；`instance.rs`/`error.rs` 只覆盖部分 | 迁移阶段 A 建立 `call_user`/错误分类表；A.6.4 证据 |
 | D-09/D-10：计划只读、Context 权威、候选回滚 | 历史基线：Adapter context 曾是活 `__dict__`、Select 不回滚 Context；当前已修复（AR-08/09/10） | DEC-10；Context/Adapter 契约与回滚测试 |
@@ -270,7 +272,7 @@ nodes/* ──► context, error, expr, instance, path, stream；多数节点还
 ### D.1 已落地基线
 - `Node::has_expressions`/`has_context_consumer`/`needs_frame` 树扫描、`ValueKind::classify`、`try_eval_simple_cmp` 已删除；`NodeMeta`/`PlanSummary`/claims 与单一 op 表、`ExprEnv` 站点程序/局部名已落地；`Sequence`/`Union`/`FocusedSeq` 可读取外层字段。
 - `_descriptors` ↔ `_conditional` 的循环导入已通过移动 `Renamed` 解除；`__post_init__`/Adapter 的错误分类已有参考实现；owned 表达式槽位已落地（详见[所有权实现证据](#ownership-evidence)）。
-- `ConstructorSpec`/`ConstructorId` 注册表已落地（60 条、全 builder），builder 已按族拆分（`family_c1..c4`/`family_struct`/`shared`），`pilot` 与 `compile/mod.rs` 的 builder 已移除；`SiteTable`/站点程序/局部名/`NodeMeta`/`PlanSummary`/claims 与单一 op 表已落地；R-a..R-e 动态与静态门禁启用。仍待：Python `constructors/` 模块分族与收集器镜像清理（Python 侧分族待做）、后续 ExecutionPlan/SchemaResolver。常量参数、声明协议、内部类型单一 identity、描述符独立调用拒绝均已落地。
+- `ConstructorSpec`/`ConstructorId` 注册表已落地（60 条、全 builder），builder 已按族拆分（`family_c1..c4`/`family_struct`/`shared`），`pilot` 与 `compile/mod.rs` 的 builder 已移除；`SiteTable`/站点程序/局部名/`NodeMeta`/`PlanSummary`/claims 与单一 op 表已落地；R-a..R-e 动态与静态门禁启用；Python 描述符按 10 族迁入 `constructors/`，旧 `_descriptors`/`_conditional`/`_adapters` 兼容重导出，模块图/导入顺序门禁启用；仍待：`_EXPR_SLOT_NAMES` 收集器镜像清理、后续 ExecutionPlan/SchemaResolver。常量参数、声明协议、内部类型单一 identity、描述符独立调用拒绝均已落地。
 
 ### D.2 与规范正文的差距
 
@@ -278,8 +280,8 @@ nodes/* ──► context, error, expr, instance, path, stream；多数节点还
 |------|--------------------|------|
 | 无单一注册表（历史基线，已修复） | 原实现按 Python 简单类名字符串分派（4 个 Rust pyclass 走 `extract`）、以 `hasattr`/`_decode/_encode` 做 duck typing、同名类可被劫持。当前：按 `ConstructorId` 注册表分派（60 条全 builder），Adapter 以 `__constructor_id__` 识别，StructRef 按 PyType MRO 身份（`tests/unit/test_constructor_registry.py`）；`_descriptors`/`_conditional`/`_mixin` 分散定义仍在 | `ConstructorId`/`ConstructorSpec` 注册表 + 族 builder；类名仅作元数据；描述符按族拆分、旧路径重导出 |
 | 编译分派集中且庞大（已修复） | 族 builder 已拆至 `src/constructors/family_*`；`pilot` 已删除；`build_node_from_descriptor`/legacy builder 已删；`compile/mod.rs` 478 行，入口只做校验/字段循环/constructor 分派/Plan/claims；`Node::Struct`/`StructRef` 经 family helper；R-d（compile/constructors 名称分派与 Descriptor extract）与 R-e（family-only Node 构造，allow=0）门禁启用；`compile/tests.rs` 测试保持。 | 按族拆分，入口只做校验/调度/汇总 |
-| 表达式收集靠协议猜测（部分已修复） | 已修复：扁平 `{param: ops}`/同名合并删除（站点程序）、包装器 inner 站点保留、单一 op 表由 `op_table.rs`/`_ops.py` 驱动；仍存在：Python 收集器 `_expr_params`/`_EXPR_SLOT_NAMES` 镜像与 Python `constructors/` 分族（Python 侧分族待做） | `ExprSiteSpec`/`ChildSlotSpec` 显式声明；站点唯一；包装器按 spec 透传；单一 op 表/生成校验 |
-| 节点元数据镜像（主要已修复） | 已删除 `Node::has_expressions`/`has_context_consumer`/`needs_frame` 树扫描、`ValueKind::classify`、`try_eval_simple_cmp`；`NodeMeta`/`PlanSummary`/claims 与单一 op 表已落地，`InitDefault` 使用命名标签，`ExceptionClasses` 已改为 `ErrorClass`/`ERROR_CLASS_SPECS` 单表（AC-DESC-10）。历史基线：`compile_schema` 曾按 `expr_programs` 与树扫描合成并调用 `classify`（已删除）；仍存在：Python 侧收集器镜像（Python 侧分族待做） | builder 产出 `NodeMeta`；`PlanSummary`/`ValuePolicy` 从 spec 派生；语义性 `_` 分支/镜像消失 |
+| 表达式收集靠协议猜测（部分已修复） | 已修复：扁平 `{param: ops}`/同名合并删除（站点程序）、包装器 inner 站点保留、单一 op 表由 `op_table.rs`/`_ops.py` 驱动、Python 描述符按 10 族迁入 `constructors/` 并保留兼容重导出；仍存在：Python 收集器 `_expr_params`/`_EXPR_SLOT_NAMES` 镜像 | `ExprSiteSpec`/`ChildSlotSpec` 显式声明；站点唯一；包装器按 spec 透传；单一 op 表/生成校验 |
+| 节点元数据镜像（主要已修复） | 已删除 `Node::has_expressions`/`has_context_consumer`/`needs_frame` 树扫描、`ValueKind::classify`、`try_eval_simple_cmp`；`NodeMeta`/`PlanSummary`/claims 与单一 op 表已落地，`InitDefault` 使用命名标签，`ExceptionClasses` 已改为 `ErrorClass`/`ERROR_CLASS_SPECS` 单表（AC-DESC-10）。历史基线：`compile_schema` 曾按 `expr_programs` 与树扫描合成并调用 `classify`（已删除）；仍存在：Python 侧收集器镜像 | builder 产出 `NodeMeta`；`PlanSummary`/`ValuePolicy` 从 spec 派生；语义性 `_` 分支/镜像消失 |
 | 新构造器成本高（部分已修复） | 当前：新增构造器需在 Python 描述符声明 `__constructor_id__`、注册 `ConstructorSpec` + 族 builder、节点与测试；`NodeMeta`/`PlanSummary`/`InitDefault`/op 表已从声明/构造派生，节点 `has_expressions` 与 `classify` 已删除；仍需同步 Python 收集器 `_EXPR_SLOT_NAMES`（Python 侧收集器镜像待清理）；历史基线：从现有构造器反推、跨多处同步点（测量见 D.4） | 按 7.7 清单只改“声明 + 族 builder + 节点 + 门面 + 测试”；不改全局镜像 |
 | 覆盖测试部分缺失 | 已有：`tests/unit/test_constructor_registry.py` 的 60 条 ID ↔ spec 双向覆盖与各 family 覆盖；尚缺“注册表 ↔ 节点 ↔ op”全链覆盖与按公开构造器枚举的冒烟测试 | 先建立这些覆盖；新增项漏登记即失败 |
 | 模块导入的隐性依赖 | `_descriptors` ↔ `_conditional` 循环已解；但描述符类仍分散在多个模块，加载顺序与 `__all__` 需要人工保持同步 | 注册/导出从清单派生或校验；模块只做门面分组，不再决定协议 |
@@ -293,9 +295,9 @@ nodes/* ──► context, error, expr, instance, path, stream；多数节点还
 
 1. **盘点与防漂移先行（不改行为）**：把当前隐式的描述符 → builder → Node 关系整理成机读清单（可先放测试辅助）；建立注册表双向覆盖测试、`__all__` 覆盖测试、op 名称一致性测试。此时旧分派仍是执行路径；清单只让“新增/漏接”可测。
 2. **并行引入 ConstructorId/ConstructorSpec**——已落地：注册表 60 条全 builder，旧类名/`extract` 分支与整个 `match` 已删除，无回落路径。
-3. **表达式元数据接入**——Rust 站点程序/局部名/`ExprEnv` 读取已落地；仍待 Python 收集器镜像 `_expr_params`/`_EXPR_SLOT_NAMES` 清理与 `constructors/` 分族（Python 侧分族待做）；与[表达式设计](design/expressions.md)的 `ExprEnv` 迁移协同（站点优先、作用域其次）。
+3. **表达式元数据接入**——Rust 站点程序/局部名/`ExprEnv` 读取已落地；Python `constructors/` 10 族与兼容重导出已落地，模块图门禁启用；仍待 `_expr_params`/`_EXPR_SLOT_NAMES` 收集器镜像清理；与[表达式设计](design/expressions.md)的 `ExprEnv` 迁移协同（站点优先、作用域其次）。
 4. **派生元数据取代镜像**——已落地：`NodeMeta`/`PlanSummary`/claims 单一来源，`has_expressions`/`has_context_consumer`/`needs_frame` 树扫描与 `ValueKind::classify` 删除，`SequenceField` 显式 `ValueKind`，`InitDefault` 命名标签，`ExceptionClasses`/`ErrorClass` 单表。
-5. **拆分 `src/compile/mod.rs` 与 Python 描述符模块**——Rust 已拆：`compile/mod.rs` 入口/字段/Plan/claims（478 行）、`expr_load.rs`/`sites.rs` 与 `constructors/family_*`/`family_struct`/`shared`；`pilot` 删除、`Node::Struct`/`StructRef` 经 family helper；Python `constructors/` 分族与 `_descriptors.py`/`_conditional.py` 兼容重导出待 Python 侧分族；公共 API/错误字段/站点信息保持不变。
+5. **拆分 `src/compile/mod.rs` 与 Python 描述符模块**——Rust 已拆：`compile/mod.rs` 入口/字段/Plan/claims（478 行）、`expr_load.rs`/`sites.rs` 与 `constructors/family_*`/`family_struct`/`shared`；`pilot` 删除、`Node::Struct`/`StructRef` 经 family helper；Python 描述符已按 10 族迁入 `constructors/`，`_descriptors.py`/`_conditional.py`/`_adapters.py` 兼容重导出，模块图/导入顺序门禁已启用；公共 API/错误字段/站点信息保持不变。
 6. **单一 op 表/可选 codegen**——已落地：`src/expr/op_table.rs` 为唯一 `OpSpec` 表（23 运行期 op + compile-only GetLoop），名称/arity/stack_effect/type rule/对象栈 eval 均由表驱动，Python `_ops.py` 经 `op_table()` 取表；不再有手写第二名称表/第二解析器；`try_eval_simple_cmp` 已删（U1 比较快路径共享 `compare_ints`，If/StopIf 相对基线 ≤+2%）。
 7. **类型前向引用、单管线与 fail-fast 导入**：按 DEC-11 先决策（不支持则删除 lazy 桩/测试并修文档，支持则先定义语法与单管线 AC）；扩展/异常类初始化失败在导入时明确报错（与[所有权设计](design/ownership-and-ffi.md)协同）。
 8. **常量参数、声明协议、内部类型与独立调用**：按 DEC-13 将常量整型参数改为静态路径（不建站点、不改默认值）——已落地（常量整型参数静态化）；按 DEC-14 加 `@dataclass`/`InitVar`/`__post_init__`/slots 校验——已落地（声明协议校验）；按 FR-DESC-15 单源化 `EnumInteger*` 等内部类型——已落地（内部类型单源化）；按 DEC-12 明确不支持独立调用并清理 docstring/示例——待做。
@@ -307,7 +309,7 @@ nodes/* ──► context, error, expr, instance, path, stream；多数节点还
 - 结构/行为测量（**修复前历史快照**，不作规范常量）：描述符类 59 个（55 个 Python 类 + 4 个 Rust pyclass）；`_descriptors.py` 内 48 个 `*Descriptor` 类；`compile.rs` 约 7,896 行（含内嵌测试；现为 `src/compile/mod.rs` + `src/compile/tests.rs`）；`Node` 61 个变体；`Node::has_expressions` 为 61 臂全变体 match + 24 个节点级方法（加汇总共 25 个实现）；`ConstructError` 34 个变体；新增带表达式构造器的经验改动面约 7–9 个文件/十余处同步点；`src/compile/mod.rs` 4 个 `extract` 分支 + 55 个类名字符串分支。当前 Rust：`compile/mod.rs` 约 478 行、builder 全部在 `constructors/family_*`、pilot 已删、R-d/R-e 门禁启用。
 - 独立审视探针（历史失败基线；前四项已由声明协议校验、常量整型参数静态化与内部类型单源化修复，GC 由最小 GC 生命周期修复，见 A.5 各 AR 当前状态）：原 `Bytes(2)` 字段为 `kw_only=True, default=None`；缺 `@dataclass` 仍可编译/parse/build；`InitVar` + 带参 `__post_init__` 在 parse 抛 TypeError；`_internals.EnumIntegerString` 与 `_descriptors` 使用类型 `is` 为假；`Select/Enum/FocusedSeq/Hex(...).parse` 无独立执行（仍成立）；类型前向引用只有在手工篡改类属性/monkeypatch 时才出现 `UnresolvedReference`；错误分类/GC/Context 证据见[架构层证据 A.5](#arch-a5) / [A.6](#arch-a6)。
 - 当前测试/验收状态见[测试策略](testing.md)与[验收标准](acceptance-criteria.md)；owned 槽位微基准 `set_field_at` 约 8.5ns → 20.5ns 的记录见[所有权实现证据](#ownership-evidence)。性能数据见[性能](performance.md)与[基准套件](../bench/README.md)。声明协议、常量参数、内部类型 identity、GC 回收的回归测试已建立（`tests/unit/test_declaration_protocol.py`、`tests/integration/test_constant_int_params.py`、`tests/unit/test_enum_integer_identity.py`、`tests/unit/test_gc_class_reclamation.py`）；注册表覆盖与 CI 性能/GC/异常门禁仍未建立，属差距与路线。
-- 当前验证基线（最近一次本地复核）：`pytest` **2292 passed / 15 skipped**；`cargo test --release --locked` **1505 passed**（1 ignored bench、1 ignored doctest）；`scripts/check_boundary.py` **0 violations / 7 allowlisted**（R-a4、R-b1、R-d2、R-e0）；`cargo fmt --check` 与 `cargo clippy --release --locked --all-targets -- -D warnings` 通过；手动性能对照见 D.5。历史快照：早期错误边界改造后 `pytest` 1840 passed / 8 skipped、`cargo` 1456 passed；改造前 `pytest` 1429 passed / 8 skipped、`cargo` 1449 passed；更早 `pytest` 1854/8、cargo 1455–1456 与 gate 0/2 亦为历史快照。这些数字是验证快照，不是规范常量。
+- 当前验证基线（最近一次本地复核）：`pytest` **2314 passed / 15 skipped**；`cargo test --release --locked` **1505 passed**（1 ignored bench、1 ignored doctest）；`scripts/check_boundary.py` **0 violations / 7 allowlisted**（R-a4、R-b1、R-d2、R-e0）；`cargo fmt --check` 与 `cargo clippy --release --locked --all-targets -- -D warnings` 通过；手动性能对照见 D.5。历史快照：早期错误边界改造后 `pytest` 1840 passed / 8 skipped、`cargo` 1456 passed；改造前 `pytest` 1429 passed / 8 skipped、`cargo` 1449 passed；更早 `pytest` 1854/8、cargo 1455–1456 与 gate 0/2 亦为历史快照。这些数字是验证快照，不是规范常量。
 
 ### D.5 阶段 A 性能证据（手动对照，非门禁）
 

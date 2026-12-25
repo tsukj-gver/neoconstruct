@@ -6,7 +6,7 @@
 
 | 位置 | 职责 | 外部依赖 | 代表文件 |
 |------|------|----------|----------|
-| `tests/unit/` | Python 用户面单元测试：描述符属性、表达式编译（直接调用 `_mixin` 的编译函数）、`field()` 类型、RepeatUntil 行为、包元数据 | Rust 扩展（缺失时相关用例以 `requires_rust` 跳过） | `test_expr_compile.py`、`test_bytes_expr.py`、`test_bl08_sites.py`（表达式站点/包装器 inner/局部名/Switch 键）、`test_repeat_until_behavior.py` |
+| `tests/unit/` | Python 用户面单元测试：描述符属性、表达式编译（直接调用 `_mixin` 的编译函数）、`field()` 类型、RepeatUntil 行为、包元数据、构造器 family/模块图/导出快照 | Rust 扩展（缺失时相关用例以 `requires_rust` 跳过） | `test_expr_compile.py`、`test_bytes_expr.py`、`test_bl08_sites.py`（表达式站点/包装器 inner/局部名/Switch 键）、`test_repeat_until_behavior.py`、`test_constructor_families.py`、`test_module_graph.py` |
 | `tests/integration/` | 跨构造器语义：值语义矩阵、round-trip、条件分支、枚举 / 映射、Union、流 / 指针、变换 / 时间戳、对齐、显示、导入顺序与公开契约回归 | Rust 扩展；`Timestamp` 用例需可选依赖 `arrow`（缺失时 `requires_arrow` 跳过） | `test_value_semantics_matrix.py`、`test_roundtrip.py`、`test_python_contract_regressions.py` |
 | `tests/errors/` | 错误类型、错误 `path` 形态、失败后的状态不变量、不可信输入（count）防御 | Rust 扩展 | `test_errors.py`、`test_error_path_quality.py`、`test_error_recovery_invariants.py` |
 | `tests/parity/` | 与参考实现 `construct==2.10.70` 对比：parse / build / round-trip 三个维度，外加 rs 侧 loopback | 参考实现解释器（`PC_PYTHON`）与扩展解释器（`CRS_PYTHON`） | `test_primitives_parity.py`、`test_array_parity.py` 等 6 个文件 |
@@ -181,7 +181,7 @@ npx commitlint --from origin/main --to HEAD --verbose
 | 优先级 | 缺口 | 现状 | 建议 |
 |--------|------|------|------|
 | 高 | 文档示例没有执行守卫 | `python/`、`src/` 的 docstring 与 README / docs 中的示例代码从不运行；已出现示例不可运行、参数说明与实现不符的情况（见 [acceptance-criteria.md](acceptance-criteria.md) §1） | 为 [API 参考](api/README.md)的代码块建立执行 harness（提取为 pytest 用例）；README 快速开始纳入 pytest；存量 docstring 清理后再考虑 `--doctest-modules` |
-| 高 | 公开 API 漂移无自动校验 | [python/neoconstruct/__init__.py](../python/neoconstruct/__init__.py) 多段 `try / except ImportError: pass`，`__all__` 与实际可导入名、与 docs/api 之间没有对照 | 用测试断言 `__all__` 全部可导入，且与 `_descriptors` / `_conditional` 等导出面一致；docs/api 与 `__all__` 互相校验 |
+| 高 | 公开 API 与文档漂移校验 | `test_public_exports.py`/`test_module_graph.py` 已有顶层 195、family/兼容层精确导出、identity、旧路径与导入顺序门禁；docs/api 与 `__all__` 仍无自动互相校验 | 补 docs/api 与 `__all__` 导出对照；旧兼容路径变更时同步更新模块图 allowed-edge 表 |
 | 中 | Python 侧无 lint / type gate | 无 ruff / mypy / pyright 配置，CI 不运行 | 引入 ruff 与 mypy（或 pyright）检查 `python/`，加入 CI |
 | 中 | parity / system 环境缺失时不跳过 | 回退 `sys.executable` 后以失败收场，本地易误判为回归 | conftest 探测参考实现可导入性，缺失时 skip 并醒目提示；CI 用开关禁止 skip |
 | 中 | 无覆盖率度量 | 无 coverage 配置或上报 | 本地 `pytest-cov` 报告；新节点的覆盖率作为评审参考 |
