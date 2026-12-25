@@ -286,11 +286,13 @@ impl FormatFieldNode {
     /// 从 Python struct 模块的 endianity 和 format 字符构造节点。
     ///
     /// 返回 `None` 表示格式字符无效。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn from_chars(endianity: char, format: char) -> Option<Self> {
         PythonFormat::from_chars(endianity, format).map(Self::new)
     }
 
     /// 返回字节长度。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn length(&self) -> usize {
         self.length
     }

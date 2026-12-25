@@ -115,16 +115,19 @@ impl BitsIntegerNode {
     }
 
     /// 返回 bit 宽度。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn length(&self) -> usize {
         self.length
     }
 
     /// 是否为有符号整数。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn signed(&self) -> bool {
         self.signed
     }
 
     /// 是否做字节序反序。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn swapped(&self) -> bool {
         self.swapped
     }

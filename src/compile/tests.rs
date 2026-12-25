@@ -3982,16 +3982,27 @@ fn make_checksum_descriptor(
     checksumfield: Py<PyAny>,
     bytesfunc_name: &str,
 ) -> Py<PyAny> {
+    let hashfunc = py
+        .eval_bound("lambda data: data", None, None)
+        .expect("callable hashfunc")
+        .unbind();
+    make_checksum_descriptor_with_hashfunc(py, checksumfield, bytesfunc_name, hashfunc)
+}
+
+fn make_checksum_descriptor_with_hashfunc(
+    py: Python<'_>,
+    checksumfield: Py<PyAny>,
+    bytesfunc_name: &str,
+    hashfunc: Py<PyAny>,
+) -> Py<PyAny> {
     let globals = PyDict::new_bound(py);
     py.run_bound(
         concat!(
-            "class HashAlgo:\n",
-            "    name = 'CRC32'\n",
             "class ChecksumDescriptor:\n",
             "    __constructor_id__ = 'readonly.checksum'\n",
-            "    def __init__(self, checksumfield, bytesfunc_name):\n",
+            "    def __init__(self, checksumfield, bytesfunc_name, hashfunc):\n",
             "        self.checksumfield = checksumfield\n",
-            "        self.hashfunc = HashAlgo()\n",
+            "        self.hashfunc = hashfunc\n",
             "        self.start_expr = None\n",
             "        self.end_expr = None\n",
             "        self.bytesfunc_name = bytesfunc_name\n",
@@ -4002,7 +4013,9 @@ fn make_checksum_descriptor(
     )
     .expect("define ChecksumDescriptor");
     let cls = globals.get_item("ChecksumDescriptor").unwrap().unwrap();
-    cls.call1((checksumfield, bytesfunc_name)).unwrap().unbind()
+    cls.call1((checksumfield, bytesfunc_name, hashfunc))
+        .unwrap()
+        .unbind()
 }
 
 fn make_if_descriptor(
@@ -4851,5 +4864,142 @@ fn struct_ref_plan_is_independent_from_inner_schema() {
         assert!(!outer.plan().uses_expr);
         assert!(!outer.plan().needs_frame);
         assert!(outer.plan().claimed_sites.is_empty());
+    });
+}
+
+#[test]
+fn hash_algo_dispatch_uses_real_type_identity() {
+    with_py(|py| {
+        let cls = make_dummy_class(py, "HashAlgoIdentity");
+        let sys = py.import_bound("sys").expect("sys");
+        let modules = sys
+            .getattr("modules")
+            .expect("modules")
+            .downcast_into::<PyDict>()
+            .expect("modules dict");
+        let previous_package = modules.get_item("neoconstruct").expect("get package");
+        let previous_hash_module = modules
+            .get_item("neoconstruct._hashalgo")
+            .expect("get hash module");
+
+        // Prefer the real extension module when available; otherwise install a scoped fake
+        // and restore sys.modules at the end of this test.
+        let real_hash_module = py.import_bound("neoconstruct._hashalgo").ok();
+        let (hash_cls, using_fake) = match real_hash_module {
+            Some(module) => (module.getattr("HashAlgo").expect("real HashAlgo"), false),
+            None => {
+                let types = py.import_bound("types").expect("types");
+                let module_type = types.getattr("ModuleType").expect("ModuleType");
+                let hash_module = module_type
+                    .call1(("neoconstruct._hashalgo",))
+                    .expect("hash module");
+                let globals = PyDict::new_bound(py);
+                py.run_bound(
+                    concat!(
+                        "class HashAlgo:\n",
+                        "    def __init__(self, name):\n",
+                        "        self.name = name\n",
+                    ),
+                    Some(&globals),
+                    None,
+                )
+                .expect("define HashAlgo");
+                let hash_cls = globals.get_item("HashAlgo").unwrap().unwrap();
+                hash_module
+                    .setattr("HashAlgo", hash_cls.clone())
+                    .expect("set HashAlgo");
+                let package = match &previous_package {
+                    Some(package) => package.clone(),
+                    None => module_type
+                        .call1(("neoconstruct",))
+                        .expect("package module"),
+                };
+                modules
+                    .set_item("neoconstruct", package)
+                    .expect("set package");
+                modules
+                    .set_item("neoconstruct._hashalgo", hash_module)
+                    .expect("set hash module");
+                (hash_cls, true)
+            }
+        };
+
+        let body = || {
+            Py::new(py, BytesDescriptor::new(2.into_py(py)))
+                .unwrap()
+                .into_any()
+        };
+        let compile_with = |hashfunc: Py<PyAny>| {
+            let checksum = make_checksum_descriptor_with_hashfunc(py, body(), "body", hashfunc);
+            compile_schema(
+                py,
+                &cls,
+                vec!["body".to_string(), "crc".to_string()],
+                vec![body(), checksum],
+                None,
+                false,
+            )
+        };
+        let assert_rejected = |hashfunc: Py<PyAny>, label: &str| {
+            let err = compile_with(hashfunc).expect_err(label);
+            assert!(
+                format!("{}", err).contains("must be HashAlgo enum or callable"),
+                "{label}: {err}"
+            );
+        };
+
+        // Real HashAlgo member (or scoped fake instance) is accepted via type identity.
+        let good = if using_fake {
+            hash_cls.call1(("CRC32",)).expect("HashAlgo.CRC32")
+        } else {
+            hash_cls.getattr("CRC32").expect("HashAlgo.CRC32")
+        };
+        let schema = compile_with(good.unbind()).expect("real HashAlgo type accepted");
+        assert!(schema.plan().uses_expr && schema.plan().needs_frame);
+
+        // Same type name but a different class is rejected.
+        let lookalike = py
+            .eval_bound("type('HashAlgo', (), {'name': 'CRC32'})()", None, None)
+            .expect("lookalike")
+            .unbind();
+        assert_rejected(lookalike, "lookalike");
+        // The HashAlgo class object itself is a type (and callable) but not an instance.
+        assert_rejected(hash_cls.clone().unbind(), "class object");
+        assert_rejected("CRC32".into_py(py), "string");
+        assert_rejected(42i64.into_py(py), "int");
+        assert_rejected(py.None(), "None");
+
+        // Normal Python callable path is unchanged.
+        let callable = py
+            .eval_bound("lambda data: data", None, None)
+            .expect("callable")
+            .unbind();
+        compile_with(callable).expect("callable hashfunc accepted");
+        // Arbitrary user callable classes (Python classes are callable) stay on the
+        // PythonCallable path; only the real HashAlgo class object is rejected.
+        let user_callable_class = py
+            .eval_bound("type('UserHash', (), {})", None, None)
+            .expect("user callable class")
+            .unbind();
+        compile_with(user_callable_class).expect("callable class accepted");
+
+        if using_fake {
+            match previous_hash_module {
+                Some(module) => modules
+                    .set_item("neoconstruct._hashalgo", module)
+                    .expect("restore hash module"),
+                None => {
+                    let _ = modules.del_item("neoconstruct._hashalgo");
+                }
+            }
+            match previous_package {
+                Some(package) => modules
+                    .set_item("neoconstruct", package)
+                    .expect("restore package"),
+                None => {
+                    let _ = modules.del_item("neoconstruct");
+                }
+            }
+        }
     });
 }

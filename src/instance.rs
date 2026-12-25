@@ -117,6 +117,7 @@ pub fn create_class<'py>(cls: &Bound<'py, PyType>) -> PyResult<Bound<'py, PyAny>
 ///
 /// `PyObject_GenericSetAttr` 是 CPython 公开 C API（limited API 包含），等价
 /// `object.__setattr__`。调用前必须持有 GIL（由 `py: Python<'_>` 参数保证）。
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn force_setattr<N, V>(
     py: Python<'_>,
     obj: &Bound<'_, PyAny>,

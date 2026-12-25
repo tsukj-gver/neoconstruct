@@ -39,6 +39,7 @@ pub enum BytesLength {
 
 impl BytesLength {
     /// 如果是常量长度，返回 `Some(&n)`，否则 `None`。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn as_const(&self) -> Option<&usize> {
         match self {
             BytesLength::Const(n) => Some(n),
@@ -113,6 +114,7 @@ impl BytesNode {
     }
 
     /// 返回长度来源的引用。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn length(&self) -> &BytesLength {
         &self.length
     }

@@ -72,26 +72,6 @@ impl NamedTupleNode {
             field_names,
         }
     }
-
-    /// 返回内部子树根节点的引用。
-    pub fn inner(&self) -> &Node {
-        &self.inner
-    }
-
-    /// 返回 factory 引用。
-    pub fn factory(&self) -> &Py<PyType> {
-        &self.factory
-    }
-
-    /// 返回字段提取模式。
-    pub fn mode(&self) -> NamedTupleMode {
-        self.mode
-    }
-
-    /// 返回 field_names 切片。
-    pub fn field_names(&self) -> &[Py<PyString>] {
-        &self.field_names
-    }
 }
 
 impl NamedTupleNode {

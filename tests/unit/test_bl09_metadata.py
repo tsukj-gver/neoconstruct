@@ -124,3 +124,21 @@ def test_nested_sequence_expression_and_member_value_kinds():
     r = K.parse(b"\x01\x05\x07\x09\x03")
     assert r.s == [5, 7, 2, 9, 3]
     assert K(n=1, s=[9, 3]).build() == b"\x01\x05\x01\x09\x03"
+
+
+def test_checksum_callable_class_hashfunc_is_invoked():
+    class Crc32Hash:
+        def __new__(cls, data):
+            return zlib.crc32(data).to_bytes(4, "big")
+
+    @dataclass
+    class C(StructMixin):
+        body: bytes = field(Bytes(2))
+        crc: bytes = field(Checksum(Bytes(4), Crc32Hash, bytesfunc="body"))
+
+    body = b"ab"
+    crc = zlib.crc32(body)
+    data = body + crc.to_bytes(4, "big")
+    pkt = C.parse(data)
+    assert pkt.crc == crc.to_bytes(4, "big")
+    assert pkt.build() == data

@@ -69,15 +69,16 @@ fn init_default_tag_py(py: Python<'_>, default: &InitDefault) -> Py<PyAny> {
 ///
 /// 每个 schema 一份快照；`StructRef` 内层帧决策读取内层当前 schema 自己的 plan。
 #[derive(Debug, Clone)]
-pub struct PlanSummary {
+pub(crate) struct PlanSummary {
     /// 任一字段需要表达式槽位值。
-    pub uses_expr: bool,
+    pub(crate) uses_expr: bool,
     /// 任一字段需要 EnvFrame（表达式或按名/整体读取 context）。
-    pub needs_frame: bool,
+    pub(crate) needs_frame: bool,
     /// 编译期静态大小（仅无表达式结构计算）。
-    pub static_size: Option<usize>,
+    pub(crate) static_size: Option<usize>,
     /// 按字段索引拼接的认领站点（含 Static/StaticBool），顺序与 builder 认领顺序一致。
-    pub claimed_sites: std::sync::Arc<[crate::compile::sites::ClaimedSite]>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) claimed_sites: std::sync::Arc<[crate::compile::sites::ClaimedSite]>,
 }
 
 /// 编译产物：一棵不可变的执行树，关联到用户类。
@@ -128,7 +129,7 @@ impl CompiledSchema {
     ///   类引用在函数返回时释放；节点内部只保存弱引用）。
     /// - `init_defaults`：每字段的实例化默认值三态（编译期推导）
     /// - `plan`：编译期计划摘要
-    pub fn new(
+    pub(crate) fn new(
         root: Node,
         _cls: Py<PyType>,
         init_defaults: Vec<InitDefault>,
@@ -145,12 +146,13 @@ impl CompiledSchema {
     ///
     /// StructRefNode 在 parse/build 时通过此方法获取对方的执行树根，
     /// 递归遍历以处理嵌套结构。
-    pub fn root(&self) -> &Node {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn root(&self) -> &Node {
         &self.root
     }
 
     /// 编译期计划摘要（唯一读取口）。
-    pub fn plan(&self) -> &PlanSummary {
+    pub(crate) fn plan(&self) -> &PlanSummary {
         &self.plan
     }
 
@@ -159,7 +161,7 @@ impl CompiledSchema {
     ///
     /// `Arc` 只在 Rust 侧共享：强引用存在期间节点树（含其 owning Py 引用）存活，
     /// 不改变 GC 可见性——`CompiledSchema::__traverse__` 仍访问同一棵树。
-    pub fn root_arc(&self) -> std::sync::Arc<Node> {
+    pub(crate) fn root_arc(&self) -> std::sync::Arc<Node> {
         std::sync::Arc::clone(&self.root)
     }
 }

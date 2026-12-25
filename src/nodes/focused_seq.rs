@@ -58,13 +58,9 @@ impl FocusedSeqField {
     }
 
     /// 返回字段名引用（None 表示匿名字段）。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn name(&self) -> Option<&FieldName> {
         self.name.as_ref()
-    }
-
-    /// 返回子节点引用。
-    pub fn node(&self) -> &Node {
-        &self.node
     }
 }
 
@@ -137,11 +133,13 @@ impl FocusedSeqNode {
     }
 
     /// 返回字段列表切片。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn fields(&self) -> &[FocusedSeqField] {
         &self.fields
     }
 
     /// 返回聚焦字段索引。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn focus_idx(&self) -> usize {
         self.focus_idx
     }

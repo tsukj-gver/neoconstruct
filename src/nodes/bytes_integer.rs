@@ -77,21 +77,6 @@ impl BytesIntegerNode {
             swapped,
         }
     }
-
-    /// 返回字节长度。
-    pub fn length(&self) -> usize {
-        self.length
-    }
-
-    /// 是否有符号。
-    pub fn signed(&self) -> bool {
-        self.signed
-    }
-
-    /// 是否小端。
-    pub fn swapped(&self) -> bool {
-        self.swapped
-    }
 }
 
 impl BytesIntegerNode {

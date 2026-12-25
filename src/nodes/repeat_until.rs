@@ -186,32 +186,20 @@ impl RepeatUntilNode {
         }
     }
 
-    /// 返回 inner 子树引用。
-    pub fn inner(&self) -> &crate::nodes::Node {
-        &self.inner
-    }
-
     /// 返回终止表达式引用。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn terminator(&self) -> &ExprProgram {
         &self.terminator
     }
 
     /// 返回 Element 字段索引。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn element_field_idx(&self) -> usize {
         self.element_field_idx
     }
 
-    /// 返回 Element 字段名（interned PyString）引用。
-    pub fn element_field_name(&self) -> &Py<PyString> {
-        &self.element_field_name
-    }
-
-    /// 返回 Index 字段索引列表引用。
-    pub fn index_field_indices(&self) -> &[usize] {
-        &self.index_field_indices
-    }
-
     /// 是否丢弃解析结果。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn discard(&self) -> bool {
         self.discard
     }

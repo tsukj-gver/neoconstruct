@@ -909,7 +909,6 @@ mod tests {
             let table = std::sync::Arc::new(LocalTable {
                 entries: vec![LocalEntry {
                     name: PyString::new_bound(py, "x").unbind(),
-                    ty: T::Int,
                 }]
                 .into(),
             });
@@ -1147,7 +1146,6 @@ mod tests {
             let table = std::sync::Arc::new(LocalTable {
                 entries: vec![LocalEntry {
                     name: PyString::new_bound(py, "x").unbind(),
-                    ty: T::Int,
                 }]
                 .into(),
             });
@@ -1381,11 +1379,7 @@ mod tests {
             let key = PyString::new_bound(py, "a").unbind();
             let x_name = PyString::new_bound(py, "x").unbind();
             let one_entry = LocalTable {
-                entries: vec![LocalEntry {
-                    name: x_name,
-                    ty: T::Int,
-                }]
-                .into(),
+                entries: vec![LocalEntry { name: x_name }].into(),
             };
             let mut scope = ctx.push_locals(py).unwrap();
 

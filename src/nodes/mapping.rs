@@ -51,21 +51,6 @@ impl MappingNode {
             encmapping,
         }
     }
-
-    /// 返回内部子树根节点的引用。
-    pub fn inner(&self) -> &Node {
-        &self.inner
-    }
-
-    /// 返回解码映射 dict 引用。
-    pub fn decmapping(&self) -> &Py<PyDict> {
-        &self.decmapping
-    }
-
-    /// 返回编码映射 dict 引用。
-    pub fn encmapping(&self) -> &Py<PyDict> {
-        &self.encmapping
-    }
 }
 
 impl MappingNode {

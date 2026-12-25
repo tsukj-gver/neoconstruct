@@ -487,6 +487,7 @@ impl StructNode {
     }
 
     /// 返回字段数量。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn len(&self) -> usize {
         self.fields.len()
     }
@@ -494,11 +495,13 @@ impl StructNode {
     /// 是否为空结构体（无字段）。
     ///
     /// 空结构体合法：parse(b'') → {}，build({}) → b''。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_empty(&self) -> bool {
         self.fields.is_empty()
     }
 
     /// 返回字段列表的只读切片。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn fields(&self) -> &[StructField] {
         &self.fields
     }
@@ -1055,7 +1058,6 @@ mod tests {
             let table: std::sync::Arc<LocalTable> = std::sync::Arc::new(LocalTable {
                 entries: vec![LocalEntry {
                     name: pyo3::types::PyString::new_bound(py, "n").unbind(),
-                    ty: crate::constructors::spec::ExprTypeRef::Any,
                 }]
                 .into(),
             });
@@ -1108,7 +1110,6 @@ mod tests {
             let table: std::sync::Arc<LocalTable> = std::sync::Arc::new(LocalTable {
                 entries: vec![LocalEntry {
                     name: pyo3::types::PyString::new_bound(py, "n").unbind(),
-                    ty: crate::constructors::spec::ExprTypeRef::Any,
                 }]
                 .into(),
             });

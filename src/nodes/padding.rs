@@ -76,11 +76,13 @@ impl PaddingNode {
     }
 
     /// 返回填充字节数。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn length(&self) -> usize {
         self.length
     }
 
     /// 返回填充字节模式。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn pattern(&self) -> u8 {
         self.pattern
     }

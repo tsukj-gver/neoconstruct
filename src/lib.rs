@@ -5,20 +5,26 @@
 //! 编译后由 maturin 安装为 `neoconstruct._neoconstruct_core` 扩展模块，
 //! Python 侧通过 `from ._neoconstruct_core import *` 导入。
 
-pub mod call_user;
-pub mod compile;
-pub mod constructors;
-pub mod context;
-pub mod descriptors;
-pub mod error;
-pub mod expr;
-pub mod instance;
+pub(crate) mod call_user;
+pub(crate) mod compile;
+pub(crate) mod constructors;
+pub(crate) mod context;
+pub(crate) mod descriptors;
+pub(crate) mod error;
+pub(crate) mod expr;
+pub(crate) mod instance;
 pub(crate) mod lifecycle;
-pub mod nodes;
-pub mod path;
-pub mod schema;
-pub mod stream;
-pub mod value_gate;
+pub(crate) mod nodes;
+pub(crate) mod path;
+pub(crate) mod schema;
+pub(crate) mod stream;
+pub(crate) mod value_gate;
+
+// tests/rust/bench_context_ops.rs 所需的两个最小 Rust 重导出；Rust API 非公开 ABI。
+#[doc(hidden)]
+pub use context::Context;
+#[doc(hidden)]
+pub use error::ConstructError;
 
 use descriptors::{
     BytesDescriptor, BytesIntegerDescriptor, FormatFieldDescriptor, GreedyBytesDescriptor,
@@ -26,12 +32,6 @@ use descriptors::{
 use nodes::format_field::PythonFormat;
 use pyo3::prelude::*;
 use schema::CompiledSchema;
-
-// 表达式系统核心类型，re-export 供 crate 内其他模块直接使用。
-pub use expr::{eval_expr_any, eval_expr_bool, eval_expr_int, ExprOp, ExprProgram};
-// L7 用户回调边界与错误分类学（DEC-06/09）：节点经此调用用户代码、按类别决策容错。
-pub use call_user::{call_user_with, CallSite, ErrorCategory};
-pub use value_gate::NormalizeKind;
 
 /// 返回 neoconstruct Rust 内核的版本号字符串。
 ///

@@ -42,6 +42,7 @@ impl GreedyStringNode {
     }
 
     /// 返回编码。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn encoding(&self) -> Encoding {
         self.encoding
     }

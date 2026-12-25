@@ -85,11 +85,13 @@ impl BitPaddingNode {
     }
 
     /// 返回填充 bit 数。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn length(&self) -> usize {
         self.length
     }
 
     /// 返回填充 bit 值（0 或 1）。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn pattern_bit(&self) -> u8 {
         self.pattern_bit
     }

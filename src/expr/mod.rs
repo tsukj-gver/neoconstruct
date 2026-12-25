@@ -233,6 +233,7 @@ impl ExprProgram {
     /// 空表达式程序（常用于无表达式的兼容路径）。
     ///
     /// [`eval_expr_int`] 在空程序上返回错误（无值可求）。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn empty() -> Self {
         Self {
             ops: Vec::new(),
@@ -2047,7 +2048,6 @@ mod bl08_op_table_tests {
             let table = crate::compile::sites::LocalTable {
                 entries: vec![crate::compile::sites::LocalEntry {
                     name: pyo3::types::PyString::new_bound(py, "x").unbind(),
-                    ty: crate::constructors::spec::ExprTypeRef::Any,
                 }]
                 .into(),
             };

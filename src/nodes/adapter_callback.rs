@@ -79,16 +79,19 @@ impl AdapterCallbackNode {
     }
 
     /// 返回内部 subcon 节点的引用。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn subcon(&self) -> &Node {
         &self.subcon
     }
 
     /// 返回 `_decode` 方法引用。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn decode(&self) -> &Py<PyAny> {
         &self.decode
     }
 
     /// 返回 `_encode` 方法引用。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn encode(&self) -> &Py<PyAny> {
         &self.encode
     }

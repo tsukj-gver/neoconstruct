@@ -25,7 +25,6 @@
 use crate::context::Context;
 use crate::error::invariant;
 use crate::error::ConstructError;
-use crate::expr::{eval_expr_int, ExprProgram};
 use crate::nodes::struct_node::FieldName;
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
@@ -50,8 +49,6 @@ pub enum ParseFrom {
         /// 解析后的 subcon index。
         resolved_index: usize,
     },
-    /// 表达式，运行期求值得 index（neoconstruct 扩展，替代 context lambda）。
-    Expr(ExprProgram),
 }
 
 /// Union 子构造器（name 可选 + node）。
@@ -101,23 +98,13 @@ impl UnionNode {
             needs_frame,
         }
     }
-
-    /// 返回 subcons 切片。
-    pub fn subcons(&self) -> &[UnionSubcon] {
-        &self.subcons
-    }
-
-    /// 返回 parsefrom 引用。
-    pub fn parsefrom(&self) -> &ParseFrom {
-        &self.parsefrom
-    }
 }
 
 impl ParseFrom {
     /// GC traverse：Name 变体持有 name PyString（owning）；其余策略无 Py 引用。
     pub(crate) fn visit_py(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
         match self {
-            ParseFrom::None | ParseFrom::Index(_) | ParseFrom::Expr(_) => Ok(()),
+            ParseFrom::None | ParseFrom::Index(_) => Ok(()),
             ParseFrom::Name {
                 name,
                 resolved_index: _,
@@ -199,10 +186,6 @@ impl Construct for UnionNode {
             ParseFrom::None => None,
             ParseFrom::Index(i) => Some(*i),
             ParseFrom::Name { resolved_index, .. } => Some(*resolved_index),
-            ParseFrom::Expr(prog) => {
-                let v = eval_expr_int(prog, &child_ctx, py)?;
-                Some(v as usize)
-            }
         };
         if let Some(idx) = target_index {
             let forward = forwards.get(idx).ok_or_else(|| ConstructError::Union {

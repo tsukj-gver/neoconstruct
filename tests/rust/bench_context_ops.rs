@@ -21,8 +21,7 @@
 
 #![allow(clippy::needless_range_loop)]
 
-use neoconstruct_core::context::Context;
-use neoconstruct_core::error::ConstructError;
+use neoconstruct_core::{ConstructError, Context};
 use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::types::PyString;

@@ -8,13 +8,13 @@
 // clippy 对带文档注释/多行初始化的 thread_local! 宏误报 missing_const_for_thread_local（初始化器已是 const）。
 #![allow(clippy::missing_const_for_thread_local)]
 
-pub mod family_c1;
-pub mod family_c2;
-pub mod family_c3;
-pub mod family_c4;
-pub mod pilot;
-pub mod registry;
-pub mod spec;
+pub(crate) mod family_c1;
+pub(crate) mod family_c2;
+pub(crate) mod family_c3;
+pub(crate) mod family_c4;
+pub(crate) mod pilot;
+pub(crate) mod registry;
+pub(crate) mod spec;
 
 use crate::error::ConstructError;
 use pyo3::prelude::*;
@@ -25,17 +25,16 @@ use crate::compile::sites::ClaimedSite;
 use crate::nodes::struct_node::ValueKind;
 use crate::nodes::Node;
 
-pub use registry::BuilderFn;
-pub use registry::ConstructorEntry;
-pub use registry::{all, all_with, init_check, lookup, lookup_with, RegistryOverlay};
-pub use spec::{
-    ChildShape, ChildSlotSpec, ConstructorId, ConstructorSpec, ExprSiteSpec, ExprTypeRef, Family,
-    LoopSlot, ParamKind, ParamSpec,
-};
+#[cfg(test)]
+pub(crate) use registry::ConstructorEntry;
+pub(crate) use registry::{all, init_check, lookup, lookup_with, RegistryOverlay};
+pub(crate) use spec::{ConstructorId, ConstructorSpec, ParamKind};
+#[cfg(test)]
+pub(crate) use spec::{Family, ParamSpec};
 
 /// 节点元数据：值策略 + 本节点自身的表达式/帧需求 + 直接认领站点 + 子节点聚合标志。
 #[derive(Debug)]
-pub struct NodeMeta {
+pub(crate) struct NodeMeta {
     pub value: ValueKind,
     /// 本节点自身运行期需要 owned 槽位值（Computed/Rebuild/Default/Check/Checksum、
     /// Probe(into)）。
@@ -90,7 +89,7 @@ impl NodeMeta {
 
 /// 一个 builder 的直接认领帧与子节点标志聚合；builder 入口 push、返回时 pop 写入 `NodeMeta`。
 #[derive(Debug, Default)]
-pub struct BuilderFrame {
+pub(crate) struct BuilderFrame {
     pub sites: Vec<ClaimedSite>,
     pub child_uses_expr: bool,
     pub child_needs_frame: bool,
@@ -98,18 +97,18 @@ pub struct BuilderFrame {
 
 /// builder 产出：节点 + 元数据。
 #[derive(Debug)]
-pub struct BuiltNode {
+pub(crate) struct BuiltNode {
     pub node: Node,
     pub meta: NodeMeta,
 }
 
 /// 子槽位递归编译回调：沿用当前字段的 field_index 与 field_names；`bitwise` 由
 /// builder 显式给出（位域包装器传 `c.bitwise`，Array 保持 `false`）。
-pub type CompileChildFn =
+pub(crate) type CompileChildFn =
     for<'b> fn(&mut Compiler<'_>, &'b Bound<'b, PyAny>, bool) -> Result<BuiltNode, ConstructError>;
 
 // 测试专用注册表 overlay 的编译期接线（AC-DESC-11）：`with_overlay` 作用域内，所有
-// `lookup_with` / `Compiler.overlay` 看见该 overlay；生产路径恒 `None`（无 mutable registry）。
+// `lookup_with` / `current_overlay()` 看见该 overlay；生产路径恒 `None`（无 mutable registry）。
 // 用 thread_local 而非给 ~60 个递归调用点透传新参数；只在编译期读取。
 thread_local! {
     static COMPILE_OVERLAY: std::cell::RefCell<Option<&'static RegistryOverlay>> =
@@ -117,7 +116,8 @@ thread_local! {
 }
 
 /// 在 overlay 作用域内运行 `f`（测试钩子；overlay 须 `'static`，测试用 `Box::leak`）。
-pub fn with_overlay<R>(overlay: &'static RegistryOverlay, f: impl FnOnce() -> R) -> R {
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn with_overlay<R>(overlay: &'static RegistryOverlay, f: impl FnOnce() -> R) -> R {
     COMPILE_OVERLAY.with(|o| *o.borrow_mut() = Some(overlay));
     let r = f();
     COMPILE_OVERLAY.with(|o| *o.borrow_mut() = None);
@@ -125,15 +125,14 @@ pub fn with_overlay<R>(overlay: &'static RegistryOverlay, f: impl FnOnce() -> R)
 }
 
 /// 当前编译作用域的 overlay（生产恒 `None`）。
-pub fn current_overlay() -> Option<&'static RegistryOverlay> {
+pub(crate) fn current_overlay() -> Option<&'static RegistryOverlay> {
     COMPILE_OVERLAY.with(|o| *o.borrow())
 }
 
 /// 编译器上下文：一次字段编译的输入（GIL、字段索引、字段名、bit 域）。
 /// `overlay`：当前编译作用域的测试 overlay（见 [`current_overlay`]；生产 `None`）。
-pub struct Compiler<'a> {
+pub(crate) struct Compiler<'a> {
     pub py: Python<'a>,
-    pub overlay: Option<&'a RegistryOverlay>,
     pub field_index: usize,
     pub field_names: &'a [String],
     pub bitwise: bool,
@@ -143,17 +142,13 @@ pub struct Compiler<'a> {
 }
 
 /// builder 输入：描述符对象引用（按 spec 的 params/children 读取属性）。
-pub struct DescriptorInput<'a, 'b> {
+pub(crate) struct DescriptorInput<'a, 'b> {
     pub desc: &'b Bound<'a, PyAny>,
-}
-
-/// `ValueKind` 变体的无载荷分类视图（仅供元数据汇总/覆盖测试分组；不是独立声明）。
-pub fn value_policy_name(kind: &ValueKind) -> &'static str {
-    kind.policy().as_str()
 }
 
 impl ValueKind {
     /// 无载荷分类视图。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn policy(&self) -> ValuePolicy {
         match self {
             ValueKind::Instance { .. } => ValuePolicy::Instance,
@@ -172,7 +167,8 @@ impl ValueKind {
 
 /// `ValueKind` 变体的分类视图枚举（覆盖测试按变体分组用）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ValuePolicy {
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) enum ValuePolicy {
     Instance,
     Const,
     Default,
@@ -185,22 +181,7 @@ pub enum ValuePolicy {
     Index,
 }
 
-impl ValuePolicy {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            ValuePolicy::Instance => "instance",
-            ValuePolicy::Const => "const",
-            ValuePolicy::Default => "default",
-            ValuePolicy::Rebuild => "rebuild",
-            ValuePolicy::Computed => "computed",
-            ValuePolicy::Tell => "tell",
-            ValuePolicy::Void => "void",
-            ValuePolicy::Control => "control",
-            ValuePolicy::Conditional => "conditional",
-            ValuePolicy::Index => "index",
-        }
-    }
-}
+impl ValuePolicy {}
 
 /// 内部：按 ID 返回派生视图字典（`SpecView` 的固定 schema 形状；不进 `__all__`）。
 ///

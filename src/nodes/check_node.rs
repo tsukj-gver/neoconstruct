@@ -46,6 +46,7 @@ impl CheckNode {
     }
 
     /// 返回断言表达式的引用。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn func(&self) -> &ExprProgram {
         &self.func
     }

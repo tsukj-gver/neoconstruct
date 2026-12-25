@@ -26,7 +26,6 @@ pub mod padded_string;
 pub mod pascal_string;
 
 pub use c_string::CStringNode;
-pub use encoding::Encoding;
 pub use greedy_string::GreedyStringNode;
 pub use null_stripped::NullStrippedNode;
 pub use null_terminated::NullTerminatedNode;

@@ -70,6 +70,7 @@ impl RawCopyNode {
     }
 
     /// 返回内部子树根节点的引用。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn inner(&self) -> &Node {
         &self.inner
     }

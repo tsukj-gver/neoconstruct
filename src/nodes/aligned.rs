@@ -72,12 +72,8 @@ impl AlignedNode {
         &self.inner
     }
 
-    /// 返回对齐模数表达式的引用。
-    pub fn modulus(&self) -> &ExprProgram {
-        &self.modulus
-    }
-
     /// 返回填充字节模式。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn pattern(&self) -> u8 {
         self.pattern
     }

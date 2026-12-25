@@ -154,16 +154,6 @@ impl HexNode {
             fmtstr,
         }
     }
-
-    /// 返回内部子树根节点的引用。
-    pub fn inner(&self) -> &Node {
-        &self.inner
-    }
-
-    /// 返回编译期 intern 的 fmtstr 引用。
-    pub fn fmtstr(&self) -> Option<&Py<PyString>> {
-        self.fmtstr.as_ref()
-    }
 }
 
 impl HexDisplayClasses {

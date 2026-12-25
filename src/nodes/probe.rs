@@ -77,17 +77,13 @@ impl ProbeNode {
         self
     }
 
-    /// 返回宿主字段名（None 表示打印裸 path）。
-    pub fn path_label(&self) -> Option<&str> {
-        self.path_label.as_deref()
-    }
-
     /// 返回 into 字段名的引用（None 表示打印整个 context）。
-    pub fn into_field(&self) -> Option<&crate::expr::ResolvedRef> {
+    pub fn field_ref(&self) -> Option<&crate::expr::ResolvedRef> {
         self.into.as_ref()
     }
 
     /// 返回 lookahead 字节数。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn lookahead(&self) -> Option<usize> {
         self.lookahead
     }
@@ -278,7 +274,7 @@ mod tests {
         with_py(|_py| {
             let fname = crate::expr::ResolvedRef::Frame(0);
             let node = ProbeNode::new(Some(fname), Some(4));
-            assert!(node.into_field().is_some());
+            assert!(node.field_ref().is_some());
             assert_eq!(node.lookahead(), Some(4));
         });
     }
@@ -286,7 +282,7 @@ mod tests {
     #[test]
     fn new_with_none_into_and_lookahead() {
         let node = ProbeNode::new(None, None);
-        assert!(node.into_field().is_none());
+        assert!(node.field_ref().is_none());
         assert!(node.lookahead().is_none());
     }
 

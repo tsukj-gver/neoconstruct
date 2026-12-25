@@ -1,9 +1,9 @@
-# 层/职责：L3 参数词汇 —— 内置哈希算法 enum（编译器按类型名识别为内置 hashfunc）。
+# 层/职责：L3 参数词汇 —— 内置哈希算法 enum（编译器按真实类型身份识别为内置 hashfunc）。
 """HashAlgo Python enum。
 
-neoconstruct 扩展的内置哈希算法 enum。Rust 端在 compile.rs 通过
-``type(hashfunc).__name__ == "HashAlgo"`` 识别，按 ``.name`` 取算法名编译为
-``BuiltinHash`` 变体（零拷贝，无 Python 回调）。
+neoconstruct 扩展的内置哈希算法 enum。Rust 端通过
+``neoconstruct._hashalgo.HashAlgo`` 的真实类型身份识别，按 ``.name`` 取算法名
+编译为 ``BuiltinHash`` 变体（零拷贝，无 Python 回调）。
 
 与 Python ``hashlib`` / ``zlib`` 的等价关系：
 

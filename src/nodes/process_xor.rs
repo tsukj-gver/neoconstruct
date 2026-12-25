@@ -66,11 +66,6 @@ impl ProcessXorNode {
     pub fn inner(&self) -> &Node {
         &self.inner
     }
-
-    /// 返回 pad 引用。
-    pub fn pad(&self) -> &XorPad {
-        &self.pad
-    }
 }
 
 impl ProcessXorNode {

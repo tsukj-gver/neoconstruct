@@ -121,6 +121,7 @@ pub fn build_format_field(
     // 未知描述符错误。
     let fmt = input
         .desc
+        // boundary-allow(R-d): pyclass 字段读取（ID 分派已保证类型；非类型分派）。
         .extract::<Py<crate::descriptors::FormatFieldDescriptor>>()
         .map_err(|e| ConstructError::Compilation {
             message: format!("未知的字段描述符类型: {}", e),

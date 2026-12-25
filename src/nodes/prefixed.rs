@@ -79,6 +79,7 @@ impl PrefixedNode {
     }
 
     /// 返回 lengthfield 子树引用。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn lengthfield(&self) -> &Node {
         &self.lengthfield
     }
@@ -89,6 +90,7 @@ impl PrefixedNode {
     }
 
     /// 返回 includelength 标志。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn includelength(&self) -> bool {
         self.includelength
     }

@@ -110,17 +110,14 @@ impl SwitchCase {
         })
     }
 
-    /// 返回 Python 侧 key 引用。
-    pub fn key_py(&self) -> &Py<PyAny> {
-        &self.key_py
-    }
-
     /// 返回 i64 快速匹配值（若 key 是精确 int）。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn key_int(&self) -> Option<i64> {
         self.key_int
     }
 
     /// 是否为非精确键（比较经 L7 用户 `__eq__`）。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn needs_user_eq(&self) -> bool {
         self.needs_user_eq
     }
@@ -183,6 +180,7 @@ impl SwitchNode {
     }
 
     /// 返回 keyfunc 分类引用。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn key(&self) -> &SwitchKey {
         &self.key
     }

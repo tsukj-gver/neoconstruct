@@ -45,16 +45,6 @@ impl OneOfNode {
             valids,
         }
     }
-
-    /// 返回内部子树根节点的引用。
-    pub fn inner(&self) -> &Node {
-        &self.inner
-    }
-
-    /// 返回合法值集合引用。
-    pub fn valids(&self) -> &Py<PyFrozenSet> {
-        &self.valids
-    }
 }
 
 impl OneOfNode {
@@ -143,16 +133,6 @@ impl NoneOfNode {
             inner: Box::new(inner),
             invalids,
         }
-    }
-
-    /// 返回内部子树根节点的引用。
-    pub fn inner(&self) -> &Node {
-        &self.inner
-    }
-
-    /// 返回非法值集合引用。
-    pub fn invalids(&self) -> &Py<PyFrozenSet> {
-        &self.invalids
     }
 }
 

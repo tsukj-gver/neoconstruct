@@ -72,11 +72,13 @@ impl SeekNode {
     }
 
     /// 返回定位目标的引用。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn at(&self) -> &SeekOffset {
         &self.at
     }
 
     /// 返回 whence（Copy）。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn whence(&self) -> Whence {
         self.whence
     }

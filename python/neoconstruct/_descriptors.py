@@ -2968,7 +2968,7 @@ def HexDump(subcon):
 # - hashfunc：``HashAlgo`` enum（零拷贝）或 Python callable（兼容）
 # - bytes_source：start/end 表达式（StreamRange）或 bytesfunc_name 字段引用（ContextBytes）
 #
-# compile.rs 通过 ``type(hashfunc).__name__ == "HashAlgo"`` 识别 enum 类型，
+# compile.rs 通过 ``neoconstruct._hashalgo.HashAlgo`` 的真实类型身份识别 enum，
 # 按 ``.name`` 取算法名编译为 ``BuiltinHash`` 变体。
 # ---------------------------------------------------------------------------
 

@@ -42,10 +42,13 @@ pub enum PathSegment {
     /// 根路径段（无 String payload，零分配）。
     ///
     /// 由 [`Path::new`] 预置，Display 输出为 `"root"`。
+    #[cfg_attr(not(test), allow(dead_code))]
     Root,
     /// 结构体字段名（如 `"address"`）。
+    #[cfg_attr(not(test), allow(dead_code))]
     Field(String),
     /// 数组索引（如 `[2]`）。Array 节点使用。
+    #[cfg_attr(not(test), allow(dead_code))]
     Index(usize),
 }
 
@@ -75,6 +78,7 @@ pub enum Path {
     /// 内部 `Vec` 的首元素在从 `Root` 转换时被预置为 [`PathSegment::Root`]，
     /// 后续 push 追加到末尾。`pop` 到仅剩 Root 段时不自动转回 `Root` 变体
     /// （功能等价，避免多余的状态转换开销）。
+    #[cfg_attr(not(test), allow(dead_code))]
     Segments(Vec<PathSegment>),
 }
 
@@ -93,6 +97,7 @@ impl Path {
     ///
     /// `Root` 变体转换为 `Segments(vec![Root, Field(name)])`；
     /// `Segments` 变体直接 push。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn push_field(&mut self, name: &str) {
         match self {
             Path::Root => {
@@ -111,6 +116,7 @@ impl Path {
     ///
     /// `Root` 变体转换为 `Segments(vec![Root, Index(i)])`；
     /// `Segments` 变体直接 push。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn push_index(&mut self, i: usize) {
         match self {
             Path::Root => {
@@ -126,6 +132,7 @@ impl Path {
     ///
     /// 弹出根 segment 不会发生（调用方负责成对 push/pop），但即使发生也不 panic（静默返回）：
     /// `Root` 变体的 pop 转换为空的 `Segments(Vec::new())`（零分配）。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn pop(&mut self) {
         match self {
             Path::Root => {
@@ -141,6 +148,7 @@ impl Path {
     /// 返回当前路径段数（含根 `(root)`）。
     ///
     /// `Root` 变体返回 1；`Segments` 返回内部 Vec 长度。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn len(&self) -> usize {
         match self {
             Path::Root => 1,
@@ -151,6 +159,7 @@ impl Path {
     /// 路径是否为空（不含任何 segment）。
     ///
     /// `Root` 变体始终非空（含 1 个 Root 段）。`Segments` 返回内部 Vec 的 is_empty。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_empty(&self) -> bool {
         match self {
             Path::Root => false,

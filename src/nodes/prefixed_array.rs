@@ -84,11 +84,13 @@ impl PrefixedArrayNode {
     }
 
     /// 返回 countfield 子树引用。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn countfield(&self) -> &crate::nodes::Node {
         &self.countfield
     }
 
     /// 返回 inner 子树引用。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn inner(&self) -> &crate::nodes::Node {
         &self.inner
     }

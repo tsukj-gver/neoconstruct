@@ -15,8 +15,8 @@
 //! 1. Rust pyclass 描述符（pyo3 `extract` 向下转型）：`FormatFieldDescriptor`、
 //!    `BytesDescriptor`、`GreedyBytesDescriptor`、`BytesIntegerDescriptor`
 //! 2. StructMixin 子类（类型上有 `_construct_compiled`）→ [`Node::StructRef`]
-//! 3. 其余纯 Python 描述符：按 `type(desc).__name__` 分派到对应 `build_*_node`
-//!    （定义在 `_descriptors.py` / `_conditional.py` / `_mixin.py`）
+//! 3. 其余纯 Python 描述符：按类型上的 `__constructor_id__`（MRO）查构造器注册表，
+//!    分派到对应 builder（描述符定义在 `_descriptors.py` / `_conditional.py` / `_mixin.py`）
 //! 4. 类名未命中时的兜底：Adapter 形态（类型命名空间同时定义可调用
 //!    `_decode`/`_encode`）→ [`Node::AdapterCallback`]
 //! 5. 全部失败 → `ConstructError::Compilation`
@@ -85,11 +85,11 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PyString, PyTuple, PyType};
 
 /// 单个字段的编译期摘要（`PlanSummary` 的聚合来源）。
-pub struct FieldSummary {
-    pub uses_expr: bool,
-    pub needs_frame: bool,
-    pub claimed_sites: Vec<crate::compile::sites::ClaimedSite>,
-    pub value: ValueKind,
+pub(crate) struct FieldSummary {
+    pub(crate) uses_expr: bool,
+    pub(crate) needs_frame: bool,
+    pub(crate) claimed_sites: Vec<crate::compile::sites::ClaimedSite>,
+    pub(crate) value: ValueKind,
 }
 
 /// 编译 Schema 为执行树（一次 FFI 穿越）。
@@ -131,7 +131,8 @@ pub struct FieldSummary {
 ///   未知 mode 字符串、描述符类型未知、`cls` 不是类型、或类定义了 `__slots__`。
 ///
 /// Rust 侧入口（cargo 单测/内部调用）：等价于 `compile_schema_py(.., site_programs=None)`。
-pub fn compile_schema(
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn compile_schema(
     py: Python<'_>,
     cls: &Bound<'_, PyType>,
     field_names: Vec<String>,
@@ -586,7 +587,6 @@ fn build_node_by_constructor_id(
     };
     let mut compiler = crate::constructors::Compiler {
         py,
-        overlay,
         field_index,
         field_names,
         bitwise,
@@ -1210,6 +1210,24 @@ pub(crate) fn is_field_ref_like(obj: &Bound<'_, PyAny>) -> bool {
     };
     let ty = obj.get_type();
     ty.is(pair.0.bind(py)) || ty.is(pair.1.bind(py))
+}
+
+/// `hashfunc` 是否为真实 `neoconstruct._hashalgo.HashAlgo` 实例（类型身份，不按名称）。
+fn hash_algo_type(py: Python<'_>) -> Option<Py<PyType>> {
+    let module = py.import_bound("neoconstruct._hashalgo").ok()?;
+    module
+        .getattr("HashAlgo")
+        .ok()?
+        .extract::<Py<PyType>>()
+        .ok()
+}
+
+fn is_hash_algo_instance(obj: &Bound<'_, PyAny>) -> bool {
+    let py = obj.py();
+    let Some(cls) = hash_algo_type(py) else {
+        return false;
+    };
+    obj.is_instance(cls.bind(py)).unwrap_or(false)
 }
 
 /// 字段键程序 → `IntExpr`（Int/Bool 字段）或 `Object`（Bytes/Object 字段：单 `GetInt(idx)`
@@ -2183,7 +2201,7 @@ pub(crate) fn build_hexdump_node(
 /// - bytesfunc / start_expr / end_expr：bytes_source 配置
 ///
 /// 编译期分类：
-/// - hashfunc.type() == "neoconstruct._hashalgo.HashAlgo" → BuiltinHash（按 .name 取值）
+/// - 真实 `neoconstruct._hashalgo.HashAlgo` 实例 → BuiltinHash（按 .name 取值）
 /// - hashfunc.is_callable() → PythonCallable
 /// - 否则 CompilationError
 pub(crate) fn build_checksum_node(
@@ -2213,66 +2231,76 @@ pub(crate) fn build_checksum_node(
             ),
         })?;
 
-    let hashfunc: HashFunc = if hashfunc_obj.is_callable() {
+    let hash_algo_cls = hash_algo_type(py);
+    let hashfunc: HashFunc = if hash_algo_cls
+        .as_ref()
+        .is_some_and(|cls| hashfunc_obj.is(cls))
+    {
+        // HashAlgo 类对象本身不是实例（即使 callable）——只拒绝这一真实类型，
+        // 其它用户可调用类对象仍走 PythonCallable 路径。
+        let type_str = hashfunc_obj
+            .get_type()
+            .name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| "<unknown>".to_string());
+        return Err(ConstructError::Compilation {
+            message: format!(
+                "ChecksumDescriptor.hashfunc must be HashAlgo enum or callable, got type '{}' (field index {})",
+                type_str, field_index
+            ),
+        });
+    } else if hashfunc_obj.is_callable() {
         // Python callable 路径
         HashFunc::PythonCallable(hashfunc_obj.unbind())
-    } else {
-        // 检查是否是 HashAlgo enum 实例
-        let type_name =
-            hashfunc_obj
-                .get_type()
-                .name()
-                .map_err(|e| ConstructError::Compilation {
-                    message: format!("failed to get hashfunc type name: {}", e),
-                })?;
-        let type_str = type_name
-            .to_str()
+    } else if is_hash_algo_instance(&hashfunc_obj) {
+        // BuiltinHash 路径：仅真实 neoconstruct._hashalgo.HashAlgo 实例；按 .name 取算法。
+        let name_obj = hashfunc_obj
+            .getattr("name")
             .map_err(|e| ConstructError::Compilation {
-                message: format!("hashfunc type name not UTF-8: {}", e),
-            })?;
-        if type_str == "HashAlgo" {
-            // BuiltinHash 路径：取 .name 属性识别算法
-            let name_obj =
-                hashfunc_obj
-                    .getattr("name")
-                    .map_err(|e| ConstructError::Compilation {
-                        message: format!(
-                            "HashAlgo instance missing .name: {} (field index {})",
-                            e, field_index
-                        ),
-                    })?;
-            let name_str: String =
-                compile_str(&name_obj).map_err(|_| ConstructError::Compilation {
-                    message: format!(
-                        "HashAlgo.name is not a string (field index {})",
-                        field_index
-                    ),
-                })?;
-            let builtin = match name_str.as_str() {
-                "MD5" => BuiltinHash::Md5,
-                "SHA1" => BuiltinHash::Sha1,
-                "SHA256" => BuiltinHash::Sha256,
-                "SHA512" => BuiltinHash::Sha512,
-                "CRC32" => BuiltinHash::Crc32,
-                "ADLER32" => BuiltinHash::Adler32,
-                other => {
-                    return Err(ConstructError::Compilation {
-                        message: format!(
-                            "unknown HashAlgo name: {} (field index {})",
-                            other, field_index
-                        ),
-                    });
-                }
-            };
-            HashFunc::BuiltIn(builtin)
-        } else {
-            return Err(ConstructError::Compilation {
                 message: format!(
-                    "ChecksumDescriptor.hashfunc must be HashAlgo enum or callable, got type '{}' (field index {})",
-                    type_str, field_index
+                    "HashAlgo instance missing .name: {} (field index {})",
+                    e, field_index
                 ),
-            });
-        }
+            })?;
+        let name_str: String = compile_str(&name_obj).map_err(|_| ConstructError::Compilation {
+            message: format!(
+                "HashAlgo.name is not a string (field index {})",
+                field_index
+            ),
+        })?;
+        let builtin = match name_str.as_str() {
+            "MD5" => BuiltinHash::Md5,
+            "SHA1" => BuiltinHash::Sha1,
+            "SHA256" => BuiltinHash::Sha256,
+            "SHA512" => BuiltinHash::Sha512,
+            "CRC32" => BuiltinHash::Crc32,
+            "ADLER32" => BuiltinHash::Adler32,
+            other => {
+                return Err(ConstructError::Compilation {
+                    message: format!(
+                        "unknown HashAlgo name: {} (field index {})",
+                        other, field_index
+                    ),
+                });
+            }
+        };
+        HashFunc::BuiltIn(builtin)
+    } else {
+        // 仅错误文案使用类型名；分派已由真实类型身份完成。
+        let type_str: String = match hashfunc_obj.get_type().name() {
+            Ok(name) => name.to_string_lossy().into_owned(),
+            Err(e) => {
+                return Err(ConstructError::Compilation {
+                    message: format!("failed to get hashfunc type name: {}", e),
+                });
+            }
+        };
+        return Err(ConstructError::Compilation {
+            message: format!(
+                "ChecksumDescriptor.hashfunc must be HashAlgo enum or callable, got type '{}' (field index {})",
+                type_str, field_index
+            ),
+        });
     };
 
     // 3. bytes_source 识别：先看是否有 start/end（StreamRange），否则 bytesfunc（ContextBytes）。
@@ -2591,15 +2619,10 @@ pub(crate) fn build_union_node(
     let _locals_guard = LocalsGuard::push(collect_local_names(subcons_list));
     for (idx, sub_desc) in subcons_list.iter().enumerate() {
         let _member_guard = enter_member(idx);
-        // 检测 Renamed 包装（type name == "Renamed"，有 name + subcon 属性）。
-        let (name_opt, inner_desc) = if sub_desc
-            .get_type()
-            .name()
-            .map(|_| {
-                crate::constructors::id_of_type(&sub_desc.get_type()).as_deref()
-                    == Some(STRUCT_RENAMED_ID)
-            })
-            .unwrap_or(false)
+        // 检测 Renamed 包装（constructor id 匹配，有 name + subcon 属性）。
+        let (name_opt, inner_desc) = if crate::constructors::id_of_type(&sub_desc.get_type())
+            .as_deref()
+            == Some(STRUCT_RENAMED_ID)
         {
             let n: String = sub_desc
                 .getattr("name")
@@ -2691,14 +2714,9 @@ pub(crate) fn build_sequence_node(
     let _locals_guard = LocalsGuard::push(collect_local_names(subcons_list));
     for (member_index, sub_desc) in subcons_list.iter().enumerate() {
         let _member_guard = enter_member(member_index);
-        let (name_opt, inner_desc, kind) = if sub_desc
-            .get_type()
-            .name()
-            .map(|_| {
-                crate::constructors::id_of_type(&sub_desc.get_type()).as_deref()
-                    == Some(STRUCT_RENAMED_ID)
-            })
-            .unwrap_or(false)
+        let (name_opt, inner_desc) = if crate::constructors::id_of_type(&sub_desc.get_type())
+            .as_deref()
+            == Some(STRUCT_RENAMED_ID)
         {
             let n: String = sub_desc
                 .getattr("name")
@@ -2711,9 +2729,9 @@ pub(crate) fn build_sequence_node(
                 .map_err(|e| ConstructError::Compilation {
                     message: format!("Sequence Renamed.subcon missing: {}", e),
                 })?;
-            (Some(FieldName::new(py, n)), inner, FieldMode::Rw)
+            (Some(FieldName::new(py, n)), inner)
         } else {
-            (None, sub_desc.clone(), FieldMode::Rw)
+            (None, sub_desc.clone())
         };
         let built = (c.compile_child)(c, &inner_desc, false)?;
         child_needs_frame |= built.meta.needs_frame();
@@ -2729,7 +2747,7 @@ pub(crate) fn build_sequence_node(
             record_member_type(name.rust_name(), node.site_type(py));
         }
         let field = match name_opt {
-            Some(name) => SequenceField::new_named_with_kind(name, node, kind, value_kind),
+            Some(name) => SequenceField::new_named(name, node, value_kind),
             None => SequenceField::new_anonymous(node, value_kind),
         };
         fields.push(field);
@@ -2964,7 +2982,7 @@ fn compile_expr_program_from_desc(
 // 测试体位于 `compile/tests.rs`（S1a 纯搬移）；子文件模块中 `use super::*`
 // 仍指向本模块（`crate::compile`），可见性与原内嵌 `mod tests` 一致。
 
-pub mod sites;
+pub(crate) mod sites;
 #[cfg(test)]
 mod tests;
 

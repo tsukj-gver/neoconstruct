@@ -61,26 +61,14 @@ impl PaddedStringNode {
         }
     }
 
-    /// 显式 pad 构造（Python 兼容，但 PaddedString 原版不暴露 pad 参数）。
-    pub fn with_pad(length: BytesLength, encoding: Encoding, pad: Vec<u8>) -> Self {
-        Self {
-            length,
-            encoding,
-            pad,
-        }
-    }
-
-    /// 返回长度来源引用。
-    pub fn length(&self) -> &BytesLength {
-        &self.length
-    }
-
     /// 返回编码。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn encoding(&self) -> Encoding {
         self.encoding
     }
 
     /// 返回 pad 字节切片。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn pad(&self) -> &[u8] {
         &self.pad
     }

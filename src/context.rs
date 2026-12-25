@@ -823,7 +823,7 @@ impl<'py> Context<'py> {
     }
 
     /// 设置当前字段的 locals 表（StructNode 每字段进入时调用；退出置 None）。
-    pub fn set_field_locals(
+    pub(crate) fn set_field_locals(
         &mut self,
         locals: Option<std::sync::Arc<crate::compile::sites::LocalTable>>,
     ) {
@@ -831,7 +831,9 @@ impl<'py> Context<'py> {
     }
 
     /// 当前字段的 locals 表。
-    pub fn field_locals(&self) -> Option<&std::sync::Arc<crate::compile::sites::LocalTable>> {
+    pub(crate) fn field_locals(
+        &self,
+    ) -> Option<&std::sync::Arc<crate::compile::sites::LocalTable>> {
         self.field_locals.as_ref()
     }
 

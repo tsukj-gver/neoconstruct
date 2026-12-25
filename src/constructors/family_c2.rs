@@ -191,7 +191,7 @@ pub fn build_repeat_until(
             })?;
     let element_field_name = crate::instance::intern_pystring(py, element_field_name_str);
 
-    // GetLoop 编译期改写（LoopScope 绑定 = 本循环的 Element/Index 字段）。
+    // GetLoop 编译期改写（循环绑定 = 本循环的 Element/Index 字段）。
     //   GetLoop(0)（Index）→ GetInt(绑定的 Index 字段)；GetLoop(1)（Element）→ inner 根值类型为
     //   Int/Bool/Any 时 GetInt(element_field_idx)（可算术），否则 GetField(element_field_idx)（对象读取，
     //   仅作终值或经 ToBool；对象参与算术在下方类型走查拒绝）。改写后程序不含 GetLoop（VM 无循环感知）。

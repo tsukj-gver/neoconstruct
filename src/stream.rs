@@ -315,6 +315,7 @@ impl<'a> ParseStream<'a> {
     }
 
     /// 是否已读到流末尾。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_at_end(&self) -> bool {
         self.pos >= self.data.len()
     }
@@ -603,6 +604,7 @@ impl BuildStream {
     /// 用于 sizeof 计算与顶层 build 收尾。与 [`tell`](Self::tell)
     /// （返回 pos）区分：seek 后 `pos` 可小于 `buf.len()`，但 `buf.len()` 反映
     /// 实际已分配/已写入的边界。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn written_len(&self) -> usize {
         self.buf.len()
     }

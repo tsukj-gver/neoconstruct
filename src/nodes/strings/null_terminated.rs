@@ -54,6 +54,7 @@ pub struct NullTerminatedNode {
 
 impl NullTerminatedNode {
     /// 创建 `NullTerminatedNode`，默认 term=`b"\x00"`、include=false、consume=true、require=true。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new(inner: crate::nodes::Node) -> Self {
         Self {
             inner: Box::new(inner),
@@ -81,27 +82,26 @@ impl NullTerminatedNode {
         }
     }
 
-    /// 返回 inner 子树引用。
-    pub fn inner(&self) -> &crate::nodes::Node {
-        &self.inner
-    }
-
     /// 返回 term 字节切片。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn term(&self) -> &[u8] {
         &self.term
     }
 
     /// 是否包含 term。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn include(&self) -> bool {
         self.include
     }
 
     /// 是否消费 term。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn consume(&self) -> bool {
         self.consume
     }
 
     /// 是否在 EOF 时报错。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn require(&self) -> bool {
         self.require
     }

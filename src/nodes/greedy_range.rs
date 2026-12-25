@@ -88,11 +88,13 @@ impl GreedyRangeNode {
     }
 
     /// 返回 inner 子树引用。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn inner(&self) -> &crate::nodes::Node {
         &self.inner
     }
 
     /// 是否丢弃解析结果。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn discard(&self) -> bool {
         self.discard
     }

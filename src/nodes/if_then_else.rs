@@ -77,6 +77,7 @@ impl IfThenElseNode {
     }
 
     /// 返回条件引用。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn cond(&self) -> &StopIfCondition {
         &self.cond
     }

@@ -49,6 +49,7 @@ pub struct NullStrippedNode {
 
 impl NullStrippedNode {
     /// 创建 `NullStrippedNode`，默认 pad=`b"\x00"`。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new(inner: crate::nodes::Node) -> Self {
         Self {
             inner: Box::new(inner),
@@ -64,12 +65,8 @@ impl NullStrippedNode {
         }
     }
 
-    /// 返回 inner 子树引用。
-    pub fn inner(&self) -> &crate::nodes::Node {
-        &self.inner
-    }
-
     /// 返回 pad 字节切片。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn pad(&self) -> &[u8] {
         &self.pad
     }

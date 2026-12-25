@@ -59,6 +59,7 @@ pub enum StopIfCondition {
 
 impl StopIfCondition {
     /// 是否为表达式条件。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_expr(&self) -> bool {
         matches!(self, StopIfCondition::Expr(_))
     }
@@ -101,6 +102,7 @@ impl StopIfNode {
     }
 
     /// 返回条件引用。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn cond(&self) -> &StopIfCondition {
         &self.cond
     }

@@ -50,6 +50,7 @@ pub struct CStringNode {
 
 impl CStringNode {
     /// 默认构造：`CString(encoding)`，term = encoding 单元的全零字节串。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new(encoding: Encoding) -> Self {
         Self {
             encoding,
@@ -71,21 +72,25 @@ impl CStringNode {
     }
 
     /// 返回编码。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn encoding(&self) -> Encoding {
         self.encoding
     }
 
     /// 返回 term 字节切片。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn term(&self) -> &[u8] {
         &self.term
     }
 
     /// 是否包含 term 在解码数据中。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn include(&self) -> bool {
         self.include
     }
 
     /// 是否在 EOF 时报错。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn require(&self) -> bool {
         self.require
     }

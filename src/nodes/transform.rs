@@ -158,6 +158,7 @@ impl TransformNode {
     }
 
     /// 返回变换种类。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn transform(&self) -> ByteTransform {
         self.transform
     }

@@ -79,16 +79,6 @@ impl ProcessRotateLeftNode {
     pub fn inner(&self) -> &Node {
         &self.inner
     }
-
-    /// 返回 amount 表达式引用。
-    pub fn amount(&self) -> &ExprProgram {
-        &self.amount
-    }
-
-    /// 返回 group 表达式引用。
-    pub fn group(&self) -> &ExprProgram {
-        &self.group
-    }
 }
 
 impl ProcessRotateLeftNode {

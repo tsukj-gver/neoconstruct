@@ -72,16 +72,6 @@ impl FlagsEnumNode {
             encmapping,
         }
     }
-
-    /// 返回内部子树根节点的引用。
-    pub fn inner(&self) -> &Node {
-        &self.inner
-    }
-
-    /// 返回 flags 列表切片。
-    pub fn flags(&self) -> &[(Py<PyString>, i64)] {
-        &self.flags
-    }
 }
 
 impl FlagsEnumNode {

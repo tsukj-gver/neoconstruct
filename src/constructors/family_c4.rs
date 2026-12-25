@@ -171,7 +171,7 @@ pub fn build_probe(
     let node = Node::Probe(
         build_probe_node(c, i.desc)?.with_path_label(c.field_names.get(c.field_index).cloned()),
     );
-    let has_into = matches!(&node, Node::Probe(p) if p.into_field().is_some());
+    let has_into = matches!(&node, Node::Probe(p) if p.field_ref().is_some());
     let mut meta = control().with_self_needs_frame();
     if has_into {
         meta = meta.with_self_uses_expr();

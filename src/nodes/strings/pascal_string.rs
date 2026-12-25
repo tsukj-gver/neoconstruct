@@ -61,11 +61,13 @@ impl PascalStringNode {
     }
 
     /// 返回 lengthfield 子树引用。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn lengthfield(&self) -> &crate::nodes::Node {
         &self.lengthfield
     }
 
     /// 返回编码。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn encoding(&self) -> Encoding {
         self.encoding
     }

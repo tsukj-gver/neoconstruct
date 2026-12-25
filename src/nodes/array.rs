@@ -46,6 +46,7 @@ pub enum CountSource {
 
 impl CountSource {
     /// 是否为表达式 count。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_expr(&self) -> bool {
         matches!(self, CountSource::Expr(_))
     }
@@ -97,16 +98,19 @@ impl ArrayNode {
     }
 
     /// 返回 inner 子树引用。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn inner(&self) -> &crate::nodes::Node {
         &self.inner
     }
 
     /// 返回 count 来源引用。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn count(&self) -> &CountSource {
         &self.count
     }
 
     /// 是否丢弃解析结果。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn discard(&self) -> bool {
         self.discard
     }

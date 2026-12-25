@@ -27,7 +27,7 @@
 use crate::context::Context;
 use crate::error::invariant;
 use crate::error::ConstructError;
-use crate::nodes::struct_node::{FieldMode, FieldName, ValueKind};
+use crate::nodes::struct_node::{FieldName, ValueKind};
 use crate::path::Path;
 use crate::stream::{BuildStream, ParseStream};
 use pyo3::prelude::*;
@@ -35,15 +35,13 @@ use pyo3::types::PyList;
 
 use super::{Construct, Node, PyTraverseError, PyVisit};
 
-/// Sequence 字段（name 可选 + node + field_kind + 值来源分类）。
+/// Sequence 字段（name 可选 + node + 值来源分类）。
 #[derive(Debug)]
 pub struct SequenceField {
     /// 字段名（None 表示匿名字段）。
     pub name: Option<FieldName>,
     /// 子节点。
     pub node: Node,
-    /// 字段模式（ro/rw；parse 存储语义，与 StructNode FieldMode 同脉络）。
-    pub field_kind: FieldMode,
     /// build 值来源分类（与 StructNode 一致；Instance 从 list 位置取值）。
     pub value_kind: ValueKind,
 }
@@ -55,22 +53,6 @@ impl SequenceField {
             name: Some(name),
             value_kind,
             node,
-            field_kind: FieldMode::Rw,
-        }
-    }
-
-    /// 创建命名的 SequenceField（指定 field_kind）。
-    pub fn new_named_with_kind(
-        name: FieldName,
-        node: Node,
-        kind: FieldMode,
-        value_kind: ValueKind,
-    ) -> Self {
-        Self {
-            name: Some(name),
-            value_kind,
-            node,
-            field_kind: kind,
         }
     }
 
@@ -80,7 +62,6 @@ impl SequenceField {
             name: None,
             value_kind,
             node,
-            field_kind: FieldMode::Rw,
         }
     }
 }
@@ -105,11 +86,6 @@ impl SequenceNode {
             needs_frame,
         }
     }
-
-    /// 返回字段列表切片。
-    pub fn fields(&self) -> &[SequenceField] {
-        &self.fields
-    }
 }
 
 impl SequenceField {
@@ -118,7 +94,6 @@ impl SequenceField {
         let Self {
             name,
             node,
-            field_kind: _,
             value_kind,
         } = self;
         if let Some(name) = name {

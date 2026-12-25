@@ -98,11 +98,13 @@ impl PointerNode {
     }
 
     /// 返回 offset 的引用。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn offset(&self) -> &PointerOffset {
         &self.offset
     }
 
     /// 返回 relative 标志。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn relative(&self) -> bool {
         self.relative
     }

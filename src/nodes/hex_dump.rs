@@ -45,11 +45,6 @@ impl HexDumpNode {
             display_classes,
         }
     }
-
-    /// 返回内部子树根节点的引用。
-    pub fn inner(&self) -> &Node {
-        &self.inner
-    }
 }
 
 impl HexDumpNode {

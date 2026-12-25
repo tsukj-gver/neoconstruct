@@ -1,7 +1,7 @@
 //! 层/职责：L4b 构造器注册表——静态只读注册表、`init_check`、测试 overlay。
 //!
 //! 生产路径无 mutable registry：`lookup(id)` 在排序静态切片上二分；`RegistryOverlay` 仅供
-//! 测试（`lookup_with` / `all_with`），`Compiler.overlay` 默认 `None`（AC-DESC-11）。
+//! 测试（`lookup_with` / `all_with`），`current_overlay()` 默认 `None`（AC-DESC-11）。
 
 use std::collections::HashMap;
 
@@ -1453,6 +1453,7 @@ pub fn lookup_with<'r>(
 }
 
 /// 带 overlay 的全量条目（测试）：生产 + overlay 中新增的 ID（同 ID 以 overlay 为准）。
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn all_with<'r>(overlay: Option<&'r RegistryOverlay>) -> Vec<&'r ConstructorEntry> {
     let mut out: Vec<&'r ConstructorEntry> = REGISTRY.iter().collect();
     if let Some(o) = overlay {
